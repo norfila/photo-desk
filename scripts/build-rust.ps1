@@ -1,0 +1,105 @@
+param(
+    [switch]$SkipBuild,
+    [switch]$Package,
+    [switch]$Test,
+    [switch]$Online,
+    [string]$OutputDirectory = ''
+)
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$rustProject = Join-Path $projectRoot 'rust-viewer'
+$taskTools = Join-Path $projectRoot '.benchmark-toolchains'
+$localRustBin = Join-Path $taskTools 'rust\bin'
+$localCargo = Join-Path $localRustBin 'cargo.exe'
+if (Test-Path -LiteralPath $localCargo) {
+    $cargo = $localCargo
+    $env:CARGO_HOME = Join-Path $taskTools 'cargo-home'
+    $env:RUSTC = Join-Path $localRustBin 'rustc.exe'
+    $env:PATH = $localRustBin + ';' + (Join-Path $taskTools 'rust\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained') + ';' + $env:PATH
+} else {
+    $cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
+}
+$env:ZIG_GLOBAL_CACHE_DIR = Join-Path $taskTools 'zig-cache'
+$env:ZIG_LOCAL_CACHE_DIR = Join-Path $taskTools 'zig-local-cache'
+if (Test-Path -LiteralPath (Join-Path $taskTools 'zig-x86_64-windows-0.17.1\zig.exe')) {
+    $env:PHOTO_VIEWER_ZIG = Join-Path $taskTools 'zig-x86_64-windows-0.17.1\zig.exe'
+}
+$manifest = Join-Path $rustProject 'Cargo.toml'
+$target = Join-Path $projectRoot 'build\rust'
+$cargoArgs = @('--manifest-path', $manifest, '--target-dir', $target, '--locked')
+if ($Online) { $env:CARGO_NET_OFFLINE = 'false' }
+else { $env:CARGO_NET_OFFLINE = 'true'; $cargoArgs += '--offline' }
+
+# Native codec libraries (LibRaw, libheif and their runtimes) with their license
+# texts. Keep the names of dependent DLLs because libheif's import table contains them.
+$codecAssets = Join-Path $rustProject 'assets\codecs'
+if (-not (Test-Path -LiteralPath (Join-Path $codecAssets 'raw_r.dll'))) { throw "Codec libraries missing: $codecAssets" }
+if (-not $SkipBuild) {
+    & $cargo build --release @cargoArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Rust release build failed.' }
+}
+if ($Test) {
+    & $cargo test --release @cargoArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed.' }
+}
+$executable = Join-Path $target 'release\photo-viewer.exe'
+if (-not (Test-Path -LiteralPath $executable)) { throw "No release executable found: $executable" }
+$executableBytes = [IO.File]::ReadAllBytes($executable)
+$peOffset = [BitConverter]::ToInt32($executableBytes, 0x3c)
+$subsystem = [BitConverter]::ToUInt16($executableBytes, $peOffset + 4 + 20 + 68)
+if ($subsystem -ne 2) { throw 'Refusing to package a console executable: Photo viewer must use the Windows GUI subsystem.' }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $projectRoot 'dist\Photo viewer' }
+$output = [IO.Path]::GetFullPath($OutputDirectory)
+New-Item -ItemType Directory -Path $output -Force | Out-Null
+Copy-Item -LiteralPath $executable -Destination (Join-Path $output 'Photo viewer.exe') -Force
+$codecs = Join-Path $output 'codecs'
+New-Item -ItemType Directory -Path $codecs -Force | Out-Null
+Get-ChildItem -LiteralPath $codecAssets -Filter '*.dll' | Copy-Item -Destination $codecs -Force
+# Put the Microsoft C++ runtime next to the EXE as well, for normal Windows DLL search.
+foreach ($name in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll')) {
+    $source = Join-Path $codecAssets $name
+    if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination $output -Force }
+}
+Copy-Item -LiteralPath (Join-Path $rustProject 'README.md') -Destination (Join-Path $output 'README.md') -Force
+# Interface languages: English is built in; these files add or adjust languages.
+$languages = Join-Path $output 'lang'
+New-Item -ItemType Directory -Path $languages -Force | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $rustProject 'lang') -Filter '*.toml' | Copy-Item -Destination $languages -Force
+Copy-Item -LiteralPath (Join-Path $rustProject 'THIRD_PARTY_NOTICES.md') -Destination $output -Force
+$licenses = Join-Path $output 'licenses'
+New-Item -ItemType Directory -Path $licenses -Force | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $codecAssets 'licenses') -Directory |
+    Copy-Item -Destination $licenses -Recurse -Force
+# Include applicable upstream texts for every locked Cargo dependency.
+$metadata = (& $cargo metadata --format-version 1 --locked --offline --manifest-path $manifest | ConvertFrom-Json)
+if ($LASTEXITCODE -ne 0) { throw 'Could not collect Cargo dependency licenses.' }
+foreach ($crate in $metadata.packages) {
+    if ($crate.name -eq 'photo-viewer') { continue }
+    $crateRoot = Split-Path -Parent $crate.manifest_path
+    $crateLicenses = @(Get-ChildItem -LiteralPath $crateRoot -File | Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)' })
+    if ($crateLicenses.Count) {
+        $destination = Join-Path $licenses ('rust-' + $crate.name + '-' + $crate.version)
+        New-Item -ItemType Directory -Path $destination -Force | Out-Null
+        $crateLicenses | Copy-Item -Destination $destination -Force
+    }
+}
+$metadata.packages | Select-Object name, version, license, repository |
+    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $licenses 'cargo-dependencies.json') -Encoding utf8
+if ($Package) {
+    $archive = Join-Path (Split-Path -Parent $output) 'Photo-viewer-Windows.zip'
+    # Cargo archives use reproducible Unix-epoch timestamps; ZIP starts in 1980.
+    # Normalize only the staged copies, preserving upstream source metadata.
+    $zipMinimum = [datetime]'1980-01-02T00:00:00Z'
+    $zipMaximum = [datetime]'2107-12-30T00:00:00Z'
+    Get-ChildItem -LiteralPath $output -File -Recurse | ForEach-Object {
+        if ($_.LastWriteTimeUtc -lt $zipMinimum) { $_.LastWriteTimeUtc = $zipMinimum }
+        elseif ($_.LastWriteTimeUtc -gt $zipMaximum) { $_.LastWriteTimeUtc = $zipMaximum }
+    }
+    Compress-Archive -LiteralPath $output -DestinationPath $archive -Force -CompressionLevel Optimal
+    Write-Output "Portable archive: $archive"
+}
+$built = Get-Item -LiteralPath (Join-Path $output 'Photo viewer.exe')
+if ($output -eq [IO.Path]::GetFullPath((Join-Path $projectRoot 'dist\Photo viewer'))) {
+    & (Join-Path $PSScriptRoot 'create-shortcut.ps1') -Executable $built.FullName
+}
+Write-Output ("Photo viewer: {0} ({1:N1} MB)" -f $built.FullName, ($built.Length / 1MB))

@@ -1,0 +1,77 @@
+# Photo viewer
+
+A native Windows photo viewer written in Rust, for browsing a shoot quickly and
+culling it the way Lightroom Classic does. Ratings and flags are saved with the
+photos as Lightroom saves them; image data is never changed.
+
+![Folder view with a photo, its information panel and the filmstrip](docs/screenshots/main.png)
+
+<p>
+  <img src="docs/screenshots/compare.png" width="49%" alt="Compare view with two photos side by side">
+  <img src="docs/screenshots/map.png" width="49%" alt="Map view with the photos' positions joined as a route">
+</p>
+
+## Features
+
+- Lightroom Classic–style culling: 0–5 stars, pick and reject flags, the same keys
+- Ratings and flags written as XMP into the file or a sidecar that Lightroom reads
+- Fast thumbnail-first browsing that prepares the next photos ahead of you
+- Camera RAW via LibRaw, shown with the camera's own embedded preview
+- Filters on any metadata field, with a search bar, value pickers and saved presets
+- Compare view for two photos side by side with linked zoom
+- Statistics charts and a map of geotagged photos, offline by default
+- Full metadata panel and histogram, English and German interface, editable shortcuts
+
+How everything works in detail: [docs/USER-GUIDE.md](docs/USER-GUIDE.md)
+
+Besides the usual formats, the viewer reads HEIC/HEIF, JPEG 2000, PSD composites,
+PCX, QOI and anything a Windows imaging codec provides. AVIF needs a Windows AV1
+codec.
+
+## Install
+
+There is no published download yet. Build the portable app from source (below);
+the build stages it in `dist\Photo viewer`. Open **Photo viewer.exe** there, and keep
+the executable, the `codecs` and `licenses` folders and the runtime DLLs together
+when you move it.
+
+Runs on 64-bit Windows 10 and 11. The build is unsigned, so Windows may warn the
+first time, and it has no automatic updater. To open photos by double-click in
+Explorer, use **⋯ → Preferences… → Set up double-click opening…**.
+
+## Build from source
+
+Requirements: 64-bit Windows 10/11, Rust stable, and a Windows resource compiler
+(`rc.exe`, `windres.exe`, or Zig). Dependency versions are pinned in
+`rust-viewer\Cargo.lock`.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1 -Test -Package
+```
+
+The build is offline by default and uses the local Cargo cache; add `-Online` for the
+first dependency download on a new machine. It stages the portable folder in
+`dist\Photo viewer` and, with `-Package`, creates `dist\Photo-viewer-Windows.zip`.
+`build.cmd` builds and packages from a development terminal.
+
+The native codec DLLs (LibRaw, libheif) and their license texts come from
+`rust-viewer\assets\codecs`. More
+build details, including a plain `cargo build`, are in the
+[Rust build notes](rust-viewer/README.md).
+
+## Settings and data
+
+- Preferences and filter presets: `%LOCALAPPDATA%\Photo viewer\settings.json`
+- Review index for fast filtering: `%LOCALAPPDATA%\Photo viewer\reviews.json`
+- Map tiles, when street or satellite view is on: `%LOCALAPPDATA%\Photo viewer\map-tiles`
+
+## Project structure
+
+- `rust-viewer/`: the application (Rust, egui), with its texts in `lang/`
+- `scripts/`: build, packaging and map-data scripts
+- `benchmarks/`: decoder comparisons between languages
+
+## Third-party components
+
+Bundled libraries, map data and their licenses are listed in
+[rust-viewer/THIRD_PARTY_NOTICES.md](rust-viewer/THIRD_PARTY_NOTICES.md).

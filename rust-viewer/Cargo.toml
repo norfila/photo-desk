@@ -1,0 +1,36 @@
+[package]
+name = "photo-viewer"
+version = "2.0.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "photo-viewer"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow"] }
+# Keep the Windows GNU import-library implementation compatible with this build.
+arboard = "=3.4.1"
+parking_lot = "=0.12.3"
+parking_lot_core = "=0.9.10"
+webbrowser = "=1.0.0"
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+image = { version = "=0.25.5", default-features = false, features = ["jpeg", "png", "gif", "tiff", "webp", "bmp", "ico", "pnm", "tga", "dds", "exr", "qoi"] }
+kamadak-exif = "=0.6.1"
+quick-xml = "=0.41.0"
+flate2 = "=1.1.11"
+libloading = "=0.8.6"
+jpeg2k = { version = "=0.10.1", default-features = false, features = ["openjp2", "image"] }
+psd = "=0.3.5"
+pcx = "=0.2.5"
+windows = { version = "=0.58.0", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Memory", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Networking_WinInet"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

@@ -1,0 +1,741 @@
+//! Keyboard shortcuts. The defaults follow Lightroom Classic on Windows, and
+//! every command can be rebound in Preferences. Only differences from the
+//! defaults are saved, so later default improvements still reach users.
+
+use eframe::egui::{self, Key, Modifiers, RichText};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Command {
+    NextPhoto,
+    PreviousPhoto,
+    FirstPhoto,
+    LastPhoto,
+    Loupe,
+    Grid,
+    /// Lightroom's Compare view: the selection beside a candidate.
+    Compare,
+    CompareSwap,
+    CompareMakeSelect,
+    /// Charts of the photos the filter shows.
+    Statistics,
+    /// Where the photos were taken.
+    Map,
+    Fullscreen,
+    WindowFullscreen,
+    Exit,
+    ToggleZoom,
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    Fill,
+    ActualPixels,
+    RotateRight,
+    RotateLeft,
+    Info,
+    TogglePanels,
+    PinToolbar,
+    Play,
+    Rate(u8),
+    RateAndNext(u8),
+    RateUp,
+    RateDown,
+    Pick,
+    Reject,
+    Unflag,
+    TogglePick,
+    FlagUp,
+    FlagDown,
+    PickAndNext,
+    RejectAndNext,
+    UnflagAndNext,
+    OpenImages,
+    OpenFolder,
+    /// The filter search (palette), in every view.
+    Filters,
+    /// Show or hide the filter bar in the folder view.
+    FilterBar,
+    /// Switch the filter off and on again, keeping its rules.
+    FilterToggle,
+    Export,
+    Preferences,
+    Help,
+}
+
+pub struct CommandInfo {
+    pub command: Command,
+    pub id: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+    /// Lightroom Classic's Windows shortcut first, then useful alternatives.
+    pub defaults: &'static [&'static str],
+}
+
+const NAVIGATE: &str = "Navigation";
+const VIEW: &str = "View";
+const REVIEW: &str = "Rating and flags";
+const FILTER: &str = "Filter";
+const APP: &str = "Files and app";
+
+macro_rules! command {
+    ($command:expr, $id:literal, $label:literal, $group:expr, [$($key:literal),*]) => {
+        CommandInfo { command: $command, id: $id, label: $label, group: $group, defaults: &[$($key),*] }
+    };
+}
+
+pub const COMMANDS: &[CommandInfo] = &[
+    command!(Command::NextPhoto, "next", "Next photo", NAVIGATE, ["Right"]),
+    command!(Command::PreviousPhoto, "previous", "Previous photo", NAVIGATE, ["Left"]),
+    command!(Command::FirstPhoto, "first", "First photo", NAVIGATE, ["Home"]),
+    command!(Command::LastPhoto, "last", "Last photo", NAVIGATE, ["End"]),
+    command!(Command::Loupe, "loupe", "Photo view (Loupe)", VIEW, ["E", "Enter"]),
+    command!(Command::Grid, "grid", "Browse folder (Grid)", VIEW, ["G"]),
+    command!(Command::Compare, "compare", "Compare view", VIEW, ["C"]),
+    command!(Command::CompareSwap, "compare-swap", "Swap select and candidate", VIEW, ["Down"]),
+    command!(Command::CompareMakeSelect, "compare-make-select", "Make the candidate the select", VIEW, ["Up"]),
+    command!(Command::Statistics, "statistics", "Statistics", VIEW, ["Ctrl+Shift+S"]),
+    command!(Command::Map, "map", "Map", VIEW, ["Ctrl+Shift+M"]),
+    command!(Command::Fullscreen, "fullscreen", "Fullscreen photo", VIEW, ["F"]),
+    command!(Command::WindowFullscreen, "window-fullscreen", "Fullscreen window (keeps the layout)", VIEW, ["F11"]),
+    command!(Command::Exit, "exit", "Leave fullscreen, statistics, map, compare, photo view, or slideshow", VIEW, ["Escape"]),
+    command!(Command::ToggleZoom, "toggle-zoom", "Toggle zoom (fit ↔ 100%)", VIEW, ["Z", "Space"]),
+    command!(Command::ZoomIn, "zoom-in", "Zoom in", VIEW, ["Ctrl+Equals", "Ctrl+Plus"]),
+    command!(Command::ZoomOut, "zoom-out", "Zoom out", VIEW, ["Ctrl+Minus"]),
+    command!(Command::Fit, "fit", "Fit entire photo", VIEW, ["Ctrl+0"]),
+    command!(Command::Fill, "fill", "Fill viewing area", VIEW, ["Ctrl+Alt+0"]),
+    command!(Command::ActualPixels, "actual-pixels", "Actual pixels (100%)", VIEW, ["Ctrl+1"]),
+    command!(Command::RotateRight, "rotate-right", "Rotate clockwise", VIEW, ["Ctrl+CloseBracket"]),
+    command!(Command::RotateLeft, "rotate-left", "Rotate counterclockwise", VIEW, ["Ctrl+OpenBracket"]),
+    command!(Command::Info, "info", "Photo information", VIEW, ["I"]),
+    command!(Command::TogglePanels, "panels", "Hide or show panels", VIEW, ["Tab"]),
+    command!(Command::PinToolbar, "pin-toolbar", "Keep toolbar visible", VIEW, ["T", "F10"]),
+    command!(Command::Play, "play", "Slideshow (or pause an animation)", VIEW, ["Ctrl+Enter"]),
+    command!(Command::Rate(0), "rate-0", "Clear rating", REVIEW, ["0"]),
+    command!(Command::Rate(1), "rate-1", "Rate 1 star", REVIEW, ["1"]),
+    command!(Command::Rate(2), "rate-2", "Rate 2 stars", REVIEW, ["2"]),
+    command!(Command::Rate(3), "rate-3", "Rate 3 stars", REVIEW, ["3"]),
+    command!(Command::Rate(4), "rate-4", "Rate 4 stars", REVIEW, ["4"]),
+    command!(Command::Rate(5), "rate-5", "Rate 5 stars", REVIEW, ["5"]),
+    command!(Command::RateAndNext(0), "rate-0-next", "Clear rating, go to next", REVIEW, ["Shift+0"]),
+    command!(Command::RateAndNext(1), "rate-1-next", "Rate 1 star, go to next", REVIEW, ["Shift+1"]),
+    command!(Command::RateAndNext(2), "rate-2-next", "Rate 2 stars, go to next", REVIEW, ["Shift+2"]),
+    command!(Command::RateAndNext(3), "rate-3-next", "Rate 3 stars, go to next", REVIEW, ["Shift+3"]),
+    command!(Command::RateAndNext(4), "rate-4-next", "Rate 4 stars, go to next", REVIEW, ["Shift+4"]),
+    command!(Command::RateAndNext(5), "rate-5-next", "Rate 5 stars, go to next", REVIEW, ["Shift+5"]),
+    command!(Command::RateUp, "rate-up", "Increase rating", REVIEW, ["CloseBracket"]),
+    command!(Command::RateDown, "rate-down", "Decrease rating", REVIEW, ["OpenBracket"]),
+    command!(Command::Pick, "pick", "Flag as pick", REVIEW, ["P"]),
+    command!(Command::Reject, "reject", "Flag as rejected", REVIEW, ["X"]),
+    command!(Command::Unflag, "unflag", "Remove flag", REVIEW, ["U"]),
+    command!(Command::TogglePick, "toggle-pick", "Toggle pick flag", REVIEW, ["Backtick"]),
+    command!(Command::PickAndNext, "pick-next", "Pick, go to next", REVIEW, ["Shift+P"]),
+    command!(Command::RejectAndNext, "reject-next", "Reject, go to next", REVIEW, ["Shift+X"]),
+    command!(Command::UnflagAndNext, "unflag-next", "Remove flag, go to next", REVIEW, ["Shift+U"]),
+    command!(Command::FlagUp, "flag-up", "Raise flag (reject → none → pick)", REVIEW, ["Ctrl+Up"]),
+    command!(Command::FlagDown, "flag-down", "Lower flag (pick → none → reject)", REVIEW, ["Ctrl+Down"]),
+    command!(Command::OpenImages, "open-images", "Open images…", APP, ["Ctrl+O"]),
+    command!(Command::OpenFolder, "open-folder", "Open folder…", APP, ["Ctrl+Shift+I", "Ctrl+Shift+O"]),
+    command!(Command::Filters, "filters", "Filter search", FILTER, ["Ctrl+F"]),
+    command!(Command::FilterBar, "filter-bar", "Show or hide the filter bar", FILTER, ["Ctrl+Shift+F"]),
+    command!(Command::FilterToggle, "filter-toggle", "Switch the filter off or on", FILTER, ["Ctrl+L"]),
+    command!(Command::Export, "export", "Export ratings and flags (CSV)…", APP, ["Ctrl+Shift+E"]),
+    command!(Command::Preferences, "preferences", "Preferences…", APP, ["Ctrl+Comma"]),
+    command!(Command::Help, "help", "Keyboard shortcuts", APP, ["Ctrl+Slash", "F1"]),
+];
+
+pub const GROUPS: [&str; 5] = [NAVIGATE, VIEW, REVIEW, FILTER, APP];
+
+impl CommandInfo {
+    /// The command's name in the interface language, where the language file
+    /// has one (`command.<id>`); otherwise the built-in label.
+    pub fn title(&self) -> &'static str {
+        crate::lang::try_t(&format!("command.{}", self.id)).unwrap_or(self.label)
+    }
+}
+/// A group heading in the interface language (`command.group.<name>`).
+pub fn group_title(group: &'static str) -> &'static str {
+    crate::lang::try_t(&format!("command.group.{}", group.to_lowercase().replace(' ', "-"))).unwrap_or(group)
+}
+
+pub fn info(command: Command) -> &'static CommandInfo {
+    COMMANDS
+        .iter()
+        .find(|info| info.command == command)
+        .expect("every command is listed")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct KeyCombo {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: Key,
+}
+
+fn is_digit(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Num0
+            | Key::Num1
+            | Key::Num2
+            | Key::Num3
+            | Key::Num4
+            | Key::Num5
+            | Key::Num6
+            | Key::Num7
+            | Key::Num8
+            | Key::Num9
+    )
+}
+/// Punctuation whose shifted/AltGr form differs between keyboard layouts.
+fn is_symbol(key: Key) -> bool {
+    let name = key.symbol_or_name();
+    name.chars().count() == 1
+        && !name.chars().all(|c| c.is_ascii_alphanumeric())
+        && !matches!(
+            key,
+            Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp
+        )
+}
+fn is_modifier_only(key: Key) -> bool {
+    // egui does not report modifier presses as keys; nothing to filter today.
+    let _ = key;
+    false
+}
+
+impl KeyCombo {
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut combo = KeyCombo {
+            ctrl: false,
+            shift: false,
+            alt: false,
+            key: Key::A,
+        };
+        let mut rest = text.trim();
+        loop {
+            let lower = rest.to_ascii_lowercase();
+            if lower.starts_with("ctrl+") && rest.len() > 5 {
+                combo.ctrl = true;
+                rest = &rest[5..];
+            } else if lower.starts_with("shift+") && rest.len() > 6 {
+                combo.shift = true;
+                rest = &rest[6..];
+            } else if lower.starts_with("alt+") && rest.len() > 4 {
+                combo.alt = true;
+                rest = &rest[4..];
+            } else {
+                break;
+            }
+        }
+        combo.key = Key::from_name(rest)?;
+        Some(combo)
+    }
+    pub fn storage(&self) -> String {
+        format!("{}{}", self.prefix(), self.key.name())
+    }
+    /// The combination as the interface shows it, with the keys named as the
+    /// language's keyboards name them (Ctrl is Strg on German keyboards).
+    pub fn label(&self) -> String {
+        let mut text = String::new();
+        for (held, name) in [(self.ctrl, "key.ctrl"), (self.alt, "key.alt"), (self.shift, "key.shift")] {
+            if held {
+                text.push_str(crate::lang::t(name));
+                text.push('+');
+            }
+        }
+        text + &key_label(self.key)
+    }
+    /// The modifiers as settings store them, in English whatever the language.
+    fn prefix(&self) -> String {
+        let mut text = String::new();
+        if self.ctrl {
+            text.push_str("Ctrl+");
+        }
+        if self.alt {
+            text.push_str("Alt+");
+        }
+        if self.shift {
+            text.push_str("Shift+");
+        }
+        text
+    }
+    /// Recognize a key press. Digits also match by physical position (Shift+1
+    /// types "!" on US keyboards and "=" is Shift+0 on German ones); for
+    /// punctuation, Shift and AltGr are part of typing the character itself.
+    pub fn matches(&self, key: Key, physical: Option<Key>, modifiers: Modifiers) -> bool {
+        let same_key = self.key == key || (is_digit(self.key) && physical == Some(self.key));
+        if !same_key {
+            return false;
+        }
+        let mut ctrl = modifiers.ctrl || modifiers.command;
+        let mut alt = modifiers.alt;
+        let mut shift = modifiers.shift;
+        if is_symbol(self.key) {
+            if ctrl && alt && !self.ctrl && !self.alt {
+                ctrl = false;
+                alt = false;
+            }
+            if !self.shift {
+                shift = false;
+            }
+        }
+        ctrl == self.ctrl && alt == self.alt && shift == self.shift
+    }
+    /// The combination a key press would be stored as in the editor.
+    pub fn from_press(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Option<Self> {
+        if is_modifier_only(key) {
+            return None;
+        }
+        let key = match physical {
+            Some(physical) if is_digit(physical) && modifiers.shift => physical,
+            _ => key,
+        };
+        let symbol = is_symbol(key);
+        let altgr = symbol && modifiers.ctrl && modifiers.alt;
+        Some(KeyCombo {
+            ctrl: (modifiers.ctrl || modifiers.command) && !altgr,
+            alt: modifiers.alt && !altgr,
+            shift: modifiers.shift && !symbol,
+            key,
+        })
+    }
+}
+
+pub fn key_label(key: Key) -> String {
+    let named = match key {
+        Key::ArrowLeft => "key.left",
+        Key::ArrowRight => "key.right",
+        Key::ArrowUp => "key.up",
+        Key::ArrowDown => "key.down",
+        Key::Escape => "key.escape",
+        Key::Enter => "key.enter",
+        Key::Space => "key.space",
+        Key::Tab => "key.tab",
+        Key::Backspace => "key.backspace",
+        Key::Delete => "key.delete",
+        Key::Home => "key.home",
+        Key::End => "key.end",
+        Key::PageUp => "key.page_up",
+        Key::PageDown => "key.page_down",
+        _ => "",
+    };
+    match key {
+        _ if !named.is_empty() => crate::lang::t(named).into(),
+        _ => {
+            let symbol = key.symbol_or_name();
+            if symbol.chars().count() == 1 {
+                symbol.into()
+            } else {
+                key.name().into()
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keymap {
+    bindings: Vec<(Command, Vec<KeyCombo>)>,
+}
+
+pub fn defaults(command: Command) -> Vec<KeyCombo> {
+    info(command)
+        .defaults
+        .iter()
+        .filter_map(|text| KeyCombo::parse(text))
+        .collect()
+}
+
+impl Keymap {
+    /// `overrides` maps command ids to their complete binding list (possibly empty).
+    pub fn new(overrides: &BTreeMap<String, Vec<String>>) -> Self {
+        let bindings = COMMANDS
+            .iter()
+            .map(|info| {
+                let combos = match overrides.get(info.id) {
+                    Some(list) => list.iter().filter_map(|t| KeyCombo::parse(t)).collect(),
+                    None => defaults(info.command),
+                };
+                (info.command, combos)
+            })
+            .collect();
+        Self { bindings }
+    }
+    pub fn bindings(&self, command: Command) -> &[KeyCombo] {
+        self.bindings
+            .iter()
+            .find(|(c, _)| *c == command)
+            .map(|(_, combos)| combos.as_slice())
+            .unwrap_or(&[])
+    }
+    /// The first binding, for tooltips and menus.
+    pub fn label(&self, command: Command) -> Option<String> {
+        self.bindings(command).first().map(KeyCombo::label)
+    }
+    /// "Label · Shortcut", or the label alone when the command is unbound.
+    pub fn hint(&self, text: &str, command: Command) -> String {
+        match self.label(command) {
+            Some(key) => format!("{text} · {key}"),
+            None => text.into(),
+        }
+    }
+    pub fn find(&self, key: Key, physical: Option<Key>, modifiers: Modifiers) -> Option<Command> {
+        self.bindings
+            .iter()
+            .find(|(_, combos)| combos.iter().any(|c| c.matches(key, physical, modifiers)))
+            .map(|(command, _)| *command)
+    }
+    pub fn owner(&self, combo: &KeyCombo) -> Option<Command> {
+        self.bindings
+            .iter()
+            .find(|(_, combos)| combos.contains(combo))
+            .map(|(command, _)| *command)
+    }
+    fn set(&mut self, command: Command, combos: Vec<KeyCombo>) {
+        if let Some(entry) = self.bindings.iter_mut().find(|(c, _)| *c == command) {
+            entry.1 = combos;
+        }
+    }
+    /// Store only commands whose bindings differ from Lightroom's defaults.
+    pub fn overrides(&self) -> BTreeMap<String, Vec<String>> {
+        self.bindings
+            .iter()
+            .filter(|(command, combos)| *combos != defaults(*command))
+            .map(|(command, combos)| {
+                (
+                    info(*command).id.to_owned(),
+                    combos.iter().map(KeyCombo::storage).collect(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// State for the shortcut editor window.
+#[derive(Default)]
+pub struct Editor {
+    pub draft: Option<Keymap>,
+    capturing: Option<Command>,
+    message: Option<String>,
+}
+
+pub enum EditorResult {
+    Open,
+    Save(BTreeMap<String, Vec<String>>),
+    Close,
+}
+
+impl Editor {
+    pub fn open(&mut self, overrides: &BTreeMap<String, Vec<String>>) {
+        self.draft = Some(Keymap::new(overrides));
+        self.capturing = None;
+        self.message = None;
+    }
+    pub fn is_open(&self) -> bool {
+        self.draft.is_some()
+    }
+    pub fn show(&mut self, ctx: &egui::Context) -> EditorResult {
+        let Some(mut draft) = self.draft.take() else {
+            return EditorResult::Close;
+        };
+        let mut result = EditorResult::Open;
+        let mut open = true;
+        // While waiting for a key, take the next press before any widget does.
+        if let Some(command) = self.capturing {
+            let press = ctx.input_mut(|input| {
+                let mut found = None;
+                input.events.retain(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        physical_key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if found.is_none() => {
+                        found = Some((*key, *physical_key, *modifiers));
+                        false
+                    }
+                    egui::Event::Text(_) => false,
+                    _ => true,
+                });
+                found
+            });
+            if let Some((key, physical, modifiers)) = press {
+                self.capturing = None;
+                if key == Key::Escape && modifiers.is_none() {
+                    self.message = None;
+                } else if let Some(combo) = KeyCombo::from_press(key, physical, modifiers) {
+                    self.message = None;
+                    if let Some(previous) = draft.owner(&combo).filter(|c| *c != command) {
+                        let remaining: Vec<_> = draft
+                            .bindings(previous)
+                            .iter()
+                            .copied()
+                            .filter(|c| *c != combo)
+                            .collect();
+                        draft.set(previous, remaining);
+                        self.message = Some(crate::lang::tf(
+                            "shortcuts.moved",
+                            &[("key", &combo.label()), ("command", info(previous).title())],
+                        ));
+                    }
+                    let mut combos = draft.bindings(command).to_vec();
+                    if !combos.contains(&combo) {
+                        combos.push(combo);
+                    }
+                    draft.set(command, combos);
+                }
+            }
+        }
+        egui::Window::new(crate::lang::t("command.help"))
+            .id(egui::Id::new("shortcut-editor"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(560.)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        crate::lang::t("shortcuts.hint"),
+                    )
+                    .small()
+                    .color(egui::Color32::from_rgb(156, 163, 175)),
+                );
+                if let Some(message) = &self.message {
+                    ui.label(RichText::new(message).small().color(egui::Color32::from_rgb(213, 160, 121)));
+                }
+                ui.add_space(6.);
+                let height = (ctx.screen_rect().height() - 220.).clamp(220., 560.);
+                egui::ScrollArea::vertical()
+                    .max_height(height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for group in GROUPS {
+                            ui.add_space(6.);
+                            ui.label(RichText::new(group_title(group)).strong());
+                            ui.add_space(2.);
+                            for info in COMMANDS.iter().filter(|i| i.group == group) {
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(250., 22.),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_width(250.);
+                                            ui.add(egui::Label::new(info.title()).truncate());
+                                        },
+                                    );
+                                    let mut remove = None;
+                                    for combo in draft.bindings(info.command) {
+                                        if ui
+                                            .small_button(combo.label())
+                                            .on_hover_text(crate::lang::t("shortcuts.remove"))
+                                            .clicked()
+                                        {
+                                            remove = Some(*combo);
+                                        }
+                                    }
+                                    if let Some(combo) = remove {
+                                        let rest = draft
+                                            .bindings(info.command)
+                                            .iter()
+                                            .copied()
+                                            .filter(|c| *c != combo)
+                                            .collect();
+                                        draft.set(info.command, rest);
+                                    }
+                                    if self.capturing == Some(info.command) {
+                                        ui.label(
+                                            RichText::new(crate::lang::t("shortcuts.press"))
+                                                .small()
+                                                .color(egui::Color32::from_rgb(213, 160, 121)),
+                                        );
+                                    } else if ui
+                                        .small_button("+")
+                                        .on_hover_text(crate::lang::t("shortcuts.add"))
+                                        .clicked()
+                                    {
+                                        self.capturing = Some(info.command);
+                                        self.message = None;
+                                    }
+                                });
+                            }
+                        }
+                    });
+                ui.add_space(8.);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(crate::lang::t("shortcuts.reset")).clicked() {
+                        draft = Keymap::new(&BTreeMap::new());
+                        self.capturing = None;
+                        self.message = None;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(crate::lang::t("shortcuts.save")).color(egui::Color32::from_rgb(32, 25, 20)),
+                                )
+                                .fill(egui::Color32::from_rgb(213, 160, 121)),
+                            )
+                            .clicked()
+                        {
+                            result = EditorResult::Save(draft.overrides());
+                        }
+                        if ui.button(crate::lang::t("dialog.cancel")).clicked() {
+                            result = EditorResult::Close;
+                        }
+                    });
+                });
+            });
+        if !open {
+            result = EditorResult::Close;
+        }
+        match result {
+            EditorResult::Open => self.draft = Some(draft),
+            _ => self.capturing = None,
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: Modifiers = Modifiers::NONE;
+    const SHIFT: Modifiers = Modifiers::SHIFT;
+    const CTRL: Modifiers = Modifiers::CTRL;
+
+    #[test]
+    fn defaults_parse_and_never_collide() {
+        let keymap = Keymap::new(&BTreeMap::new());
+        let mut seen = std::collections::HashMap::new();
+        for info in COMMANDS {
+            assert_eq!(defaults(info.command).len(), info.defaults.len(), "{}", info.id);
+            for combo in keymap.bindings(info.command) {
+                assert_eq!(KeyCombo::parse(&combo.storage()), Some(*combo));
+                if let Some(other) = seen.insert(*combo, info.id) {
+                    panic!("{} is bound to both {other} and {}", combo.label(), info.id);
+                }
+            }
+        }
+        assert!(keymap.overrides().is_empty());
+    }
+
+    #[test]
+    fn lightroom_keys_reach_their_commands() {
+        let keymap = Keymap::new(&BTreeMap::new());
+        let find = |key, physical, modifiers| keymap.find(key, physical, modifiers);
+        assert_eq!(find(Key::Num3, Some(Key::Num3), NONE), Some(Command::Rate(3)));
+        // US Shift+3 is "#"; German Shift+0 is "=". Both are the digit keys.
+        assert_eq!(find(Key::Num3, Some(Key::Num3), SHIFT), Some(Command::RateAndNext(3)));
+        assert_eq!(find(Key::Equals, Some(Key::Num0), SHIFT), Some(Command::RateAndNext(0)));
+        assert_eq!(find(Key::P, None, NONE), Some(Command::Pick));
+        assert_eq!(find(Key::P, None, SHIFT), Some(Command::PickAndNext));
+        assert_eq!(find(Key::CloseBracket, None, NONE), Some(Command::RateUp));
+        assert_eq!(find(Key::CloseBracket, None, CTRL), Some(Command::RotateRight));
+        // German: Ctrl+"=" needs Shift; AltGr+9 types "]".
+        assert_eq!(find(Key::Equals, Some(Key::Num0), CTRL | SHIFT), Some(Command::ZoomIn));
+        assert_eq!(
+            find(Key::CloseBracket, Some(Key::Num9), CTRL | Modifiers::ALT),
+            Some(Command::RateUp)
+        );
+        assert_eq!(find(Key::Z, None, NONE), Some(Command::ToggleZoom));
+        assert_eq!(find(Key::Enter, None, CTRL), Some(Command::Play));
+        assert_eq!(find(Key::Enter, None, NONE), Some(Command::Loupe));
+        // Filter: the search as in Lightroom, the bar, and the on/off switch.
+        assert_eq!(find(Key::F, None, CTRL), Some(Command::Filters));
+        assert_eq!(find(Key::F, None, CTRL | SHIFT), Some(Command::FilterBar));
+        assert_eq!(find(Key::L, None, CTRL), Some(Command::FilterToggle));
+        assert_eq!(info(Command::FilterToggle).title(), "Switch the filter off or on");
+        assert_eq!(group_title("Filter"), "Filter");
+    }
+
+    /// Commands, groups, and keys are named by the language file; the English
+    /// file says exactly what the program has built in.
+    #[test]
+    fn every_command_group_and_key_is_named_in_the_language_file() {
+        for info in COMMANDS {
+            assert_eq!(
+                crate::lang::try_t(&format!("command.{}", info.id)),
+                Some(info.label),
+                "command.{} in lang/en.toml",
+                info.id
+            );
+        }
+        for group in GROUPS {
+            let key = format!("command.group.{}", group.to_lowercase().replace(' ', "-"));
+            assert_eq!(crate::lang::try_t(&key), Some(group), "{key}");
+        }
+        for (key, label) in [
+            (Key::ArrowLeft, "Left"),
+            (Key::ArrowDown, "Down"),
+            (Key::Escape, "Esc"),
+            (Key::Enter, "Enter"),
+            (Key::Space, "Space"),
+            (Key::Delete, "Delete"),
+            (Key::Home, "Home"),
+            (Key::PageDown, "PageDown"),
+            (Key::F11, "F11"),
+            (Key::L, "L"),
+        ] {
+            assert_eq!(key_label(key), label);
+        }
+        let combo = KeyCombo::parse("Ctrl+Alt+Shift+Left").unwrap();
+        assert_eq!(combo.label(), "Ctrl+Alt+Shift+Left");
+        assert_eq!(combo.storage(), "Ctrl+Alt+Shift+Left", "stored in English whatever the language");
+        assert_eq!(KeyCombo::parse(&combo.storage()), Some(combo));
+    }
+
+    #[test]
+    fn overrides_round_trip_and_only_store_changes() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("rotate-right".to_string(), vec!["R".to_string()]);
+        overrides.insert("pick".to_string(), vec![]);
+        let keymap = Keymap::new(&overrides);
+        assert_eq!(keymap.find(Key::R, None, NONE), Some(Command::RotateRight));
+        assert_eq!(keymap.find(Key::P, None, NONE), None);
+        assert_eq!(keymap.overrides(), overrides);
+        assert_eq!(keymap.label(Command::Pick), None);
+        assert_eq!(keymap.hint("Rotate", Command::RotateRight), "Rotate · R");
+    }
+
+    #[test]
+    fn editor_captures_a_key_and_moves_it_from_its_previous_command() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        editor.open(&BTreeMap::new());
+        editor.capturing = Some(Command::RotateRight);
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: Key::P,
+            physical_key: Some(Key::P),
+            pressed: true,
+            repeat: false,
+            modifiers: NONE,
+        });
+        let mut result = None;
+        let _ = ctx.run(input, |ctx| result = Some(editor.show(ctx)));
+        assert!(matches!(result, Some(EditorResult::Open)));
+        let draft = editor.draft.as_ref().unwrap();
+        assert!(draft.bindings(Command::RotateRight).contains(&KeyCombo::parse("P").unwrap()));
+        assert!(draft.bindings(Command::Pick).is_empty());
+        assert!(editor.message.as_deref().unwrap().contains("Flag as pick"));
+        assert_eq!(draft.overrides().get("pick"), Some(&Vec::<String>::new()));
+        assert!(editor.capturing.is_none());
+    }
+
+    #[test]
+    fn captured_presses_store_layout_independent_keys() {
+        assert_eq!(
+            KeyCombo::from_press(Key::Exclamationmark, Some(Key::Num1), SHIFT),
+            KeyCombo::parse("Shift+1")
+        );
+        assert_eq!(
+            KeyCombo::from_press(Key::OpenBracket, Some(Key::Num8), CTRL | Modifiers::ALT),
+            KeyCombo::parse("OpenBracket")
+        );
+        assert_eq!(KeyCombo::parse("Ctrl+Shift+O").unwrap().label(), "Ctrl+Shift+O");
+        assert_eq!(KeyCombo::parse("Ctrl+CloseBracket").unwrap().label(), "Ctrl+]");
+    }
+}

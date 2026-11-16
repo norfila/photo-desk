@@ -1,0 +1,445 @@
+# Photo viewer user guide
+
+The full description of how Photo viewer works. The [README](../README.md) is the short overview.
+
+## Open the viewer
+
+Extract **Photo-viewer-Windows.zip** completely, then open
+**Photo viewer\Photo viewer.exe**. Keep the executable, `codecs` folder,
+runtime DLLs, and `licenses` folder together when moving the portable app.
+
+From this source checkout, double-click **Photo viewer.lnk** to open the compiled
+app directly. Building the canonical release refreshes this shortcut automatically.
+**Photo viewer.vbs** is also available; its launcher prefers `dist\Photo viewer\Photo viewer.exe`, then
+`dist\Photo viewer Rust\Photo viewer.exe`, then `build\rust\release\photo-viewer.exe`.
+It does not install anything automatically. The old `run.cmd` entry point forwards to that
+launcher, but Windows starts a command shell for batch files. Use the shortcut or
+executable for normal opening without that shell.
+
+The folder view has a single toolbar. Its left end shows the current folder's name:
+click it for **Open folder…**, **Open images…**, and the last eight folders you
+opened. Next come the photo position, the **Filter** button that shows or hides the
+filter bar, **Compare**, **Statistics**, **Map**, and
+on the right zoom, Fit/Fill, rotate, photo information, fullscreen, and **⋯** for the
+slideshow, CSV export, preferences, and keyboard shortcuts.
+
+Open images or a folder from the folder menu, drop them onto the window, or pass paths:
+
+```powershell
+& ".\Photo viewer.vbs" "D:\Photos\DSC_1234.NEF"
+& ".\Photo viewer.vbs" "D:\Photos\2026"
+```
+
+Opening one image discovers the supported photographs beside it for previous/next
+navigation. Opening several files uses that selection. A folder opens its immediate
+contents in natural filename order. Later Explorer opens are forwarded to the running
+viewer, so double-clicking another photo replaces the one you are looking at.
+
+To look at a photo in a separate window instead (to compare two photos, or keep a
+folder open while checking another), hold **Ctrl** while you double-click it in
+Explorer and keep holding it until the new window appears, or right-click the photo
+and choose **Open in new Photo viewer window** (on Windows 11 it is under **Show more
+options**). Ratings and flags set in several windows at once are all kept. The
+executable accepts `--new-window` for the same behavior.
+
+To enable double-click opening in Explorer, open **⋯ → Preferences…** and choose
+**Set up double-click opening…**. Choose Photo viewer in Windows Default apps for the
+image types you want. Registration applies to your account and leaves Windows'
+default-app choice under your control. Keep the portable folder at its final location
+before registering it. The executable also accepts `--setup-defaults` for this setup.
+If the registered executable was moved, or the registration opens photos through a
+script launcher (which briefly shows a terminal window), the viewer points that
+existing registration back at itself the next time it starts, and
+adds the **Open in new Photo viewer window** entry if it is missing.
+
+## Viewing and reviewing photographs
+
+**Fit** shows the entire photograph, preserving its proportions. **Fill** reaches all
+edges of the viewing area and crops overflowing edges. **100%** uses actual image
+pixels. Zoom with the wheel, **Ctrl+=** / **Ctrl+−**, or toggle between fit and 100%
+with **Z** or **Space**; drag to pan when zoomed in. View rotation does not rewrite
+the image.
+
+The filmstrip scrolls with the mouse wheel, one thumbnail per notch. Drag its top
+edge to make it taller or smaller; the thumbnails grow with it, and the height is
+kept. Double-click a filmstrip thumbnail (or press **E**) to open the focused photo
+view;
+**G** returns to the folder. As in ImageGlass, double-clicking the photo shows actual
+pixels at the spot you clicked, and double-clicking again (also after zooming with the
+wheel) returns to the whole photo. **F** shows only the photo, fullscreen (Lightroom's
+full-screen preview). **F11** makes the window itself fullscreen, as in browsers and
+Explorer, and keeps whatever layout you are in, such as the folder view with its
+filmstrip and panels. **Esc** steps back one level at a time. Double-click the
+window's title bar to maximize it. The window reopens the way you left it, including
+maximized, on the same monitor. A compact floating toolbar sits at the
+top center of the photo. It overlays the image without reserving a full-width strip
+or reducing the canvas. Wider windows add the filename, camera, and available
+aperture, exposure, and ISO details; narrower windows keep the essential controls.
+
+Use the **pin** button, **T**, or **F10** to switch between keeping the toolbar visible and
+automatically hiding it. With the toolbar unpinned, moving to the top edge reveals
+it. It stays visible while you use its controls or the **More** menu, including when
+the pointer moves down into the menu. **More** lists only what the toolbar is not
+already showing at the current window width. Right-click the image for the full menu.
+**Esc** leaves fullscreen first, then returns to browsing.
+
+Preferences remember the opening view, **Keep the floating toolbar visible**,
+fullscreen, Fit/Fill choice, background shade, and slideshow interval. Focused photos
+use Fill by default; choose Fit in preferences to keep every edge of the photo visible.
+
+The viewer includes 0–5 star ratings, pick/reject flags, CSV export, an organized
+metadata panel, an RGB histogram, GIF playback, and a slideshow. Rate with **0–5** or
+the stars in the information panel (click the current star again to clear it), and flag
+with **P**, **X**, and **U** or the pick, unflagged, and reject flags below the stars,
+as in Lightroom Classic. Holding **Shift** with a rating or flag key also moves to
+the next photo, as in Lightroom Classic.
+
+Press **I** for photo information. It lists every metadata field the file contains,
+grouped into File and image, Camera and lens, Exposure, Date and time, Location, Color
+and rendering, and Author and rights, followed by collapsible raw EXIF, XMP, IPTC, RAW,
+and PNG sections. **Show empty fields** adds the standard rows this photo leaves blank;
+the choice is remembered. Search filters fields by name, tag, or value.
+Right-click a value to copy it or to filter the folder by it: **Filter by this value**,
+**Exclude this value**, **At least / At most this** for numbers, and **Taken this day /
+before / after** for the capture date. The view stays as it is, and a note says how
+many photos the filter now shows. Embedded
+ICC profiles are converted to sRGB where supported. The histogram describes the
+displayed rendering; it is not a linear RAW sensor histogram. This is a viewer and
+culling tool, with no image editing or RAW development controls.
+
+### Compare two photos
+
+**Compare** in the toolbar, or **C**, shows the selected photo beside another one, as
+in Lightroom Classic's Compare view: the **Select** on the left and the **Candidate**
+(at first the photo after it) on the right, each with its name, stars, and flag
+underneath. The filmstrip stays below; the candidate is outlined there.
+
+- **Left / Right** step the candidate through the folder; the select stays.
+- **Up** makes the candidate the select, and the photo after it (or, at the end of
+  the folder, before it) the new candidate, never the old select.
+- **Down** swaps the two. Both also have buttons next to **Compare**.
+- Click a side to make it active (outlined). Ratings, flags, zoom, rotation, the
+  information panel, and the right-click menu apply to the active side, and a photo
+  clicked in the filmstrip replaces it. Clicking the other side's photo in the
+  filmstrip only makes that side active; the photos stay where they are.
+- Zoom and position are linked, so both sides show the same detail at the same
+  zoom. The lock button switches the link off to zoom each side on its own.
+- **Compare** or **C** again, **G**, or **Esc** leaves; **E** opens the active side's
+  photo in the photo view.
+
+### Statistics
+
+**Statistics** in the toolbar, or **Ctrl+Shift+S**, shows charts of the photos the
+filter shows (or, with **Whole folder**, of every photo in the folder) in place of the
+photo. It starts with six charts: photos over time, lenses, focal lengths, ratings,
+ISO, and when photos are taken (weekday × hour).
+
+- **Add chart** makes your own: choose the field to **Show** (camera, lens, ISO, focal
+  length, aperture, shutter speed, rating, flag, file type, keywords, city, and the
+  other metadata fields) and how to draw it. Text fields become bars; numbers become a
+  bar per value (50 mm, f/2.8) or ranges when there are many, or dots **against**
+  another number (aperture against focal length); the capture date becomes a timeline
+  (by hour, day, month, or year as the dates span) or a weekday × hour grid.
+- **Bar height** counts photos, or shows the average, lowest, or highest value of a
+  number field per bar, such as the average ISO per lens.
+- **Click a bar** to filter to its photos: a lens is added to the filter, a day or a
+  range replaces the field's earlier range. Charts update as the filter changes.
+- The pencil changes a chart and the bin removes it. **Default charts** brings the
+  starting set back. Charts are saved with the preferences and travel with an
+  exported settings file.
+
+### Map
+
+**Map** in the toolbar, or **Ctrl+Shift+M**, shows where the photos the filter shows
+were taken. Positions come from the photos' GPS data, including Lightroom's XMP
+sidecars for RAW files (positions set in Lightroom's Map module reach the viewer
+once Lightroom saves metadata to the file).
+
+- Photos close together share a numbered marker. Point at a marker to see the photo;
+  click it to select the photo, or to zoom into a group. Double-click a photo's
+  marker to open it.
+- Drag to move the map, use the wheel to zoom. **Show all** zooms to every photo with
+  a position, and **Route** joins the photos in the order they were taken.
+- **Filter to this area**, or holding **Shift** and dragging a box, adds a
+  **GPS position in …** rule to the filter. In the filter search, **GPS position**
+  also finds every photo with (or, with **is empty**, without) a position.
+- The built-in map (Natural Earth country outlines) works offline and sends nothing
+  anywhere. **Street map** switches to OpenStreetMap's street map, **Satellite** to
+  cloud-free satellite images (Sentinel-2 cloudless by EOX: 10 m per pixel, sharp for
+  landscapes and towns, not for single streets). Click the lit one again for the
+  built-in map. The areas you look at are downloaded from tile.openstreetmap.org or
+  tiles.maps.eox.at and kept on this computer for 30 days. Both stay off until you
+  switch one on.
+
+## Filters and presets
+
+A filter is a list of rules. All rules must match; several values within one rule
+match any of them. Rating, flag, file type, and filename are rules like any metadata
+field, so everything is shown and changed the same way. Every change applies at once.
+
+### The filter bar
+
+The folder view has a filter bar under the toolbar. **Filter** in the toolbar, or
+**Ctrl+Shift+F**, hides and shows it. The bar never takes the keyboard: rating, flag,
+and navigation keys keep working while you filter. From left to right:
+
+- **On/off switch** (**Ctrl+L**, as in Lightroom) — off shows every photo and keeps the
+  rules, so the filter can be switched back on.
+- **Stars** — click a star for "at least that many"; click it again to remove the rule.
+  The small menu before the stars changes the comparison (**= ≥ ≤ > < ≠**) or chooses
+  **Unrated**.
+- **Flags** — picked, unflagged, rejected.
+- **Chips** — one per further rule, reading field, comparison, value (for example
+  `ISO ≤ 800`). Click the comparison for the list of comparisons, the field or value for
+  the rule's editor, and **×** to remove the rule. Right-click a chip to **pause** it: a
+  paused rule stays in the filter, struck through, but is not applied.
+- **+ Add** — opens the filter search.
+- **Presets** — right next to **+ Add**: saved filters.
+- On the right: how many photos match ("128 of 1,240") and **Clear**.
+
+Text fields use **is**, **is not**, **contains**, **doesn't contain**, **has a value**,
+**is empty** (the filename has the first four). Numbers (ISO, focal length, aperture,
+shutter speed such as `1/250`, exposure compensation, width, height) use **= ≠ ≥ ≤ > <**
+or **between**. The capture date uses **on**, **before**, **after**, **between**, and
+**in the last N days**. Besides camera, lens, and exposure, rules can use keywords,
+title, description, photographer, city, country, GPS location, flash, white balance,
+exposure program, metering, serial numbers, and any EXIF, XMP, or IPTC tag the photos
+contain.
+
+A rule's editor offers what the folder actually contains:
+
+- **Text** — the folder's values with their photo counts, to click or to search.
+- **Numbers** — a range slider over the values that occur, with a bar per value showing
+  how many photos have it. Handles snap to existing values; **between** has two handles,
+  and a handle at the end of the scale leaves that side open. Typing a number works too.
+- **Dates** — the years with photos, then the months of the chosen year, then the days
+  of the chosen month, each with its count. Click one to select it; **Shift+click**
+  extends the selection to a range. Quick choices (today, last 7 or 30 days, this year,
+  last year) stay available. Dates can be typed as `2026-11-12` or `12.11.2026`.
+
+### The filter search
+
+**Ctrl+F** opens a search bar in the middle of the window, in every view, including
+the photo view and fullscreen; **Esc** closes it. It shows the filter's rules as
+tokens and offers, for what you type, matching values with their photo counts, field
+names, and presets.
+
+- Type `sony` and press **Enter** to add "Camera contains sony", or pick a listed value
+  for an exact match. **Alt+Enter** adds the opposite ("is not", "doesn't contain").
+- Type a comparison: `iso<=800`, `>=3` (stars), `shutter<1/250`.
+- Choosing a field such as **Camera** lists its values; number, date, and rating fields
+  open their rule's editor right in the search.
+- **Left / Right** walk over the rules, so any one of them can be removed
+  (**Backspace** or **Delete**), paused (**Space**), or edited (**Enter**) without
+  touching the others. **Backspace** in the empty box removes the last rule.
+- A preset is found by its name; **Turn filter off** and **Clear filter** are entries
+  in the same list.
+
+The photo view shows no filter controls. The position counter in the toolbar
+(**12 / 37**) is the one place that counts the photos. While a filter hides photos it
+is tinted and marked, and its tooltip names the filter and says of how many photos.
+
+### Presets
+
+**Presets**, next to **+ Add** in the filter bar, lists saved filters. **Picks**,
+**Unrated**, **Rejected**, and **3 stars and up** are built in. Click a preset to apply
+it. After you change the filter, the button shows the preset as modified, and the menu
+offers **Update "name"**, **Revert to "name"**, and **Save current filter as preset…**
+with a name box right in the menu. The pencil renames a preset and the bin removes it.
+
+Built-in presets are part of the program. Removing or changing one only affects your
+settings, and **Restore default presets** brings the originals back. **Import presets…**
+and **Export presets…** read and write a file; when an imported preset has the name of
+an existing one with other rules, you choose **Replace** or **Keep both**. Favorites
+saved by earlier versions appear as presets.
+
+**Preferences → Move settings to another computer** exports and imports preferences,
+shortcuts, and presets together. Recent folders, the window's place, and ratings are
+not part of the file. Before an import replaces the preferences, the current settings
+are copied to `settings.before-import.json` beside the settings file.
+
+### While culling
+
+A photo that stops matching the filter because you rated or flagged it stays in view,
+dimmed in the filmstrip, until you select another photo, so a slip of the finger can
+be corrected. When a filter change hides the current photo, the selection moves to
+the next shown photo rather than to the first one.
+
+When no photo matches, the viewer says so and offers **Turn filter off** and, for each
+rule that alone holds photos back, a button to pause that rule with the number of
+photos it would bring back.
+
+The first time the filter search or a rule's editor opens, or a rule needs it, the
+viewer reads every photo's metadata in the background ("Reading metadata 120 of 1,240"
+in the filmstrip); results and suggestions fill in as it goes. A photo without the
+value never matches a positive rule (such as "Camera is …"), and does match an
+exclusion (such as "Camera is not …").
+
+## Languages and formats
+
+The interface is available in English (built in) and German. Choose the language
+under **Preferences → Language**; it applies as soon as the preferences are saved.
+A file `lang\<code>.toml` beside `Photo viewer.exe` adds a language: copy
+`lang\en.toml`, translate the texts in quotes, and keep the `{placeholders}`. A text a
+file leaves out is shown in English. Key names follow the language too (Ctrl is
+shown as Strg in German); stored shortcuts, filters, and presets use internal names
+and work in every language.
+
+The language does not decide how dates and numbers are written. **Preferences →
+Date format** and **Number format** follow the language by default ("As the
+language: 28.11.2026") and can be set separately: dates as `2026-11-28`,
+`28.11.2026`, `28/11/2026`, or `11/28/2026`, and numbers as `1,234.5`, `1.234,5`, or
+`1 234,5`. So German texts can be combined with ISO dates, or English texts with
+day-first dates. Dates can always be typed as `2026-11-28` or `28.11.2026`; a date
+with slashes is read in the order of the chosen date format.
+
+Not translated: values read from the photos (for example `landscape` or a flash
+mode), the names of EXIF, XMP, and IPTC tags, rare technical error details, and the
+entries the viewer registers in Explorer's right-click menu.
+
+## Formats and loading behavior
+
+The viewer supports JPEG, PNG, GIF, TIFF, WebP, BMP, ICO, PNM, TGA, DDS, QOI, PCX,
+JPEG 2000, and supported Photoshop PSD composites, plus formats handled by available
+Windows imaging codecs. A recognized extension is not a promise that every encoding
+variant or camera model can be decoded. JPEG 2000 color-space support and PSD
+composite support are limited; PSB is not supported.
+
+RAW support uses bundled LibRaw and its camera compatibility database. RAW files show
+the camera's embedded JPEG preview at every stage, including fullscreen and 100%, so
+the photo keeps the camera's own color and contrast and never changes look while you
+browse or zoom. Many cameras embed a full-size preview; Photo viewer does not apply
+Lightroom or other XMP develop settings. When a camera's preview is small, **Preferences
+→ Develop RAW sensor data when zooming past the camera preview** trades that
+consistency for detail: zooming beyond the preview then shows LibRaw's neutral
+development, which looks flatter than the camera rendering. The information panel's
+**RAW rendering** row says which one is shown.
+
+HEIC/HEIF uses Windows imaging codecs when available, with a bundled libheif HEVC
+fallback. **AVIF currently requires a compatible Windows AV1 imaging codec**; the
+bundled libheif build does not provide an AV1 decoder. Keep the bundled codec DLLs
+with the application. Compression variants and metadata availability can differ
+between containers.
+
+Previews are decoded at your screen's size, so Fit and Fill show a sharp photo without
+a separate full-resolution pass. Like ImageGlass's image booster, the viewer decodes
+the next two photos in your browsing direction and the previous one while you look at
+the current photo, so stepping at a normal pace shows each photo sharp immediately
+(a 24 MP JPEG takes about 0.1 s to prepare). When you flip faster than that, it shows
+a cached small image first and refines it once you pause. Queued work is replaced by
+the latest selection and late results for older selections are ignored. Full
+resolution is decoded separately when you zoom in further. Thumbnail and preview
+caches are bounded at 64 MiB and 320 MiB respectively; display textures and active
+decoder buffers require additional memory.
+
+The interface, scheduling, filtering, persistence, and rendering are Rust code.
+Windows Imaging Component, LibRaw, libheif, and Rust image decoders perform the image
+work. The language-comparison benchmarks measure small decoder programs and
+are not end-to-end timings for this viewer.
+
+A useful preview in under a second remains a target, not a guarantee for arbitrary
+files or hardware. Large PNG/TIFF, progressive JPEG, full RAW development, unusual
+compression, color conversion, slow drives, and large folders can take longer.
+
+## Review data and settings
+
+Ratings and flags are written into the photos as XMP, using the same fields as
+Lightroom Classic: stars in `xmp:Rating` (0–5) and the flag in `xmpDM:pick` (1 pick,
+0 none, −1 reject, as Lightroom Classic 13.2 and later write it), plus `xmpDM:good`
+for Lightroom. JPEG, PNG, TIFF, and DNG files carry the XMP inside the file; camera RAW
+and HEIC/HEIF files get an `.xmp` sidecar with the same name, which Lightroom, Bridge,
+and Capture One read. Existing sidecars keep all their other content, such as Lightroom
+develop settings. Only the XMP packet changes; image data and other metadata are
+copied byte for byte, and the file is replaced atomically while keeping its creation
+date. Other formats (WebP, GIF, BMP, and so on) keep their review only in Photo viewer.
+Turn this off under **Preferences → Save ratings and flags in the photo files**.
+
+When a folder opens, ratings and flags already stored in its files (for example by
+Lightroom with "Automatically write changes into XMP") are read in the background and
+shown in the filmstrip, panel, and filters. A file that records no rating or flag does
+not clear one kept by Photo viewer. Lightroom reads changed XMP after **Metadata → Read
+Metadata from Files**.
+
+Photo viewer also keeps an index at `%LOCALAPPDATA%\Photo viewer\reviews.json` for
+fast filtering. Entries use absolute image paths. Ratings given before XMP saving existed stay in this index until a photo
+is rated again. CSV export columns are `path`, `name`, `rating`, and `flag`.
+
+Native preferences and filter presets are stored in
+`%LOCALAPPDATA%\Photo viewer\settings.json`. Saves replace the JSON files atomically; damaged data is backed up
+before replacement. Saving preferences never touches photo files.
+
+## Keyboard
+
+Defaults follow Lightroom Classic. Change any of them under **Preferences → Keyboard
+shortcuts…** (or **Customize shortcuts…** in the **F1** list): click **+** and press
+the new key, or click a key to remove it. A key already in use moves to the new
+command. **Reset to Lightroom Classic defaults** restores everything.
+
+| Key | Action |
+| --- | --- |
+| Left / Right, Home / End | Previous / next, first / last photo |
+| E or Enter / G | Photo view (Loupe) / browse folder (Grid) |
+| C | Compare view (Left / Right: candidate; Up: make select; Down: swap) |
+| Ctrl+Shift+S / Ctrl+Shift+M | Statistics / map |
+| F | Fullscreen photo |
+| F11 | Fullscreen window (keeps the current layout) |
+| Esc | Stop slideshow; leave fullscreen, statistics, map, compare, or photo view |
+| Z or Space | Toggle zoom between fit and 100% |
+| Ctrl+= / Ctrl+− | Zoom in / out |
+| Ctrl+0 / Ctrl+Alt+0 / Ctrl+1 | Fit / Fill / actual pixels |
+| Ctrl+] / Ctrl+[ | Rotate clockwise / counterclockwise |
+| I | Photo information |
+| Tab | Hide or show panels |
+| T or F10 | Keep the floating toolbar visible |
+| Ctrl+Enter | Slideshow (pauses an animation) |
+| 0–5 | Star rating; 0 clears it |
+| Shift+0–5 | Rate and go to the next photo |
+| ] / [ | Increase / decrease rating |
+| P / X / U | Pick / reject / remove flag |
+| Shift+P / Shift+X / Shift+U | Flag and go to the next photo |
+| ` (backtick) | Toggle pick |
+| Ctrl+Up / Ctrl+Down | Raise / lower flag |
+| Ctrl+O / Ctrl+Shift+I | Open images / folder (Ctrl+Shift+O also works) |
+| Ctrl+F | Filter search |
+| Ctrl+Shift+F | Show or hide the filter bar |
+| Ctrl+L | Switch the filter off or on |
+| Ctrl+Shift+E | Export ratings and flags as CSV |
+| Ctrl+, | Preferences |
+| Ctrl+/ or F1 | Keyboard shortcuts |
+
+On keyboards where `[`, `]`, or `=` need AltGr or Shift (such as German), those
+characters still work as typed; you can also assign any other key in the editor.
+
+## Build and verify the Rust application
+
+Use 64-bit Windows 10/11 with Rust stable and a Windows resource compiler
+(`rc.exe`, `windres.exe`, or Zig). The existing local benchmark toolchain is supported.
+Build dependencies are pinned in `rust-viewer\Cargo.lock`.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1 -Test -Package
+```
+
+The default build uses the local Cargo dependency cache and does not download or
+install toolchains. On a new development machine, install the toolchain yourself and
+use `-Online` for the first Cargo dependency download. The build stages the portable
+folder at `dist\Photo viewer` and optionally creates
+`dist\Photo-viewer-Windows.zip`. `setup.cmd` is a compatibility entry for an
+explicit, hidden offline build, with failures recorded in the temporary build log.
+`build.cmd` builds and packages Rust from a development terminal.
+
+Native codec DLLs and their license texts come from `rust-viewer\assets\codecs`. See [Rust build notes](../rust-viewer/README.md) and
+[native component notices](../rust-viewer/THIRD_PARTY_NOTICES.md) for dependencies and
+redistribution details. This is an unsigned portable build, with no automatic updater.
+
+Verify local images using isolated review/settings data and capture the actual UI:
+
+```powershell
+& ".\dist\Photo viewer\Photo viewer.exe" --verify .\artifacts\my-check "D:\Photos\photo.jpg" "D:\Photos\photo.NEF"
+& ".\dist\Photo viewer\Photo viewer.exe" --verify-codecs .\artifacts\my-codecs "D:\Photos\photo.jpg"
+```
+
+`--verify` records screenshots, image availability, and viewing modes in the output
+directory. `--verify-codecs` records thumbnail/preview decoding and metadata in
+`codecs.json`. Neither mode registers file associations or uses the real review
+database. Codec verification exits with an error when a supplied file fails.
