@@ -10,7 +10,9 @@ use crate::{
     persistence::SettingsStore,
     platform,
     review_xmp::{self, FileReview, Storage},
+    selection::{Click, Selection},
     shortcuts::{self, Command, EditorResult, Keymap},
+    transfer,
     types::{Decoded, Metadata},
     view::{Sizing, View},
 };
@@ -36,6 +38,8 @@ const FOLDER_POPUP: &str = "top-bar-folder-menu";
 const MORE_POPUP: &str = "top-bar-more-menu";
 /// The filmstrip's smallest and largest height, in points.
 const FILMSTRIP_HEIGHT: (f32, f32) = (120., 300.);
+/// The GPS badge on a filmstrip thumbnail: a square of this side, in points.
+const GPS_BADGE_SIZE: f32 = 16.;
 const PICK_COLOR: Color32 = Color32::from_rgb(146, 200, 161);
 const REJECT_COLOR: Color32 = Color32::from_rgb(219, 150, 147);
 type ScanResult = (u64, Result<Vec<PathBuf>, String>, Option<PathBuf>);
@@ -44,6 +48,7 @@ type InformationResult = (PathBuf, Result<Metadata, String>);
 type ReviewJob = (PathBuf, u8, String);
 type ReviewWritten = (PathBuf, Result<Storage, String>);
 type ReviewImport = (u64, Vec<(PathBuf, FileReview)>, bool);
+type TransferResult = (transfer::Mode, PathBuf, transfer::Report);
 
 /// What the folder view's main area shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +162,17 @@ pub struct PhotoApp {
     folder_view: FolderView,
     stats: stats::StatsUi,
     map: map::MapUi,
+    /// Photos selected beside the current one (Ctrl/Shift+click).
+    selection: Selection,
+    /// What the open filmstrip right-click menu acts on.
+    menu_targets: Vec<PathBuf>,
+    transfer_tx: Sender<TransferResult>,
+    transfer_rx: Receiver<TransferResult>,
+    /// A copy or move is running in the background; for a move, the photos
+    /// it is taking away (they cannot be rated until it is done).
+    transferring: Option<HashSet<PathBuf>>,
+    /// The thumbnail clicked last, so a double-click needs both clicks on it.
+    last_tile_click: Option<PathBuf>,
 }
 
 impl PhotoApp {
@@ -213,6 +229,7 @@ impl PhotoApp {
                 }
             });
         let (review_import_tx, review_import_rx) = mpsc::channel();
+        let (transfer_tx, transfer_rx) = mpsc::channel();
         crate::decode::RAW_DEVELOP.store(
             settings.preferences.raw_develop,
             Ordering::Relaxed,
@@ -245,6 +262,12 @@ impl PhotoApp {
             folder_view: FolderView::Photo,
             stats: stats::StatsUi::default(),
             map: map::MapUi::default(),
+            selection: Selection::default(),
+            menu_targets: Vec::new(),
+            transfer_tx,
+            transfer_rx,
+            transferring: None,
+            last_tile_click: None,
             ctx: ctx.clone(),
             loader: Loader::new(ctx),
             settings,
@@ -381,6 +404,7 @@ impl PhotoApp {
         }
         self.slideshow = false;
         self.end_compare();
+        self.selection.clear();
         self.filter = PhotoFilter::default();
         self.fui.palette_open = false;
         self.fui.editing = None;
@@ -472,6 +496,10 @@ impl PhotoApp {
         }
     }
     fn select(&mut self, path: PathBuf) {
+        // A photo outside a multiple selection becomes the only selected one.
+        if !self.selection.contains(&path) {
+            self.selection.clear();
+        }
         if self.current.as_ref() == Some(&path) {
             return;
         }
@@ -524,6 +552,8 @@ impl PhotoApp {
             self.step_candidate(step);
             return;
         }
+        // As in Lightroom, stepping leaves a multiple selection.
+        self.selection.clear();
         self.last_step = step;
         let Some(i) = self
             .current
@@ -672,7 +702,7 @@ impl PhotoApp {
                     self.facets_dirty = true;
                     self.apply_filter(preferred);
                     self.import_file_reviews();
-                    if self.fui.palette_open || self.fui.editing.is_some() {
+                    if self.fui.palette_open || self.fui.editing.is_some() || self.settings.preferences.gps_markers {
                         self.ensure_index();
                     }
                 }
@@ -760,6 +790,10 @@ impl PhotoApp {
                     Instant::now() + Duration::from_millis(frame.delay_ms.max(10) as u64);
             }
         }
+        while let Ok((mode, destination, report)) = self.transfer_rx.try_recv() {
+            self.transferring = None;
+            self.transfer_done(mode, &destination, report);
+        }
         self.compare_poll();
         if self.slideshow && Instant::now() >= self.slide_due && self.image.is_some() {
             if let Some(i) = self
@@ -767,6 +801,7 @@ impl PhotoApp {
                 .as_ref()
                 .and_then(|p| self.visible.iter().position(|x| x == p))
             {
+                self.selection.clear();
                 self.select_index((i + 1) % self.visible.len());
             }
             self.slide_due = Instant::now()
@@ -794,6 +829,7 @@ impl PhotoApp {
             .cloned()
             .collect();
         self.visible = visible;
+        self.selection.retain(&self.visible);
         if !self.visible.is_empty() {
             let path = target
                 .clone()
@@ -907,8 +943,17 @@ impl PhotoApp {
                 }
             });
     }
+    /// A running move is taking `path` away: a rating written now would land
+    /// at its old place.
+    fn moving(&mut self, path: &Path) -> bool {
+        let moving = self.transferring.as_ref().is_some_and(|photos| photos.contains(path));
+        if moving {
+            self.notice(t("transfer.busy"));
+        }
+        moving
+    }
     fn set_rating(&mut self, rating: u8) {
-        if let Some(p) = self.review_target() {
+        if let Some(p) = self.review_target().filter(|p| !self.moving(p)) {
             let before = self.reviews.rating(&p);
             match self.reviews.set_rating(&p, rating) {
                 Ok(()) => {
@@ -922,7 +967,7 @@ impl PhotoApp {
         }
     }
     fn set_flag(&mut self, flag: &str) {
-        if let Some(p) = self.review_target() {
+        if let Some(p) = self.review_target().filter(|p| !self.moving(p)) {
             let before = self.reviews.flag(&p).to_owned();
             match self.reviews.set_flag(&p, flag) {
                 Ok(()) => {
@@ -973,6 +1018,7 @@ impl PhotoApp {
             .and_then(|p| self.visible.iter().position(|x| x == p))
             .and_then(|i| self.visible.get(i + 1))
             .cloned();
+        self.selection.clear();
         change(self);
         if let Some(next) = next {
             self.select(next);
@@ -1047,6 +1093,136 @@ impl PhotoApp {
             Ok(None) => (),
             Err(e) => self.notice(e),
         }
+    }
+    /// Show or hide the GPS badge on the filmstrip's thumbnails. The photos'
+    /// positions are read in the background the first time.
+    fn toggle_gps_markers(&mut self) {
+        let show = !self.settings.preferences.gps_markers;
+        self.settings.preferences.gps_markers = show;
+        self.save_settings();
+        if show {
+            self.ensure_index();
+        }
+    }
+    /// The photos Copy to folder and Move to folder act on: the selection in
+    /// the folder view, the photo shown in the photo view or while comparing.
+    fn transfer_targets(&self) -> Vec<PathBuf> {
+        if self.comparing() || self.focused || self.fullscreen || self.distraction {
+            self.review_target().into_iter().collect()
+        } else {
+            self.selection.selected(&self.visible, self.current.as_ref())
+        }
+    }
+    /// Ask where to, then copy or move `photos` there in the background.
+    fn transfer(&mut self, mode: transfer::Mode, photos: Vec<PathBuf>) {
+        if photos.is_empty() {
+            return;
+        }
+        if self.transferring.is_some() {
+            self.notice(t("transfer.busy"));
+            return;
+        }
+        let count = tn("filter.photos", photos.len());
+        let (title, button, working) = match mode {
+            transfer::Mode::Copy => ("transfer.copy_title", "transfer.copy_button", "transfer.copying"),
+            transfer::Mode::Move => ("transfer.move_title", "transfer.move_button", "transfer.moving"),
+        };
+        let destination = match platform::destination_folder(&tf(title, &[("photos", &count)]), t(button)) {
+            Ok(Some(folder)) => library::absolute_path(&folder).unwrap_or(folder),
+            Ok(None) => return,
+            Err(e) => {
+                self.notice(e);
+                return;
+            }
+        };
+        self.transferring = Some(match mode {
+            transfer::Mode::Move => photos.iter().cloned().collect(),
+            transfer::Mode::Copy => HashSet::new(),
+        });
+        self.notice(tf(working, &[("photos", &count)]));
+        let tx = self.transfer_tx.clone();
+        let ctx = self.ctx.clone();
+        let _ = thread::Builder::new()
+            .name("photo-transfer".into())
+            .spawn(move || {
+                let report = transfer::run(mode, &photos, &destination);
+                let _ = tx.send((mode, destination, report));
+                ctx.request_repaint();
+            });
+    }
+    /// A copy or move finished: ratings follow the photos, moved photos leave
+    /// the folder view, and a notice says what happened.
+    fn transfer_done(&mut self, mode: transfer::Mode, destination: &Path, report: transfer::Report) {
+        let moving = mode == transfer::Mode::Move;
+        let mut carried = false;
+        for (from, to) in &report.done {
+            carried |= self.reviews.carry(from, to, moving);
+        }
+        if carried {
+            if let Err(error) = self.reviews.persist() {
+                self.notice(tf("notice.rating_failed", &[("error", &error.to_string())]));
+            }
+        }
+        if moving && !report.done.is_empty() {
+            let gone: HashSet<PathBuf> = report.done.iter().map(|(from, _)| from.clone()).collect();
+            // Where the selection goes when its photo left: the next photo
+            // that stayed, else the one before it.
+            let next = self.current.as_ref().filter(|c| gone.contains(*c)).and_then(|current| {
+                let at = self.visible.iter().position(|p| p == current)?;
+                self.visible[at..]
+                    .iter()
+                    .chain(self.visible[..at].iter().rev())
+                    .find(|p| !gone.contains(*p))
+                    .cloned()
+            });
+            let candidate_gone = self.compare.as_ref().is_some_and(|c| gone.contains(&c.candidate));
+            if candidate_gone || self.current.as_ref().is_some_and(|c| gone.contains(c)) {
+                self.end_compare();
+            }
+            if self.current.as_ref().is_some_and(|c| gone.contains(c)) {
+                self.clear_selection();
+            }
+            self.paths.retain(|p| !gone.contains(p));
+            self.visible.retain(|p| !gone.contains(p));
+            self.metadata.retain(|p, _| !gone.contains(p));
+            self.thumbs.retain(|p, _| !gone.contains(p));
+            self.thumb_order.retain(|p| !gone.contains(p));
+            self.information_cache.retain(|p, _| !gone.contains(p));
+            self.information_order.retain(|p| !gone.contains(p));
+            if self.fui.held.as_ref().is_some_and(|p| gone.contains(p)) {
+                self.fui.held = None;
+            }
+            self.facets_dirty = true;
+            if self.paths.is_empty() {
+                self.clear_selection();
+                self.visible.clear();
+            } else {
+                self.apply_filter(next);
+            }
+        }
+        let folder = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| destination.to_string_lossy().into_owned());
+        let mut lines = Vec::new();
+        if !report.done.is_empty() {
+            let key = if moving { "transfer.moved" } else { "transfer.copied" };
+            lines.push(tf(key, &[("photos", &tn("filter.photos", report.done.len())), ("folder", &folder)]));
+        }
+        if !report.skipped.is_empty() {
+            lines.push(tf("transfer.skipped", &[("photos", &tn("filter.photos", report.skipped.len()))]));
+        }
+        if let Some((path, error)) = report.failed.first() {
+            let (one, many) = if moving {
+                ("transfer.move_failed", "transfer.move_failed_many")
+            } else {
+                ("transfer.copy_failed", "transfer.copy_failed_many")
+            };
+            let arguments = [("file", file_name(path)), ("error", error.clone()), ("photos", tn("filter.photos", report.failed.len()))];
+            let arguments: Vec<(&str, &str)> = arguments.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            lines.push(tf(if report.failed.len() == 1 { one } else { many }, &arguments));
+        }
+        self.notice(lines.join("\n"));
     }
     fn preferred_sizing(&self) -> Sizing {
         if self.settings.preferences.photo_sizing == "fill" {
@@ -1230,8 +1406,12 @@ impl PhotoApp {
             Command::PreviousPhoto => self.navigate(-1),
             Command::FirstPhoto if self.comparing() => self.candidate_at_end(false),
             Command::LastPhoto if self.comparing() => self.candidate_at_end(true),
-            Command::FirstPhoto => self.select_index(0),
+            Command::FirstPhoto => {
+                self.selection.clear();
+                self.select_index(0)
+            }
             Command::LastPhoto => {
+                self.selection.clear();
                 if !self.visible.is_empty() {
                     self.select_index(self.visible.len() - 1)
                 }
@@ -1247,6 +1427,15 @@ impl PhotoApp {
             Command::CompareMakeSelect => self.make_select(),
             Command::Statistics => self.toggle_folder_view(FolderView::Statistics),
             Command::Map => self.toggle_folder_view(FolderView::Map),
+            Command::GpsMarkers => self.toggle_gps_markers(),
+            Command::SelectAll => {
+                if !self.comparing() {
+                    self.selection.select_all(&self.visible);
+                }
+            }
+            Command::SelectNone => self.selection.clear(),
+            Command::CopyToFolder => self.transfer(transfer::Mode::Copy, self.transfer_targets()),
+            Command::MoveToFolder => self.transfer(transfer::Mode::Move, self.transfer_targets()),
             Command::Fullscreen => self.set_fullscreen(!self.fullscreen),
             Command::WindowFullscreen => self.set_window_fullscreen(!self.window_fullscreen),
             // Esc steps back one level: photo fullscreen, photo view, then
@@ -2029,6 +2218,9 @@ impl PhotoApp {
             ) {
                 self.set_window_fullscreen(!self.window_fullscreen);
             }
+            if self.menu_item(ui, t("command.gps-markers"), Some(Command::GpsMarkers), self.settings.preferences.gps_markers) {
+                self.toggle_gps_markers();
+            }
             ui.separator();
             if self.menu_item(ui, t("menu.export"), Some(Command::Export), false) {
                 self.export();
@@ -2084,7 +2276,12 @@ impl PhotoApp {
                 let paths = self.visible.clone();
                 let current = self.current.clone();
                 let candidate = self.compare.as_ref().map(|c| c.candidate.clone());
+                let comparing = candidate.is_some();
+                let gps_markers = self.settings.preferences.gps_markers;
                 let mut selected = None;
+                let mut secondary = None;
+                let mut menu_action = None;
+                let mut reveal = false;
                 let mut focus = false;
                 // The thumbnail fills what the name and stars leave of the
                 // tile, at 13:8 (126 × 111 at the usual height).
@@ -2129,8 +2326,12 @@ impl PhotoApp {
                             let response =
                                 ui.interact(rect, Id::new(("photo-tile", path)), Sense::click());
                             let is_selected = current.as_ref() == Some(path);
+                            // Selected beside the active photo (Ctrl/Shift+click).
+                            let also_selected = !is_selected && self.selection.contains(path);
                             let color = if is_selected {
                                 Color32::from_rgb(48, 43, 39)
+                            } else if also_selected {
+                                Color32::from_rgb(42, 39, 36)
                             } else if response.hovered() {
                                 Color32::from_rgb(40, 45, 51)
                             } else {
@@ -2142,6 +2343,13 @@ impl PhotoApp {
                                     rect,
                                     5.,
                                     Stroke::new(1.5_f32, ACCENT),
+                                    egui::StrokeKind::Inside,
+                                );
+                            } else if also_selected {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    5.,
+                                    Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.55)),
                                     egui::StrokeKind::Inside,
                                 );
                             } else if candidate.as_ref() == Some(path) {
@@ -2171,6 +2379,24 @@ impl PhotoApp {
                                     Color32::WHITE,
                                 );
                             }
+                            // Lightroom's thumbnail badge: the photo has a GPS
+                            // position (the one the map and the filter read).
+                            // Always the same corner of the thumbnail's box, so
+                            // portrait and landscape photos line up in the strip.
+                            let badge = gps_markers
+                                && self.metadata.get(path).and_then(crate::filters::coordinates).is_some();
+                            let badge_rect = Rect::from_min_size(
+                                image_rect.right_top() + egui::vec2(-GPS_BADGE_SIZE - 3., 3.),
+                                Vec2::splat(GPS_BADGE_SIZE),
+                            );
+                            if badge {
+                                paint_gps_badge(ui.painter(), badge_rect);
+                            }
+                            let response = if badge && ui.rect_contains_pointer(badge_rect) {
+                                response.on_hover_text(t("map.has_position"))
+                            } else {
+                                response
+                            };
                             let name = elide(&file_name(path), 20);
                             ui.painter().text(
                                 egui::pos2(rect.min.x + 8., rect.max.y - 33.),
@@ -2179,6 +2405,8 @@ impl PhotoApp {
                                 FontId::proportional(10.5),
                                 if is_selected {
                                     Color32::from_rgb(239, 219, 202)
+                                } else if also_selected {
+                                    Color32::from_rgb(214, 200, 188)
                                 } else {
                                     MUTED
                                 },
@@ -2216,23 +2444,69 @@ impl PhotoApp {
                             } else {
                                 response
                             };
-                            if response.clicked() || response.double_clicked() {
-                                selected = Some(path.clone())
-                            }
-                            if response.double_clicked() {
+                            let held = ui.input(|i| i.modifiers);
+                            let click = Click { ctrl: held.ctrl || held.command, shift: held.shift };
+                            // egui counts any two quick clicks as a double-click;
+                            // the photo view opens only when both hit this photo,
+                            // so quick Ctrl+clicks on several photos only select.
+                            if response.double_clicked()
+                                && click == Click::default()
+                                && self.last_tile_click.as_ref() == Some(path)
+                            {
                                 focus = true
                             }
+                            if response.clicked() || response.double_clicked() {
+                                selected = Some((path.clone(), click));
+                                self.last_tile_click = Some(path.clone());
+                            }
+                            // Right-click: copy or move the selection (or this
+                            // photo, when it is outside the selection).
+                            if response.secondary_clicked() {
+                                if comparing {
+                                    self.menu_targets = vec![path.clone()];
+                                } else {
+                                    let active = self.selection.secondary_click(current.as_ref(), path);
+                                    self.menu_targets = self.selection.selected(&paths, Some(&active));
+                                    secondary = Some(active);
+                                }
+                            }
+                            response.context_menu(|ui| {
+                                ui.set_min_width(220.);
+                                if self.menu_item(ui, t("command.copy-to-folder"), Some(Command::CopyToFolder), false) {
+                                    menu_action = Some(transfer::Mode::Copy);
+                                }
+                                if self.menu_item(ui, t("command.move-to-folder"), Some(Command::MoveToFolder), false) {
+                                    menu_action = Some(transfer::Mode::Move);
+                                }
+                                ui.separator();
+                                if self.menu_item(ui, t("menu.explorer"), None, false) {
+                                    reveal = true;
+                                }
+                            });
                         }
                     });
-                if let Some(path) = selected {
+                if let Some((path, click)) = selected {
                     if self.comparing() {
                         self.compare_pick(path)
                     } else {
-                        self.select(path)
+                        let active = self.selection.click(&self.visible, self.current.as_ref(), &path, click);
+                        self.select(active)
                     }
+                }
+                if let Some(path) = secondary {
+                    self.select(path);
                 }
                 if focus {
                     self.focus()
+                }
+                if let Some(mode) = menu_action {
+                    let targets = std::mem::take(&mut self.menu_targets);
+                    self.transfer(mode, targets);
+                }
+                if reveal {
+                    if let Some(path) = self.menu_targets.first() {
+                        reveal_in_explorer(path);
+                    }
                 }
             });
         self.filmstrip_rect = Some(panel.response.rect);
@@ -2721,11 +2995,15 @@ impl PhotoApp {
         }
         if self.menu_item(ui, t("menu.explorer"), None, false) {
             if let Some(p) = &self.review_target() {
-                let _ = std::process::Command::new("explorer.exe")
-                    .arg("/select,")
-                    .arg(p)
-                    .spawn();
+                reveal_in_explorer(p);
             }
+        }
+        ui.separator();
+        if self.menu_item(ui, t("command.copy-to-folder"), Some(Command::CopyToFolder), false) {
+            self.transfer(transfer::Mode::Copy, self.transfer_targets());
+        }
+        if self.menu_item(ui, t("command.move-to-folder"), Some(Command::MoveToFolder), false) {
+            self.transfer(transfer::Mode::Move, self.transfer_targets());
         }
         ui.separator();
         if self.menu_item(ui, t("menu.export"), Some(Command::Export), false) {
@@ -2781,6 +3059,9 @@ impl PhotoApp {
                             t("help.mouse"),
                             [
                                 (t("help.mouse_thumbnail"), t("help.mouse_thumbnail_does")),
+                                (t("help.mouse_ctrl_thumbnail"), t("help.mouse_ctrl_thumbnail_does")),
+                                (t("help.mouse_shift_thumbnail"), t("help.mouse_shift_thumbnail_does")),
+                                (t("help.mouse_right_thumbnail"), t("help.mouse_right_thumbnail_does")),
                                 (t("help.mouse_photo"), t("help.mouse_photo_does")),
                                 (t("help.mouse_wheel"), t("help.mouse_wheel_does")),
                                 (t("help.mouse_drag"), t("help.mouse_drag_does")),
@@ -3038,6 +3319,7 @@ impl PhotoApp {
                     // filter bar is shown and hidden from the toolbar.
                     prefs.shortcuts = self.settings.preferences.shortcuts.clone();
                     prefs.show_filter_bar = self.settings.preferences.show_filter_bar;
+                    prefs.gps_markers = self.settings.preferences.gps_markers;
                     let reading_files = !self.settings.preferences.write_xmp && prefs.write_xmp;
                     self.settings.preferences = prefs;
                     self.preferences_changed();
@@ -3300,6 +3582,10 @@ fn histogram_curves(histogram: &[[u32; 256]; 3]) -> [[f32; 256]; 3] {
     curves
 }
 
+/// Open Explorer with `path` selected.
+fn reveal_in_explorer(path: &Path) {
+    let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
+}
 fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -3811,6 +4097,25 @@ fn paint_star(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32
 }
 /// Flag marker `height` points tall, centred on `center` like a star of the
 /// same height: a flag for picks, a cross for rejects.
+/// A solid map pin on a dark rounded square, readable on bright and dark photos.
+fn paint_gps_badge(painter: &egui::Painter, rect: Rect) {
+    painter.rect_filled(rect, 4., Color32::from_black_alpha(170));
+    // A teardrop: the head's circle and the two tangents that meet at the tip.
+    let scale = rect.height() / 16.;
+    let head = rect.center() + egui::vec2(0., -1.6 * scale);
+    let radius = 3.7 * scale;
+    let tip = rect.center() + egui::vec2(0., 5.6 * scale);
+    let spread = (radius / (tip.y - head.y)).acos();
+    let down = std::f32::consts::FRAC_PI_2;
+    let steps = 20;
+    let mut points = vec![tip];
+    for step in 0..=steps {
+        let angle = down + spread + (std::f32::consts::TAU - 2. * spread) * step as f32 / steps as f32;
+        points.push(head + radius * egui::vec2(angle.cos(), angle.sin()));
+    }
+    painter.add(egui::Shape::convex_polygon(points, Color32::from_rgb(236, 230, 222), Stroke::NONE));
+    painter.circle_filled(head, 1.45 * scale, Color32::from_rgb(40, 40, 42));
+}
 fn paint_flag(painter: &egui::Painter, center: Pos2, flag: &str, height: f32, color: Color32) {
     let h = height / 2.;
     match flag {
@@ -4259,6 +4564,25 @@ impl PhotoApp {
                         self.browser();
                         self.settings.preferences.filmstrip_height = 280.;
                     }
+                    33 => {
+                        // Two photos selected, GPS badges on (the second photo
+                        // has no position). Isolated settings; no files change.
+                        self.settings.preferences.filmstrip_height = 150.;
+                        self.browser();
+                        self.capture_sample_metadata();
+                        if let Some(data) = self.paths.get(1).and_then(|second| self.metadata.get_mut(second)) {
+                            data.remove("latitude");
+                            data.remove("longitude");
+                        }
+                        self.settings.preferences.gps_markers = true;
+                        let shown = self.visible.clone();
+                        if shown.len() >= 3 {
+                            self.selection.clear();
+                            self.select(shown[0].clone());
+                            let active = self.selection.click(&shown, self.current.as_ref(), &shown[2], Click { ctrl: true, shift: false });
+                            self.select(active);
+                        }
+                    }
                     _ => {
                         let _ = std::fs::write(
                             cap.output.join("verification.json"),
@@ -4321,7 +4645,7 @@ impl PhotoApp {
                 2 | 3 | 10 => 1700,
                 // The metadata index feeds the search, the slider and the calendar.
                 17 | 19 | 21 | 24 | 25 | 26 => 1200,
-                27..=30 => 1500,
+                27..=30 | 33 => 1500,
                 // Street tiles come over the internet.
                 31 => 6000,
                 _ => 350,
@@ -4375,6 +4699,7 @@ impl PhotoApp {
                     "map",
                     "map-streets",
                     "filmstrip-large",
+                    "filmstrip-selection",
                 ];
                 let mode = modes[cap.step - photos];
                 cap.records.push(serde_json::json!({"mode":mode,"ok":true,"focused":self.focused,"fullscreen":self.fullscreen,"show_ribbon":self.settings.preferences.show_ribbon,"island":self.chrome_rect.map(|r|[r.left(),r.top(),r.width(),r.height()]),"canvas":[self.canvas_rect.left(),self.canvas_rect.top(),self.canvas_rect.width(),self.canvas_rect.height()]}));
@@ -4948,5 +5273,64 @@ mod tests {
         isolated.poll();
         assert_eq!(review_xmp::read_review(&path).unwrap(), expected);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+    /// Moving the selection, the shown photo included: the photos leave the
+    /// folder view, the next photo that stayed is shown, and ratings kept
+    /// only in the library go with the files.
+    #[test]
+    fn moved_photos_leave_the_folder_and_keep_their_ratings() {
+        let mut viewer = app();
+        let root = viewer.settings.path.parent().unwrap().join("move");
+        let (from, to) = (root.join("card"), root.join("selects"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let photos: Vec<PathBuf> = ["a.gif", "b.gif", "c.gif", "d.gif"].iter().map(|n| from.join(n)).collect();
+        for photo in &photos {
+            std::fs::write(photo, b"GIF89a").unwrap();
+        }
+        viewer.paths = photos.clone();
+        viewer.visible = photos.clone();
+        viewer.current = Some(photos[0].clone());
+        viewer.set_rating(3);
+        let current = viewer.selection.click(&viewer.visible, Some(&photos[0]), &photos[1], Click { ctrl: true, shift: false });
+        viewer.select(current);
+        assert_eq!(viewer.transfer_targets(), photos[..2].to_vec());
+        // With the panels hidden (Tab) the menus act on the photo you see.
+        viewer.distraction = true;
+        assert_eq!(viewer.transfer_targets(), vec![photos[1].clone()]);
+        viewer.distraction = false;
+        // While a move runs, its photos are not rated: the rating would be
+        // written where the photo no longer is.
+        viewer.transferring = Some(photos[..2].iter().cloned().collect());
+        viewer.set_rating(5);
+        viewer.set_flag("reject");
+        assert_eq!((viewer.reviews.rating(&photos[1]), viewer.reviews.flag(&photos[1])), (0, "none"));
+        assert_eq!(viewer.message, "Photos are still being copied or moved.");
+        viewer.transferring = None;
+        let report = transfer::run(transfer::Mode::Move, &viewer.transfer_targets(), &to);
+        viewer.transfer_done(transfer::Mode::Move, &to, report);
+        assert_eq!(viewer.paths, photos[2..].to_vec());
+        assert_eq!(viewer.visible, photos[2..].to_vec());
+        assert_eq!(viewer.current.as_ref(), Some(&photos[2]), "the next photo that stayed");
+        assert_eq!(viewer.transfer_targets(), vec![photos[2].clone()], "one photo selected again");
+        assert_eq!(viewer.message, "2 photos moved to selects");
+        assert!(to.join("a.gif").is_file() && !photos[0].exists());
+        let reopened = ReviewStore::load(&viewer.reviews.storage_path);
+        assert_eq!(reopened.rating(&to.join("a.gif")), 3);
+        assert_eq!(reopened.rating(&photos[0]), 0);
+
+        // Copying keeps everything in place and the rating on both copies.
+        viewer.select(photos[2].clone());
+        viewer.set_rating(5);
+        let report = transfer::run(transfer::Mode::Copy, &viewer.transfer_targets(), &to);
+        viewer.transfer_done(transfer::Mode::Copy, &to, report);
+        assert_eq!(viewer.paths, photos[2..].to_vec());
+        assert_eq!(viewer.reviews.rating(&to.join("c.gif")), 5);
+        assert_eq!(viewer.reviews.rating(&photos[2]), 5);
+        // Again: the name is taken now, so nothing is replaced.
+        let report = transfer::run(transfer::Mode::Copy, &viewer.transfer_targets(), &to);
+        viewer.transfer_done(transfer::Mode::Copy, &to, report);
+        assert_eq!(viewer.message, "1 photo skipped: a file of the same name is already there");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

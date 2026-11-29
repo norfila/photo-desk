@@ -110,15 +110,24 @@ impl PhotoApp {
         }
     }
     /// The selected photo becomes the select, the photo after it (or before
-    /// it, at the end of the folder) the candidate.
+    /// it, at the end of the folder) the candidate. With several photos
+    /// selected, as in Lightroom, the candidate is the next selected one.
     pub(super) fn start_compare(&mut self) {
         let Some(current) = self.current.clone() else {
             return;
         };
-        let Some(candidate) = self.neighbor_of(&current, &current, 1) else {
+        let chosen = self.selection.selected(&self.visible, Some(&current));
+        let next_chosen = chosen
+            .iter()
+            .skip_while(|p| **p != current)
+            .nth(1)
+            .or_else(|| chosen.iter().find(|p| **p != current))
+            .cloned();
+        let Some(candidate) = next_chosen.or_else(|| self.neighbor_of(&current, &current, 1)) else {
             self.notice(t("compare.needs_two"));
             return;
         };
+        self.selection.clear();
         // Compare is a view of the folder, like Lightroom's: the filmstrip
         // stays below it for choosing candidates.
         self.focused = false;

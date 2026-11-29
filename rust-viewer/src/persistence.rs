@@ -47,6 +47,8 @@ pub struct ViewPreferences {
     pub map_layer: String,
     /// The filmstrip's height in points, dragged at its top edge.
     pub filmstrip_height: f32,
+    /// A pin on the filmstrip's photos that have a GPS position.
+    pub gps_markers: bool,
 }
 impl Default for ViewPreferences {
     fn default() -> Self {
@@ -68,6 +70,7 @@ impl Default for ViewPreferences {
             charts: None,
             map_layer: "builtin".into(),
             filmstrip_height: 150.,
+            gps_markers: false,
         }
     }
 }
@@ -85,6 +88,7 @@ impl ViewPreferences {
             ("write_xmp", &mut preferences.write_xmp),
             ("raw_develop", &mut preferences.raw_develop),
             ("show_filter_bar", &mut preferences.show_filter_bar),
+            ("gps_markers", &mut preferences.gps_markers),
         ] {
             if let Some(value) = object.get(key).and_then(Value::as_bool) {
                 *target = value;
@@ -407,6 +411,7 @@ mod tests {
         assert!(!path.exists());
         store.preferences.show_ribbon = false;
         store.preferences.show_filter_bar = false;
+        store.preferences.gps_markers = true;
         store.preferences.language = "de".into();
         // German texts with an ISO date and English numbers: the language does not decide.
         store.preferences.date_format = "YYYY-MM-DD".into();
@@ -416,6 +421,7 @@ mod tests {
         store.change_presets(|p| Ok(p.remove("builtin:rejected"))).unwrap();
         let loaded = SettingsStore::load(&path);
         assert!(!loaded.preferences.show_ribbon && !loaded.preferences.show_filter_bar);
+        assert!(loaded.preferences.gps_markers);
         assert_eq!(loaded.preferences.language, "de");
         assert_eq!(loaded.preferences.date_format, "YYYY-MM-DD");
         assert_eq!(loaded.preferences.number_format, "1,234.5");

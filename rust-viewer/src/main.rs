@@ -16,8 +16,10 @@ mod presets;
 #[cfg(test)]
 mod regression;
 mod review_xmp;
+mod selection;
 mod shortcuts;
 mod tiles;
+mod transfer;
 mod types;
 mod view;
 mod world;

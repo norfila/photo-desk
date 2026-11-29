@@ -335,6 +335,22 @@ impl ReviewStore {
         }
         true
     }
+    /// A photo was copied (`moved` false) or moved from `from` to `to`: its
+    /// rating and flag go with it. Call `persist` afterwards.
+    pub fn carry(&mut self, from: &Path, to: &Path, moved: bool) -> bool {
+        let old = self.key(from);
+        let Some(review) = self.reviews.get(&old).cloned() else {
+            return false;
+        };
+        let new = self.key(to);
+        if moved {
+            self.reviews.remove(&old);
+            self.dirty.insert(old);
+        }
+        self.reviews.insert(new.clone(), review);
+        self.dirty.insert(new);
+        true
+    }
     pub fn persist(&mut self) -> io::Result<()> {
         self.save()
     }
@@ -660,6 +676,23 @@ mod tests {
         let document: serde_json::Value =
             serde_json::from_slice(&fs::read(&store.storage_path).unwrap()).unwrap();
         assert!(document["reviews"].as_object().unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn ratings_follow_a_moved_or_copied_photo() {
+        let dir = temporary();
+        let mut store = ReviewStore::load(dir.join("reviews.json"));
+        let (a, b, c) = (dir.join("a.gif"), dir.join("moved/a.gif"), dir.join("copy/a.gif"));
+        store.set_rating(&a, 4).unwrap();
+        store.set_flag(&a, "pick").unwrap();
+        assert!(store.carry(&a, &c, false));
+        assert!(store.carry(&a, &b, true));
+        assert!(!store.carry(&dir.join("unrated.gif"), &c, true), "nothing to carry");
+        store.persist().unwrap();
+        let reopened = ReviewStore::load(dir.join("reviews.json"));
+        assert_eq!((reopened.rating(&a), reopened.flag(&a)), (0, "none"));
+        assert_eq!((reopened.rating(&b), reopened.flag(&b)), (4, "pick"));
+        assert_eq!((reopened.rating(&c), reopened.flag(&c)), (4, "pick"));
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

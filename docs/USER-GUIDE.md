@@ -107,6 +107,43 @@ ICC profiles are converted to sRGB where supported. The histogram describes the
 displayed rendering; it is not a linear RAW sensor histogram. This is a viewer and
 culling tool, with no image editing or RAW development controls.
 
+### Select several photos, copy or move them
+
+In the filmstrip, **Ctrl+click** adds a photo to the selection or removes it, and
+**Shift+click** selects every photo between the last one you clicked and this one.
+**Ctrl+A** selects all photos the filter shows and **Ctrl+D** goes back to one photo.
+The photo shown and rated is the active one, outlined as before; the others are
+outlined more faintly. As in Lightroom Classic's Loupe, ratings and flags apply to the
+active photo only. The arrow keys, a plain click, and the slideshow go back to one
+photo. With two or more photos selected, **C** compares the active photo with the next
+selected one.
+
+Right-click a thumbnail for **Copy to folder…**, **Move to folder…**, and **Show in
+Explorer**. Right-clicking inside the selection acts on the whole selection; a photo
+outside it is selected alone first. The photo's own right-click menu has the same
+entries; in the photo view and while comparing they act on the photo you see. The
+folder dialog starts where you last copied or moved photos to.
+
+- Nothing is overwritten. A photo whose name is already taken in the destination is
+  skipped, and a note says how many were skipped.
+- A RAW or HEIC photo's `.xmp` sidecar, which holds its rating, flag, and Lightroom
+  settings, goes with it. A JPEG beside a RAW of the same name leaves the RAW's
+  sidecar where it is; when a RAW and a HEIC share one sidecar and only one of them
+  moves, the sidecar is copied so both keep it.
+- Moving to another drive copies and then deletes, keeping the files' modified date,
+  as Explorer does. Moved photos leave the filmstrip; the next photo that stayed is
+  shown. Until a move is done, its photos cannot be rated or flagged.
+- Ratings kept only in Photo viewer (for example for WebP or GIF, or with saving to
+  files switched off) follow the photos to their new place.
+
+### GPS badges
+
+**⋯ → GPS badges on thumbnails** puts a small map pin on every filmstrip thumbnail
+whose photo has a GPS position, as Lightroom's thumbnail badges do. Positions are read
+in the background the first time, so the badges appear as they are found; the choice
+is remembered. The badges use the same positions as the map and the **GPS position**
+filter rule, which shows only the photos with (or without) a position.
+
 ### Compare two photos
 
 **Compare** in the toolbar, or **C**, shows the selected photo beside another one, as
@@ -400,6 +437,8 @@ command. **Reset to Lightroom Classic defaults** restores everything.
 | ` (backtick) | Toggle pick |
 | Ctrl+Up / Ctrl+Down | Raise / lower flag |
 | Ctrl+O / Ctrl+Shift+I | Open images / folder (Ctrl+Shift+O also works) |
+| Ctrl+A / Ctrl+D | Select all photos the filter shows / back to one photo |
+| (none; assign one) | Copy to folder, move to folder, GPS badges on thumbnails |
 | Ctrl+F | Filter search |
 | Ctrl+Shift+F | Show or hide the filter bar |
 | Ctrl+L | Switch the filter off or on |

@@ -375,6 +375,8 @@ mod tests {
             include_str!("stats.rs"),
             include_str!("charts.rs"),
             include_str!("map.rs"),
+            include_str!("transfer.rs"),
+            include_str!("selection.rs"),
         ];
         let mut checked = 0;
         for source in sources {

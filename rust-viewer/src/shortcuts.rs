@@ -21,6 +21,8 @@ pub enum Command {
     Statistics,
     /// Where the photos were taken.
     Map,
+    /// A pin on the filmstrip's photos that have a GPS position.
+    GpsMarkers,
     Fullscreen,
     WindowFullscreen,
     Exit,
@@ -51,6 +53,12 @@ pub enum Command {
     UnflagAndNext,
     OpenImages,
     OpenFolder,
+    /// Every photo the filmstrip shows.
+    SelectAll,
+    /// Back to the active photo alone.
+    SelectNone,
+    CopyToFolder,
+    MoveToFolder,
     /// The filter search (palette), in every view.
     Filters,
     /// Show or hide the filter bar in the folder view.
@@ -75,6 +83,7 @@ const NAVIGATE: &str = "Navigation";
 const VIEW: &str = "View";
 const REVIEW: &str = "Rating and flags";
 const FILTER: &str = "Filter";
+const SELECTION: &str = "Selection";
 const APP: &str = "Files and app";
 
 macro_rules! command {
@@ -95,6 +104,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     command!(Command::CompareMakeSelect, "compare-make-select", "Make the candidate the select", VIEW, ["Up"]),
     command!(Command::Statistics, "statistics", "Statistics", VIEW, ["Ctrl+Shift+S"]),
     command!(Command::Map, "map", "Map", VIEW, ["Ctrl+Shift+M"]),
+    command!(Command::GpsMarkers, "gps-markers", "GPS badges on thumbnails", VIEW, []),
     command!(Command::Fullscreen, "fullscreen", "Fullscreen photo", VIEW, ["F"]),
     command!(Command::WindowFullscreen, "window-fullscreen", "Fullscreen window (keeps the layout)", VIEW, ["F11"]),
     command!(Command::Exit, "exit", "Leave fullscreen, statistics, map, compare, photo view, or slideshow", VIEW, ["Escape"]),
@@ -135,6 +145,10 @@ pub const COMMANDS: &[CommandInfo] = &[
     command!(Command::FlagDown, "flag-down", "Lower flag (pick → none → reject)", REVIEW, ["Ctrl+Down"]),
     command!(Command::OpenImages, "open-images", "Open images…", APP, ["Ctrl+O"]),
     command!(Command::OpenFolder, "open-folder", "Open folder…", APP, ["Ctrl+Shift+I", "Ctrl+Shift+O"]),
+    command!(Command::CopyToFolder, "copy-to-folder", "Copy to folder…", APP, []),
+    command!(Command::MoveToFolder, "move-to-folder", "Move to folder…", APP, []),
+    command!(Command::SelectAll, "select-all", "Select all", SELECTION, ["Ctrl+A"]),
+    command!(Command::SelectNone, "select-none", "Select none", SELECTION, ["Ctrl+D"]),
     command!(Command::Filters, "filters", "Filter search", FILTER, ["Ctrl+F"]),
     command!(Command::FilterBar, "filter-bar", "Show or hide the filter bar", FILTER, ["Ctrl+Shift+F"]),
     command!(Command::FilterToggle, "filter-toggle", "Switch the filter off or on", FILTER, ["Ctrl+L"]),
@@ -143,7 +157,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     command!(Command::Help, "help", "Keyboard shortcuts", APP, ["Ctrl+Slash", "F1"]),
 ];
 
-pub const GROUPS: [&str; 5] = [NAVIGATE, VIEW, REVIEW, FILTER, APP];
+pub const GROUPS: [&str; 6] = [NAVIGATE, VIEW, REVIEW, SELECTION, FILTER, APP];
 
 impl CommandInfo {
     /// The command's name in the interface language, where the language file
@@ -647,6 +661,9 @@ mod tests {
         assert_eq!(find(Key::F, None, CTRL), Some(Command::Filters));
         assert_eq!(find(Key::F, None, CTRL | SHIFT), Some(Command::FilterBar));
         assert_eq!(find(Key::L, None, CTRL), Some(Command::FilterToggle));
+        // Selection as in Lightroom's Edit menu.
+        assert_eq!(find(Key::A, None, CTRL), Some(Command::SelectAll));
+        assert_eq!(find(Key::D, None, CTRL), Some(Command::SelectNone));
         assert_eq!(info(Command::FilterToggle).title(), "Switch the filter off or on");
         assert_eq!(group_title("Filter"), "Filter");
     }

@@ -1393,3 +1393,153 @@ fn compare_filmstrip_click_on_the_other_photo_only_moves_the_outline() {
     assert_eq!(compared(&app), Some(("a.jpg".into(), "c.jpg".into())), "the active candidate is replaced");
     assert_eq!(app.compare_active(), compare::Side::Candidate);
 }
+
+/// A click with modifier keys held, as egui reports them for the frame.
+fn click_with(app: &mut PhotoApp, position: Pos2, modifiers: Modifiers, time: f64) -> FullOutput {
+    let run = |app: &mut PhotoApp, time: f64, events: Vec<Event>| {
+        let ctx = app.ctx.clone();
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.))),
+                time: Some(time),
+                modifiers,
+                events,
+                ..Default::default()
+            },
+            |ctx| app.render(ctx),
+        )
+    };
+    run(app, time, vec![Event::PointerMoved(position)]);
+    for (step, pressed) in [(0.01, true), (0.02, false)] {
+        run(app, time + step, vec![Event::PointerButton { pos: position, button: PointerButton::Primary, pressed, modifiers }]);
+    }
+    run(app, time + 0.03, vec![])
+}
+
+fn strip_folder() -> PhotoApp {
+    let mut app = folder_view();
+    app.paths = (0..6).map(|i| PathBuf::from(format!("p{i:02}.jpg"))).collect();
+    app.visible = app.paths.clone();
+    app.current = Some(app.paths[0].clone());
+    app
+}
+
+/// Where a photo's tile is in the filmstrip: its name sits near the bottom.
+fn tile(app: &mut PhotoApp, name: &str, time: f64) -> Pos2 {
+    let output = frame(app, 1280., time, vec![]);
+    // The name also shows above the strip and, in Compare, under the photos.
+    let strip = app.filmstrip_rect.expect("the filmstrip is shown");
+    let rect = find_texts(&output, name)
+        .into_iter()
+        .find(|r| r.top() > strip.top() + 20.)
+        .unwrap_or_else(|| panic!("{name} in the strip"));
+    rect.center() - egui::vec2(0., 40.)
+}
+
+fn selected(app: &PhotoApp) -> Vec<String> {
+    names(&app.selection.selected(&app.visible, app.current.as_ref()))
+}
+
+/// Ctrl+click adds a photo, Shift+click the run from the last clicked one,
+/// Ctrl+A and Ctrl+D select all and none, and the arrow keys go back to one
+/// photo, as in Lightroom. C compares the active photo with the next selected.
+#[test]
+fn the_filmstrip_selects_several_photos_with_ctrl_and_shift() {
+    let mut app = strip_folder();
+    // The strip is laid out over the first frames, as at startup.
+    frame(&mut app, 1280., 0., vec![]);
+    frame(&mut app, 1280., 0.02, vec![]);
+    let p02 = tile(&mut app, "p02.jpg", 0.05);
+    click_with(&mut app, p02, Modifiers::CTRL, 0.1);
+    assert_eq!(selected(&app), ["p00.jpg", "p02.jpg"]);
+    assert_eq!(app.current.as_deref(), Some(Path::new("p02.jpg")), "the added photo is shown");
+    let p04 = tile(&mut app, "p04.jpg", 0.2);
+    click_with(&mut app, p04, Modifiers::SHIFT, 0.3);
+    assert_eq!(selected(&app), ["p02.jpg", "p03.jpg", "p04.jpg"]);
+    assert!(!app.focused, "two quick clicks on different photos are no double-click");
+    // A right-click inside the selection keeps it for the menu.
+    let p03 = tile(&mut app, "p03.jpg", 0.4);
+    let menu = right_click(&mut app, p03, 0.5);
+    assert!(find_text(&menu, "Move to folder…").is_some() && find_text(&menu, "Copy to folder…").is_some());
+    assert_eq!(names(&app.menu_targets), ["p02.jpg", "p03.jpg", "p04.jpg"]);
+    // A click elsewhere closes the menu and changes nothing.
+    let canvas = app.canvas_rect.center();
+    click(&mut app, 1280., canvas, 0.6);
+    let closed = frame(&mut app, 1280., 0.65, vec![]);
+    assert!(find_text(&closed, "Move to folder…").is_none());
+    assert_eq!(selected(&app), ["p02.jpg", "p03.jpg", "p04.jpg"]);
+
+    press(&mut app, egui::Key::A, Modifiers::CTRL, 0.7);
+    assert_eq!(selected(&app).len(), 6);
+    press(&mut app, egui::Key::D, Modifiers::CTRL, 0.8);
+    assert_eq!(selected(&app), ["p04.jpg"]);
+
+    click_with(&mut app, p02, Modifiers::CTRL, 0.9);
+    press(&mut app, egui::Key::ArrowRight, Modifiers::NONE, 1.0);
+    assert_eq!(selected(&app), ["p03.jpg"], "stepping leaves the multiple selection");
+
+    // Two selected photos open in Compare side by side.
+    let p05 = tile(&mut app, "p05.jpg", 1.1);
+    click_with(&mut app, p05, Modifiers::CTRL, 1.2);
+    let p01 = tile(&mut app, "p01.jpg", 1.3);
+    click_with(&mut app, p01, Modifiers::CTRL, 1.4);
+    press(&mut app, egui::Key::C, Modifiers::NONE, 1.5);
+    assert_eq!(compared(&app), Some(("p01.jpg".into(), "p03.jpg".into())));
+}
+
+/// The GPS badge shows on photos with a position once switched on in the
+/// ⋯ menu, and the choice is remembered.
+#[test]
+fn gps_badges_mark_the_photos_with_a_position() {
+    fn badges(output: &FullOutput) -> usize {
+        fn visit(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Rect(square) if square.rect.size() == Vec2::splat(GPS_BADGE_SIZE) => 1,
+                egui::Shape::Vec(shapes) => shapes.iter().map(visit).sum(),
+                _ => 0,
+            }
+        }
+        output.shapes.iter().map(|shape| visit(&shape.shape)).sum()
+    }
+    let mut app = located_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    assert_eq!(badges(&frame(&mut app, 1280., 0.05, vec![])), 0, "off until switched on");
+    app.run_command(Command::GpsMarkers);
+    assert!(app.settings.preferences.gps_markers);
+    assert!(SettingsStore::load(&app.settings.path).preferences.gps_markers, "remembered");
+    assert_eq!(badges(&frame(&mut app, 1280., 0.1, vec![])), 2, "a.jpg and b.jpg have a position, c.jpg none");
+    app.run_command(Command::GpsMarkers);
+    assert_eq!(badges(&frame(&mut app, 1280., 0.2, vec![])), 0);
+}
+
+
+/// A double-click on a thumbnail still opens the photo view.
+#[test]
+fn a_double_click_on_a_thumbnail_opens_the_photo_view() {
+    let mut app = strip_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    frame(&mut app, 1280., 0.02, vec![]);
+    let p03 = tile(&mut app, "p03.jpg", 0.05);
+    click(&mut app, 1280., p03, 0.1);
+    assert!(!app.focused);
+    click(&mut app, 1280., p03, 0.14);
+    assert!(app.focused, "the second quick click on the same photo");
+    assert_eq!(app.current.as_deref(), Some(Path::new("p03.jpg")));
+}
+
+/// In Compare, a double-click on a thumbnail still opens that photo in the
+/// photo view, also when it is the candidate.
+#[test]
+fn a_double_click_in_compare_opens_that_photo() {
+    let mut app = indexed_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    frame(&mut app, 1280., 0.02, vec![]);
+    press(&mut app, egui::Key::C, Modifiers::NONE, 0.05);
+    frame(&mut app, 1280., 0.1, vec![]);
+    assert_eq!(compared(&app), Some(("a.jpg".into(), "b.jpg".into())));
+    let candidate = tile(&mut app, "b.jpg", 0.12);
+    click(&mut app, 1280., candidate, 0.2);
+    click(&mut app, 1280., candidate, 0.24);
+    assert!(!app.comparing() && app.focused);
+    assert_eq!(app.current.as_deref(), Some(Path::new("b.jpg")));
+}

@@ -159,10 +159,29 @@ pub fn open_files() -> Result<Vec<PathBuf>, String> {
 }
 
 pub fn open_folder() -> Result<Option<PathBuf>, String> {
+    pick_folder(crate::lang::t("dialog.open_folder"), None, None)
+}
+
+/// Windows remembers the last folder per dialog GUID, so the copy and move
+/// destination starts where the last one went, apart from Open folder.
+const DESTINATION_DIALOG: windows::core::GUID =
+    windows::core::GUID::from_u128(0x6f1c_2b7e_43a9_4d55_9e3c_8b1d_70a2_c4f6);
+
+/// Where to copy or move photos; `button` names the dialog's OK button.
+/// Cancellation returns `None`.
+pub fn destination_folder(title: &str, button: &str) -> Result<Option<PathBuf>, String> {
+    pick_folder(title, Some(button), Some(&DESTINATION_DIALOG))
+}
+
+fn pick_folder(title: &str, button: Option<&str>, client: Option<&windows::core::GUID>) -> Result<Option<PathBuf>, String> {
     let _com = ComGuard::new();
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
             .map_err(|e| e.to_string())?;
+        // Set first: the GUID selects the dialog's remembered state.
+        if let Some(client) = client {
+            dialog.SetClientGuid(client).map_err(|e| e.to_string())?;
+        }
         dialog
             .SetOptions(
                 dialog.GetOptions().map_err(|e| e.to_string())?
@@ -171,10 +190,16 @@ pub fn open_folder() -> Result<Option<PathBuf>, String> {
                     | FOS_PATHMUSTEXIST,
             )
             .map_err(|e| e.to_string())?;
-        let title = wide(crate::lang::t("dialog.open_folder"));
+        let title = wide(title);
         dialog
             .SetTitle(PCWSTR(title.as_ptr()))
             .map_err(|e| e.to_string())?;
+        if let Some(button) = button {
+            let button = wide(button);
+            dialog
+                .SetOkButtonLabel(PCWSTR(button.as_ptr()))
+                .map_err(|e| e.to_string())?;
+        }
         if let Err(error) = dialog.Show(HWND::default()) {
             return if was_cancelled(&error) {
                 Ok(None)
