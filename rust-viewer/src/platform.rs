@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, HWND,
-    INVALID_HANDLE_VALUE, LocalFree,
+    BOOL, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, HWND,
+    INVALID_HANDLE_VALUE, LPARAM, LocalFree,
 };
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
 };
@@ -35,7 +36,8 @@ use windows::Win32::System::Registry::{
     RegGetValueW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, MUTEX_MODIFY_STATE, OpenMutexW, OpenProcessToken,
+    CreateMutexW, GetCurrentProcess, GetCurrentThreadId, MUTEX_MODIFY_STATE, OpenMutexW,
+    OpenProcessToken,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -44,8 +46,67 @@ use windows::Win32::UI::Shell::{
     IFileSaveDialog, IShellItem, SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHCNF_IDLIST, SHChangeNotify,
     SIGDN_FILESYSPATH, ShellExecuteW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, EnumThreadWindows, GetClassNameW, SW_SHOWNORMAL,
+};
 use windows::core::{PCWSTR, PWSTR, w};
+
+/// Keeps the viewer's window out of sight while it starts.
+///
+/// The window toolkit shows a maximized window for a moment before anything is
+/// drawn in it, which Windows fills with white. A cloaked window is laid out
+/// and drawn as usual but not displayed, so the first thing on screen is the
+/// finished window. Dropping the cloak shows it.
+pub struct StartupCloak {
+    window: isize,
+}
+impl StartupCloak {
+    /// Cloak the window this thread has just created. Call on the UI thread
+    /// while the window is still hidden. `None` if Windows refuses.
+    pub fn begin() -> Option<Self> {
+        let window = own_window()?;
+        set_cloaked(window, true).then_some(Self { window: window.0 as isize })
+    }
+}
+impl Drop for StartupCloak {
+    fn drop(&mut self) {
+        set_cloaked(HWND(self.window as *mut core::ffi::c_void), false);
+    }
+}
+fn set_cloaked(window: HWND, cloaked: bool) -> bool {
+    let value = BOOL::from(cloaked);
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_CLOAK,
+            &value as *const BOOL as *const core::ffi::c_void,
+            size_of::<BOOL>() as u32,
+        )
+        .is_ok()
+    }
+}
+/// The top-level window the calling thread created through the window toolkit.
+fn own_window() -> Option<HWND> {
+    unsafe extern "system" fn visit(window: HWND, found: LPARAM) -> BOOL {
+        let mut class = [0u16; 32];
+        let length = unsafe { GetClassNameW(window, &mut class) }.max(0) as usize;
+        // winit registers its top-level windows under this class name.
+        if String::from_utf16_lossy(&class[..length]) == "Window Class" {
+            unsafe { *(found.0 as *mut HWND) = window };
+            return false.into();
+        }
+        true.into()
+    }
+    let mut found = HWND::default();
+    unsafe {
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(visit),
+            LPARAM(&mut found as *mut HWND as isize),
+        );
+    }
+    (!found.0.is_null()).then_some(found)
+}
 
 const MAX_PACKET: usize = 4 * 1024 * 1024;
 const MAX_PATHS: usize = 4096;

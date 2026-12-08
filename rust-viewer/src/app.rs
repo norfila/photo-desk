@@ -173,6 +173,37 @@ pub struct PhotoApp {
     transferring: Option<HashSet<PathBuf>>,
     /// The thumbnail clicked last, so a double-click needs both clicks on it.
     last_tile_click: Option<PathBuf>,
+    /// Set while the window is starting; see [`Startup`].
+    startup: Option<Startup>,
+}
+
+/// How many frames the window draws at its final size before it is shown.
+const STARTUP_FRAMES: u8 = 3;
+/// The window is shown after this long even if those frames have not come.
+const STARTUP_LIMIT: Duration = Duration::from_millis(500);
+
+/// The start of the window. It is created at its restored size and kept out of
+/// sight; it is maximized if it was maximized last time, and shown once it has
+/// drawn at its final size. A window created maximized is displayed empty and
+/// white for a moment before the first frame.
+struct Startup {
+    /// Shows the window when dropped. `None` if Windows refused to cloak it.
+    _cloak: Option<platform::StartupCloak>,
+    maximize: bool,
+    asked: bool,
+    frames: u8,
+    began: Option<Instant>,
+}
+impl Startup {
+    fn new(maximize: bool) -> Self {
+        Self {
+            _cloak: platform::StartupCloak::begin(),
+            maximize,
+            asked: false,
+            frames: 0,
+            began: None,
+        }
+    }
 }
 
 impl PhotoApp {
@@ -268,6 +299,7 @@ impl PhotoApp {
             transfer_rx,
             transferring: None,
             last_tile_click: None,
+            startup: None,
             ctx: ctx.clone(),
             loader: Loader::new(ctx),
             settings,
@@ -3363,8 +3395,35 @@ impl PhotoApp {
             }
         }
     }
+    /// Maximize the starting window if it was maximized last time, and show it
+    /// once it has drawn at its final size.
+    fn finish_startup(&mut self, ctx: &Context) {
+        let Some(startup) = &mut self.startup else {
+            return;
+        };
+        let began = *startup.began.get_or_insert_with(Instant::now);
+        if startup.maximize && !startup.asked {
+            startup.asked = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+        let at_final_size =
+            !startup.maximize || ctx.input(|i| i.viewport().maximized) == Some(true);
+        if at_final_size {
+            startup.frames += 1;
+        }
+        if startup.frames >= STARTUP_FRAMES || began.elapsed() > STARTUP_LIMIT {
+            self.startup = None;
+        } else {
+            // Nothing else may ask for the next frame while nothing is on screen.
+            ctx.request_repaint();
+        }
+    }
     /// Remember how the window is shown so the next start can restore it.
     fn track_window(&mut self, ctx: &Context) {
+        // Until the start is over the window is not yet as the last session left it.
+        if self.startup.is_some() {
+            return;
+        }
         let (minimized, maximized, fullscreen, inner, outer, native) = ctx.input(|i| {
             let v = i.viewport();
             (v.minimized, v.maximized, v.fullscreen, v.inner_rect, v.outer_rect, v.native_pixels_per_point)
@@ -3388,6 +3447,7 @@ impl PhotoApp {
     }
     fn render(&mut self, ctx: &Context) {
         self.poll();
+        self.finish_startup(ctx);
         self.track_window(ctx);
         // Previews are decoded for the screen size, not a fixed 1920 pixels.
         let screen = ctx.screen_rect().size() * ctx.pixels_per_point();
@@ -4806,9 +4866,9 @@ pub fn run() {
             viewport = viewport.with_position([x / scale, y / scale]);
         }
     }
-    if settings.window_maximized {
-        viewport = viewport.with_maximized(true);
-    }
+    // Not maximized here: a window created maximized is displayed before its
+    // first frame. `Startup` maximizes it while it is still out of sight.
+    let maximize = settings.window_maximized;
     let mut options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -4844,6 +4904,7 @@ pub fn run() {
             );
             app.files_writable = files_writable;
             app.measurement = measurement;
+            app.startup = Some(Startup::new(maximize));
             if !initial_paths.is_empty() {
                 app.open_paths(initial_paths, true);
             }
