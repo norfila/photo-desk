@@ -440,7 +440,7 @@ impl PhotoApp {
         let mut double_click = None;
         for (index, side) in [Side::Select, Side::Candidate].into_iter().enumerate() {
             let rect = photo_rects[index];
-            let response = ui.interact(rect, Id::new(("compare-pane", index)), Sense::click_and_drag());
+            let response = ui.interact(rect, Id::unique(("compare-pane", index)), Sense::click_and_drag());
             if response.clicked() || response.drag_started() || response.secondary_clicked() {
                 activate = Some(side);
             }

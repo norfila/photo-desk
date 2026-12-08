@@ -45,15 +45,15 @@ impl Dialogs {
         let mut open = true;
         let mut close = false;
         Window::new(t("preferences.title"))
-            .id(egui::Id::new("preferences-dialog"))
+            .id(egui::Id::unique("preferences-dialog"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(490.0)
+            .default_width(504.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 // The choices scroll in a small window; the buttons below stay in reach.
-                let height = (ctx.screen_rect().height() - 150.0).max(220.0);
+                let height = (ctx.content_rect().height() - 150.0).max(220.0);
                 egui::ScrollArea::vertical()
                     .max_height(height)
                     .auto_shrink([false, true])

@@ -18,6 +18,7 @@ mod regression;
 mod review_xmp;
 mod selection;
 mod shortcuts;
+mod theme;
 mod tiles;
 mod transfer;
 mod types;

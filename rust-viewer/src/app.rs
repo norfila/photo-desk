@@ -12,6 +12,7 @@ use crate::{
     review_xmp::{self, FileReview, Storage},
     selection::{Click, Selection},
     shortcuts::{self, Command, EditorResult, Keymap},
+    theme::{translucent, white_alpha},
     transfer,
     types::{Decoded, Metadata},
     view::{Sizing, View},
@@ -1387,10 +1388,10 @@ impl PhotoApp {
         if self.dialogs.busy()
             || self.shortcut_editor.is_open()
             || self.chrome_menu_open
-            || self.ctx.wants_keyboard_input()
+            || self.ctx.egui_wants_keyboard_input()
             // An open toolbar popup keeps Esc and arrow keys; so do a rule's
             // editor and the presets menu. The filter bar itself never does.
-            || self.ctx.memory(|m| m.any_popup_open())
+            || egui::Popup::is_any_open(&self.ctx)
             || self.fui.editing.is_some()
             || self.fui.presets_open
             || self.fui.import.is_some()
@@ -1639,7 +1640,7 @@ impl PhotoApp {
         let hovered =
             pointer.is_some_and(|p| self.chrome_rect.is_some_and(|r| r.expand(8.).contains(p)));
         let dragging = ctx.input(|i| i.pointer.any_down()) && hovered;
-        let popup_open = self.chrome_menu_open || ctx.memory(|m| m.any_popup_open());
+        let popup_open = self.chrome_menu_open || egui::Popup::is_any_open(ctx);
         if !self.chrome.show(
             self.settings.preferences.show_ribbon,
             now,
@@ -1652,7 +1653,7 @@ impl PhotoApp {
             self.chrome_more_rect = None;
             return;
         }
-        let response = egui::Area::new(Id::new("photo-island"))
+        let response = egui::Area::new(Id::unique("photo-island"))
             .pivot(egui::Align2::CENTER_TOP)
             .fixed_pos(egui::pos2(area.center().x, area.top() + 10.))
             .constrain_to(area.shrink(8.))
@@ -1662,8 +1663,8 @@ impl PhotoApp {
             .show(ctx, |ui| {
                 ui.set_max_width(layout.width);
                 egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(24, 26, 30, 244))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(30)))
+                    .fill(translucent(24, 26, 30, 244))
+                    .stroke(Stroke::new(1.0_f32, white_alpha(30)))
                     .corner_radius(22)
                     .inner_margin(egui::Margin::symmetric(9, 7))
                     .shadow(egui::epaint::Shadow {
@@ -1699,8 +1700,8 @@ impl PhotoApp {
         ui.style_mut().visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
         ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        ui.style_mut().visuals.widgets.hovered.bg_fill = Color32::from_white_alpha(20);
-        ui.style_mut().visuals.widgets.hovered.weak_bg_fill = Color32::from_white_alpha(20);
+        ui.style_mut().visuals.widgets.hovered.bg_fill = white_alpha(20);
+        ui.style_mut().visuals.widgets.hovered.weak_bg_fill = white_alpha(20);
         ui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::NONE;
         ui.style_mut().visuals.widgets.active.bg_stroke = Stroke::NONE;
         ui.style_mut().visuals.widgets.inactive.corner_radius = 14.into();
@@ -1959,9 +1960,12 @@ impl PhotoApp {
                         }
                         self.photo_menu(ui, Some(*layout));
                     });
-                    // In egui 0.31 the returned inner value is absent while a
-                    // legacy menu stays open. Its BarState is authoritative.
-                    let open = egui::menu::BarState::load(ui.ctx(), ui.id()).is_some();
+                    // Asked after the menu ran, so a menu that Esc or a click
+                    // has just closed already counts as closed.
+                    let open = egui::Popup::is_id_open(
+                        ui.ctx(),
+                        egui::Popup::default_response_id(&menu.response),
+                    );
                     (menu, open)
                 })
                 .inner;
@@ -1972,15 +1976,15 @@ impl PhotoApp {
     /// The folder view's single toolbar: folder menu, photo position, filters,
     /// and an active-filter chip on the left; zoom and view controls on the
     /// right. It uses the same controls as the floating photo toolbar.
-    fn top_bar(&mut self, ctx: &Context) {
-        egui::TopBottomPanel::top("top-bar")
-            .exact_height(44.)
+    fn top_bar(&mut self, root: &mut egui::Ui) {
+        egui::Panel::top("top-bar")
+            .exact_size(44.)
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(30, 32, 36))
-                    .inner_margin(egui::Margin::symmetric(10, 8)),
+                    .inner_margin(panel_padding(10, 8, PanelEdge::Bottom)),
             )
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4., 0.);
                 ui.horizontal_centered(|ui| {
                     self.folder_menu(ui);
@@ -2190,11 +2194,11 @@ impl PhotoApp {
         if !self.settings.last_folder.is_empty() {
             response = response.on_hover_text(&self.settings.last_folder);
         }
-        let id = Id::new(FOLDER_POPUP);
+        let id = Id::unique(FOLDER_POPUP);
         if response.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(id));
+            egui::Popup::toggle_id(ui.ctx(), id);
         }
-        egui::popup_below_widget(ui, id, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        popup_below(id, &response, |ui| {
             popup_style(ui);
             if self.menu_item(ui, t("command.open-folder"), Some(Command::OpenFolder), false) {
                 self.open_dialog(true);
@@ -2230,11 +2234,11 @@ impl PhotoApp {
     /// Less frequent actions: slideshow, export, preferences, shortcuts.
     fn more_menu(&mut self, ui: &mut egui::Ui) {
         let response = island_icon(ui, "bar-more", IslandIcon::Dots, t("toolbar.more"), true, false);
-        let id = Id::new(MORE_POPUP);
+        let id = Id::unique(MORE_POPUP);
         if response.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(id));
+            egui::Popup::toggle_id(ui.ctx(), id);
         }
-        egui::popup_below_widget(ui, id, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        popup_below(id, &response, |ui| {
             popup_style(ui);
             let slideshow = if self.slideshow { t("menu.slideshow_stop") } else { t("menu.slideshow_start") };
             if self.menu_item(ui, slideshow, Some(Command::Play), false) {
@@ -2267,23 +2271,24 @@ impl PhotoApp {
     }
     /// The tallest the filmstrip may be: at most 45% of the window.
     fn filmstrip_max(ctx: &Context) -> f32 {
-        FILMSTRIP_HEIGHT.1.min(ctx.screen_rect().height() * 0.45).max(FILMSTRIP_HEIGHT.0)
+        FILMSTRIP_HEIGHT.1.min(ctx.content_rect().height() * 0.45).max(FILMSTRIP_HEIGHT.0)
     }
-    fn filmstrip(&mut self, ctx: &Context) {
+    fn filmstrip(&mut self, root: &mut egui::Ui) {
+        let ctx = &root.ctx().clone();
         // Its top edge can be dragged (see `filmstrip_edge`), as in Lightroom;
         // the thumbnails grow with it.
         let height = self
             .filmstrip_live
             .unwrap_or(self.settings.preferences.filmstrip_height)
             .clamp(FILMSTRIP_HEIGHT.0, Self::filmstrip_max(ctx));
-        let panel = egui::TopBottomPanel::bottom("filmstrip")
-            .exact_height(height)
+        let panel = egui::Panel::bottom("filmstrip")
+            .exact_size(height)
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(27, 29, 33))
-                    .inner_margin(egui::Margin::symmetric(16, 7)),
+                    .inner_margin(panel_padding(16, 7, PanelEdge::Top)),
             )
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 // The selected photo's name (formerly a separate status bar).
                 // How many photos there are is told once, by the toolbar's
                 // "12 / 37".
@@ -2326,7 +2331,7 @@ impl PhotoApp {
                 // one notch moves one thumbnail (a touchpad keeps its pace).
                 ui.style_mut().always_scroll_the_only_direction = true;
                 if self.wheel_in_lines && ui.rect_contains_pointer(ui.max_rect()) {
-                    let line = ctx.options(|o| o.line_scroll_speed).max(1.);
+                    let line = ctx.options(|o| o.input_options.line_scroll_speed).max(1.);
                     ctx.input_mut(|i| i.smooth_scroll_delta.y *= tile.x / line);
                 }
                 egui::ScrollArea::horizontal()
@@ -2356,7 +2361,7 @@ impl PhotoApp {
                             )
                             .shrink(3.);
                             let response =
-                                ui.interact(rect, Id::new(("photo-tile", path)), Sense::click());
+                                ui.interact(rect, Id::unique(("photo-tile", path)), Sense::click());
                             let is_selected = current.as_ref() == Some(path);
                             // Selected beside the active photo (Ctrl/Shift+click).
                             let also_selected = !is_selected && self.selection.contains(path);
@@ -2471,7 +2476,7 @@ impl PhotoApp {
                             // Rated or flagged out of the filter: it stays, dimmed,
                             // until another photo is selected.
                             let response = if self.fui.held.as_ref() == Some(path) {
-                                ui.painter().rect_filled(rect, 5., Color32::from_rgba_unmultiplied(27, 29, 33, 150));
+                                ui.painter().rect_filled(rect, 5., translucent(27, 29, 33, 150));
                                 response.on_hover_text(t("filter.held"))
                             } else {
                                 response
@@ -2554,14 +2559,14 @@ impl PhotoApp {
             return;
         };
         let grab = Rect::from_x_y_ranges(strip.x_range(), strip.top() - 4.0..=strip.top() + 4.0);
-        let response = egui::Area::new(Id::new("filmstrip-edge"))
+        let response = egui::Area::new(Id::unique("filmstrip-edge"))
             .order(egui::Order::Middle)
             .fixed_pos(grab.min)
             .show(ctx, |ui| ui.allocate_rect(grab, Sense::drag()))
             .inner;
         if response.hovered() || response.dragged() {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
-            ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, Id::new("filmstrip-edge")))
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, Id::unique("filmstrip-edge")))
                 .hline(strip.x_range(), strip.top(), Stroke::new(2.0_f32, ACCENT));
         }
         if response.dragged() {
@@ -2577,7 +2582,7 @@ impl PhotoApp {
             }
         }
     }
-    fn sidebar(&mut self, ctx: &Context) {
+    fn sidebar(&mut self, root: &mut egui::Ui) {
         // While comparing, the panel describes the active side's photo.
         let target = self.review_target();
         if let Some(path) = &target {
@@ -2590,16 +2595,16 @@ impl PhotoApp {
         }
         // Set from a value's right-click menu; applied once the panel is drawn.
         let mut filter_request: Option<(String, String, &'static str)> = None;
-        egui::SidePanel::right("photo-info")
-            .default_width(340.)
-            .width_range(280.0..=520.0)
+        egui::Panel::right("photo-info")
+            .default_size(340.)
+            .size_range(280.0..=520.0)
             .resizable(true)
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(30, 32, 36))
-                    .inner_margin(egui::Margin::symmetric(19, 16)),
+                    .inner_margin(panel_padding(19, 16, PanelEdge::Left)),
             )
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 let data = self.target_image();
                 let detailed = target
                     .as_ref()
@@ -2637,7 +2642,7 @@ impl PhotoApp {
                     self.save_settings();
                 }
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.metadata_search)
+                    text_field(&mut self.metadata_search)
                         .id_salt("metadata-search")
                         .hint_text(t("info.search"))
                         .desired_width(f32::INFINITY),
@@ -2694,7 +2699,7 @@ impl PhotoApp {
                                                     )
                                                 })
                                                 .collect();
-                                            let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 56);
+                                            let fill = translucent(color.r(), color.g(), color.b(), 56);
                                             let mut area = egui::Mesh::default();
                                             for (i, point) in points.iter().enumerate() {
                                                 area.colored_vertex(egui::pos2(point.x, rect.bottom()), fill);
@@ -2791,7 +2796,7 @@ impl PhotoApp {
                                                 response.context_menu(|ui| {
                                                     if ui.button(t("info.copy")).clicked() {
                                                         ui.ctx().copy_text(field.value.clone());
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                     let Some(value) = indexed.get(&field.key) else {
                                                         return;
@@ -2822,7 +2827,7 @@ impl PhotoApp {
                                                                 value.clone(),
                                                                 *op,
                                                             ));
-                                                            ui.close_menu();
+                                                            ui.close();
                                                         }
                                                     }
                                                 });
@@ -2894,7 +2899,7 @@ impl PhotoApp {
                     let (rule, _) = ui.allocate_exact_size(egui::vec2(1., 30.), Sense::hover());
                     ui.painter().line_segment(
                         [rule.center_top() + egui::vec2(0., 7.), rule.center_bottom() - egui::vec2(0., 7.)],
-                        Stroke::new(1.0_f32, Color32::from_white_alpha(28)),
+                        Stroke::new(1.0_f32, white_alpha(28)),
                     );
                     ui.add_space(8.);
                     // Picked, unflagged, rejected: Lightroom's three flag states.
@@ -2919,7 +2924,7 @@ impl PhotoApp {
                                 if active {
                                     color.gamma_multiply(0.16)
                                 } else {
-                                    Color32::from_white_alpha(14)
+                                    white_alpha(14)
                                 },
                             );
                         }
@@ -2962,7 +2967,7 @@ impl PhotoApp {
         }
         let clicked = ui.add(button).clicked();
         if clicked {
-            ui.close_menu();
+            ui.close();
         }
         clicked
     }
@@ -3052,7 +3057,7 @@ impl PhotoApp {
         let mut open = true;
         let mut customize = false;
         egui::Window::new(t("command.help"))
-            .id(Id::new("shortcut-help"))
+            .id(Id::unique("shortcut-help"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -3065,7 +3070,7 @@ impl PhotoApp {
                         .color(MUTED),
                 );
                 egui::ScrollArea::vertical()
-                    .max_height((ctx.screen_rect().height() - 220.).clamp(240., 620.))
+                    .max_height((ctx.content_rect().height() - 220.).clamp(240., 620.))
                     .show(ui, |ui| {
                         let mut rows: Vec<(&str, Vec<(String, String)>)> = shortcuts::GROUPS
                             .iter()
@@ -3148,11 +3153,12 @@ impl PhotoApp {
             self.shortcut_editor.open(&self.settings.preferences.shortcuts);
         }
     }
-    fn canvas(&mut self, ctx: &Context) {
+    fn canvas(&mut self, root: &mut egui::Ui) {
+        let ctx = &root.ctx().clone();
         let background = parse_color(&self.settings.preferences.background);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(background).inner_margin(0))
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 let comparing = self.comparing() && self.current.is_some();
                 let other = if self.focused { FolderView::Photo } else { self.folder_view };
                 let (area, response) = ui.allocate_exact_size(
@@ -3198,7 +3204,7 @@ impl PhotoApp {
                         );
                     }
                 } else if self.current.is_none() && self.paths.is_empty() {
-                    ui.allocate_new_ui(
+                    ui.scope_builder(
                         egui::UiBuilder::new().max_rect(Rect::from_center_size(
                             area.center(),
                             egui::vec2(450., 190.),
@@ -3296,7 +3302,7 @@ impl PhotoApp {
         let mut switch_off = false;
         let mut pause = None;
         let height = 110. + 36. * hints.len() as f32;
-        ui.allocate_new_ui(
+        ui.scope_builder(
             egui::UiBuilder::new().max_rect(Rect::from_center_size(area.center(), egui::vec2(480., height))),
             |ui| {
                 ui.vertical_centered(|ui| {
@@ -3445,12 +3451,13 @@ impl PhotoApp {
             }
         }
     }
-    fn render(&mut self, ctx: &Context) {
+    fn render(&mut self, root: &mut egui::Ui) {
+        let ctx = &root.ctx().clone();
         self.poll();
         self.finish_startup(ctx);
         self.track_window(ctx);
         // Previews are decoded for the screen size, not a fixed 1920 pixels.
-        let screen = ctx.screen_rect().size() * ctx.pixels_per_point();
+        let screen = ctx.content_rect().size() * ctx.pixels_per_point();
         self.loader
             .set_display_edge(screen.x.max(screen.y).round() as u32);
         self.capture_before(ctx);
@@ -3467,7 +3474,7 @@ impl PhotoApp {
             i.raw
                 .dropped_files
                 .iter()
-                .filter_map(|f| f.path.clone())
+                .map(|f| f.path().to_path_buf())
                 .collect()
         });
         if !dropped.is_empty() {
@@ -3482,12 +3489,12 @@ impl PhotoApp {
         let bar_shown = !focused && !self.distraction && self.settings.preferences.show_filter_bar;
         self.filmstrip_rect = None;
         if !focused {
-            self.top_bar(ctx);
+            self.top_bar(root);
             if !self.distraction {
                 if bar_shown {
-                    self.filter_bar(ctx);
+                    self.filter_bar(root);
                 }
-                self.filmstrip(ctx);
+                self.filmstrip(root);
             }
         }
         if !bar_shown {
@@ -3505,9 +3512,9 @@ impl PhotoApp {
         } else {
             self.info && !self.distraction
         } {
-            self.sidebar(ctx);
+            self.sidebar(root);
         }
-        self.canvas(ctx);
+        self.canvas(root);
         self.filmstrip_edge(ctx);
         if focused {
             self.photo_island(ctx);
@@ -3522,7 +3529,7 @@ impl PhotoApp {
         self.palette(ctx);
         self.import_dialog(ctx);
         if Instant::now() < self.message_until {
-            egui::Area::new(Id::new("feedback"))
+            egui::Area::new(Id::unique("feedback"))
                 .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0., -28.))
                 .order(egui::Order::Tooltip)
                 .show(ctx, |ui| {
@@ -3550,7 +3557,7 @@ impl PhotoApp {
             && !self.dialogs.busy()
             && !self.fui.palette_open
             && !self.chrome_menu_open
-            && !ctx.memory(|m| m.any_popup_open())
+            && !egui::Popup::is_any_open(ctx)
             && !self
                 .chrome_rect
                 .is_some_and(|r| pointer.is_some_and(|p| r.contains(p)))
@@ -3580,8 +3587,8 @@ impl PhotoApp {
     }
 }
 impl eframe::App for PhotoApp {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.render(ctx)
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render(ui)
     }
     /// Verification screenshots can show a pointer resting on a control.
     fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
@@ -3713,11 +3720,11 @@ fn island_control(
         .inner
     };
     let fill = if selected {
-        Color32::from_rgba_unmultiplied(213, 160, 121, 40)
+        translucent(213, 160, 121, 40)
     } else if response.is_pointer_button_down_on() {
-        Color32::from_white_alpha(30)
+        white_alpha(30)
     } else if response.hovered() {
-        Color32::from_white_alpha(18)
+        white_alpha(18)
     } else {
         Color32::TRANSPARENT
     };
@@ -3735,7 +3742,7 @@ fn island_control(
             );
         }
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     response
 }
 /// A fully rounded hover or selection background: a circle for a square
@@ -4106,6 +4113,50 @@ fn bar_chip(
     }
     response
 }
+/// A one-line text field with the app's padding. Every text field starts here.
+fn text_field(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).margin(egui::Margin::symmetric(4, 2))
+}
+/// The side of a panel that borders the rest of the window.
+#[derive(Clone, Copy)]
+enum PanelEdge {
+    Left,
+    Top,
+    Bottom,
+}
+/// A panel's padding: `x` at the sides, `y` above and below. egui draws the
+/// line along a panel's bordering edge in a point of its own, which comes out
+/// of the panel's size, so that side is padded one point less.
+fn panel_padding(x: i8, y: i8, edge: PanelEdge) -> egui::Margin {
+    let mut margin = egui::Margin::symmetric(x, y);
+    match edge {
+        PanelEdge::Left => margin.left -= 1,
+        PanelEdge::Top => margin.top -= 1,
+        PanelEdge::Bottom => margin.bottom -= 1,
+    }
+    margin
+}
+/// A menu under a toolbar control. It is at least as wide as the control,
+/// stays open while `id` is open in egui's popup memory (see
+/// `egui::Popup::toggle_id`), and closes on any click.
+fn popup_below<R>(
+    id: Id,
+    response: &egui::Response,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    egui::Popup::from_response(response)
+        .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
+        .open_memory(None)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .id(id)
+        .align(egui::RectAlign::BOTTOM_START)
+        .width(response.rect.width())
+        .show(|ui| {
+            ui.set_min_width(ui.available_width());
+            add_contents(ui)
+        })
+        .map(|shown| shown.inner)
+}
 /// Menu look for the top bar's popups: frameless entries and menu spacing.
 fn popup_style(ui: &mut egui::Ui) {
     ui.set_min_width(250.);
@@ -4120,7 +4171,7 @@ fn island_separator(ui: &mut egui::Ui) {
             rect.center() - egui::vec2(0., 8.),
             rect.center() + egui::vec2(0., 8.),
         ],
-        Stroke::new(1.0_f32, Color32::from_white_alpha(25)),
+        Stroke::new(1.0_f32, white_alpha(25)),
     );
 }
 fn color_image(pixels: &[u8], width: u32, height: u32) -> egui::ColorImage {
@@ -4248,11 +4299,11 @@ fn chip_with_close(
     let body = ui.interact(body_rect, ui.make_persistent_id((key, "body")), Sense::click());
     let close = ui.interact(close_rect, ui.make_persistent_id((key, "close")), Sense::click());
     let fill = if selected {
-        Color32::from_rgba_unmultiplied(213, 160, 121, if body.hovered() { 60 } else { 40 })
+        translucent(213, 160, 121, if body.hovered() { 60 } else { 40 })
     } else if body.hovered() {
-        Color32::from_white_alpha(26)
+        white_alpha(26)
     } else {
-        Color32::from_white_alpha(14)
+        white_alpha(14)
     };
     let radius = height / 2.;
     ui.painter().rect_filled(rect, radius, fill);
@@ -4263,7 +4314,7 @@ fn chip_with_close(
     );
     let mark = egui::pos2(close_rect.center().x - 2., close_rect.center().y);
     if close.hovered() {
-        ui.painter().circle_filled(mark, 8., Color32::from_white_alpha(28));
+        ui.painter().circle_filled(mark, 8., white_alpha(28));
     }
     let stroke = Stroke::new(1.3_f32, color);
     for (a, b) in [((-3., -3.), (3., 3.)), ((-3., 3.), (3., -3.))] {
@@ -4301,9 +4352,39 @@ fn paint_photo(painter: &egui::Painter, texture: egui::TextureId, area: Rect, vi
     mesh.indices.extend([0, 1, 2, 0, 2, 3]);
     painter.with_clip_rect(area).add(egui::Shape::mesh(mesh));
 }
+/// The sizes and widget colours this app was laid out with. They were egui's
+/// defaults up to 0.31; later versions ship larger, rounder ones.
+fn classic_metrics(style: &mut egui::Style) {
+    use egui::{FontFamily::{Monospace, Proportional}, FontId, TextStyle};
+    style.spacing.interact_size = egui::vec2(40., 18.);
+    style.text_styles.insert(TextStyle::Body, FontId::new(12.5, Proportional));
+    style.text_styles.insert(TextStyle::Button, FontId::new(12.5, Proportional));
+    style.text_styles.insert(TextStyle::Monospace, FontId::new(12., Monospace));
+    style.animation_time = 1. / 12.;
+    style.interaction.resize_grab_radius_side = 5.;
+    // Later versions shade the edges of a scroll area where more follows, which
+    // would dim the thumbnails along the edge of the grid and the filmstrip.
+    style.spacing.scroll.fade.strength = 0.;
+    style.visuals.handle_shape = egui::style::HandleShape::Circle;
+    style.visuals.weak_text_color = Some(Color32::from_gray(83));
+    let widgets = &mut style.visuals.widgets;
+    widgets.noninteractive.corner_radius = 2.into();
+    widgets.inactive.corner_radius = 2.into();
+    widgets.inactive.weak_bg_fill = Color32::from_gray(60);
+    widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_gray(180));
+    widgets.hovered.corner_radius = 3.into();
+    widgets.hovered.weak_bg_fill = Color32::from_gray(70);
+    widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::from_gray(240));
+    widgets.hovered.expansion = 1.;
+    widgets.active.corner_radius = 2.into();
+    widgets.active.weak_bg_fill = Color32::from_gray(55);
+    widgets.active.expansion = 1.;
+    widgets.open.corner_radius = 2.into();
+}
 fn configure(ctx: &Context) {
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
     style.visuals = egui::Visuals::dark();
+    classic_metrics(&mut style);
     style.visuals.panel_fill = Color32::from_rgb(27, 29, 33);
     style.visuals.window_fill = Color32::from_rgb(30, 32, 36);
     style.visuals.selection.bg_fill = Color32::from_rgb(67, 50, 38);
@@ -4314,7 +4395,7 @@ fn configure(ctx: &Context) {
     style.spacing.button_padding = egui::vec2(10., 7.);
     style.spacing.item_spacing = egui::vec2(8., 7.);
     style.visuals.window_corner_radius = 6.into();
-    ctx.set_style(style);
+    ctx.set_global_style(style);
     let mut fonts = egui::FontDefinitions::default();
     if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") {
         fonts.font_data.insert(
@@ -4344,6 +4425,9 @@ struct Capture {
     ready_at: Instant,
     records: Vec<serde_json::Value>,
     process_started: Instant,
+    /// Finished screenshots by file name. The window toolkit hands each one
+    /// over after painting; the next frame saves it.
+    shots: Arc<std::sync::Mutex<Vec<(String, Arc<egui::ColorImage>)>>>,
 }
 impl Capture {
     fn new(output: PathBuf, paths: Vec<PathBuf>) -> Self {
@@ -4358,6 +4442,7 @@ impl Capture {
             ready_at: Instant::now(),
             records: Vec::new(),
             process_started: Instant::now(),
+            shots: Arc::default(),
         }
     }
 }
@@ -4366,25 +4451,7 @@ impl PhotoApp {
         let Some(mut cap) = self.capture.take() else {
             return;
         };
-        let shots: Vec<_> = ctx.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| {
-                    if let egui::Event::Screenshot {
-                        user_data, image, ..
-                    } = e
-                    {
-                        user_data
-                            .data
-                            .as_ref()
-                            .and_then(|v| v.downcast_ref::<String>())
-                            .map(|name| (name.clone(), image.clone()))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        });
+        let shots = std::mem::take(&mut *cap.shots.lock().unwrap_or_else(|e| e.into_inner()));
         for (name, image) in shots {
             let mut bytes = Vec::with_capacity(image.pixels.len() * 4);
             for pixel in &image.pixels {
@@ -4522,11 +4589,11 @@ impl PhotoApp {
                     }
                     18 => {
                         self.clear_filter();
-                        ctx.memory_mut(|m| m.open_popup(Id::new(MORE_POPUP)));
+                        egui::Popup::open_id(ctx, Id::unique(MORE_POPUP));
                     }
                     19 => {
                         // The filter search with rules as tokens and typed text.
-                        ctx.memory_mut(|m| m.close_popup());
+                        egui::Popup::close_all(ctx);
                         self.set_filter(capture_filter());
                         self.open_palette();
                         self.fui.query = "son".into();
@@ -4766,7 +4833,13 @@ impl PhotoApp {
                 format!("{mode}.png")
             };
             cap.waiting = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(name)));
+            let (shots, repaint) = (cap.shots.clone(), ctx.clone());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(
+                move |image| {
+                    shots.lock().unwrap_or_else(|e| e.into_inner()).push((name, image));
+                    repaint.request_repaint();
+                },
+            )));
         }
     }
 }
@@ -4872,7 +4945,7 @@ pub fn run() {
     let mut options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
-        vsync: true,
+        glow_options: eframe::egui_glow::GlowConfiguration { vsync: true, ..Default::default() },
         ..Default::default()
     };
     if let Ok(icon) = image::load_from_memory_with_format(

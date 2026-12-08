@@ -29,9 +29,9 @@ enum Item {
 fn row(ui: &mut egui::Ui, label: &str, detail: &str, highlighted: bool, accent: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.), Sense::click());
     if highlighted {
-        ui.painter().rect_filled(rect, 6., Color32::from_rgba_unmultiplied(213, 160, 121, 34));
+        ui.painter().rect_filled(rect, 6., translucent(213, 160, 121, 34));
     } else if response.hovered() {
-        ui.painter().rect_filled(rect, 6., Color32::from_white_alpha(12));
+        ui.painter().rect_filled(rect, 6., white_alpha(12));
     }
     let detail_galley = ui.painter().layout_no_wrap(detail.to_owned(), FontId::proportional(11.), MUTED);
     let mut job = egui::text::LayoutJob::simple_singleline(
@@ -51,7 +51,7 @@ fn row(ui: &mut egui::Ui, label: &str, detail: &str, highlighted: bool, accent: 
         detail_galley,
         MUTED,
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     response
 }
 
@@ -263,9 +263,9 @@ impl PhotoApp {
         }
         // Left of the text are the rules: the cursor walks into them.
         let at_start = self.fui.query.is_empty()
-            || egui::TextEdit::load_state(ctx, Id::new(QUERY_ID))
+            || egui::TextEdit::load_state(ctx, Id::unique(QUERY_ID))
                 .and_then(|state| state.cursor.char_range())
-                .is_some_and(|range| range.primary.index == 0 && range.secondary.index == 0);
+                .is_some_and(|range| range.primary.index.0 == 0 && range.secondary.index.0 == 0);
         if at_start && rules > 0 && self.fui.scope.is_none() && pressed(Key::ArrowLeft) {
             self.fui.token = Some(rules - 1);
         } else if self.fui.query.is_empty() && fresh_press(Key::Backspace) && pressed(Key::Backspace) {
@@ -284,7 +284,7 @@ impl PhotoApp {
         }
         self.refresh_facets();
         // A dropdown open as this frame starts owns this frame's click and keys.
-        let dropdown_open = ctx.memory(|m| m.any_popup_open());
+        let dropdown_open = egui::Popup::is_any_open(ctx);
         let first_frame = self.fui.palette_rect.is_none();
         let items = self.palette_items();
         self.fui.highlighted = self.fui.highlighted.min(items.len().saturating_sub(1));
@@ -300,9 +300,9 @@ impl PhotoApp {
         if !self.fui.palette_open {
             return;
         }
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let width = (screen.width() - 48.).min(580.);
-        let area = egui::Area::new(Id::new("filter-palette"))
+        let area = egui::Area::new(Id::unique("filter-palette"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::CENTER_TOP)
             .fixed_pos(egui::pos2(screen.center().x, screen.top() + (screen.height() * 0.13).max(56.)))
@@ -387,10 +387,9 @@ impl PhotoApp {
                 let count_galley = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(11.), MUTED);
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.fui.query)
-                        .id(Id::new(QUERY_ID))
-                        .frame(false)
+                        .id(Id::unique(QUERY_ID))
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)))
                         .font(FontId::proportional(15.))
-                        .margin(egui::Margin::symmetric(6, 6))
                         .hint_text(if scope.is_some() { t("palette.hint_scope") } else { t("palette.hint") })
                         .desired_width(ui.available_width() - count_galley.size().x - 16.),
                 );

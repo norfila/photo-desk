@@ -451,9 +451,10 @@ characters still work as typed; you can also assign any other key in the editor.
 
 ## Build and verify the Rust application
 
-Use 64-bit Windows 10/11 with Rust stable and a Windows resource compiler
-(`rc.exe`, `windres.exe`, or Zig). The existing local benchmark toolchain is supported.
-Build dependencies are pinned in `rust-viewer\Cargo.lock`.
+Use 64-bit Windows 10/11 with Rust stable for the Microsoft (MSVC) toolchain, its
+C++ build tools, and a Windows resource compiler (`rc.exe` or Zig). The GNU Rust
+toolchain cannot build the window toolkit. Build dependencies are pinned in
+`rust-viewer\Cargo.lock`.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1 -Test -Package

@@ -10,15 +10,15 @@ name = "photo-viewer"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow"] }
-# Keep the Windows GNU import-library implementation compatible with this build.
-arboard = "=3.4.1"
-parking_lot = "=0.12.3"
-parking_lot_core = "=0.9.10"
-webbrowser = "=1.0.0"
+# "clipboard" was always part of eframe up to 0.31; copying a value and pasting
+# into a text field need it.
+eframe = { version = "=0.37.0", default-features = false, features = ["clipboard", "default_fonts", "glow"] }
+# Only for the feature: egui's symbol fonts (★ and others), which "default_fonts" no longer includes.
+egui = { version = "=0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+webbrowser = "=1.2.7"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-image = { version = "=0.25.5", default-features = false, features = ["jpeg", "png", "gif", "tiff", "webp", "bmp", "ico", "pnm", "tga", "dds", "exr", "qoi"] }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "tiff", "webp", "bmp", "ico", "pnm", "tga", "dds", "exr", "qoi"] }
 kamadak-exif = "=0.6.1"
 quick-xml = "=0.41.0"
 flate2 = "=1.1.11"

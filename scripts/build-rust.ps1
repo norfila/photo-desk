@@ -9,16 +9,17 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $rustProject = Join-Path $projectRoot 'rust-viewer'
 $taskTools = Join-Path $projectRoot '.benchmark-toolchains'
-$localRustBin = Join-Path $taskTools 'rust\bin'
-$localCargo = Join-Path $localRustBin 'cargo.exe'
-if (Test-Path -LiteralPath $localCargo) {
-    $cargo = $localCargo
-    $env:CARGO_HOME = Join-Path $taskTools 'cargo-home'
-    $env:RUSTC = Join-Path $localRustBin 'rustc.exe'
-    $env:PATH = $localRustBin + ';' + (Join-Path $taskTools 'rust\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained') + ';' + $env:PATH
-} else {
-    $cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
+# Rust comes from the installed toolchain (rustup) and must target the Microsoft
+# linker: the window toolkit's Windows bindings do not build with the GNU one.
+$cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
+$rustHost = (& (Get-Command rustc.exe -ErrorAction Stop).Source -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
+if ($rustHost -notlike '*-pc-windows-msvc') {
+    throw "Photo viewer needs the Microsoft (MSVC) Rust toolchain; the active one is '$rustHost'. Run: rustup default stable-x86_64-pc-windows-msvc"
 }
+# Packages come from the project's own cache when it is there, so an offline
+# build does not depend on what happens to be in the user's Cargo cache.
+$localCargoHome = Join-Path $taskTools 'cargo-home'
+if (Test-Path -LiteralPath $localCargoHome) { $env:CARGO_HOME = $localCargoHome }
 $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $taskTools 'zig-cache'
 $env:ZIG_LOCAL_CACHE_DIR = Join-Path $taskTools 'zig-local-cache'
 if (Test-Path -LiteralPath (Join-Path $taskTools 'zig-x86_64-windows-0.17.1\zig.exe')) {
@@ -26,7 +27,8 @@ if (Test-Path -LiteralPath (Join-Path $taskTools 'zig-x86_64-windows-0.17.1\zig.
 }
 $manifest = Join-Path $rustProject 'Cargo.toml'
 $target = Join-Path $projectRoot 'build\rust'
-$cargoArgs = @('--manifest-path', $manifest, '--target-dir', $target, '--locked')
+# Cargo reads rust-viewer\.cargo\config.toml by itself only when run from that folder.
+$cargoArgs = @('--manifest-path', $manifest, '--target-dir', $target, '--locked', '--config', (Join-Path $rustProject '.cargo\config.toml'))
 if ($Online) { $env:CARGO_NET_OFFLINE = 'false' }
 else { $env:CARGO_NET_OFFLINE = 'true'; $cargoArgs += '--offline' }
 
@@ -70,8 +72,8 @@ $licenses = Join-Path $output 'licenses'
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $codecAssets 'licenses') -Directory |
     Copy-Item -Destination $licenses -Recurse -Force
-# Include applicable upstream texts for every locked Cargo dependency.
-$metadata = (& $cargo metadata --format-version 1 --locked --offline --manifest-path $manifest | ConvertFrom-Json)
+# Include applicable upstream texts for every locked Cargo dependency of the Windows build.
+$metadata = (& $cargo metadata --format-version 1 --locked --offline --filter-platform $rustHost --manifest-path $manifest | ConvertFrom-Json)
 if ($LASTEXITCODE -ne 0) { throw 'Could not collect Cargo dependency licenses.' }
 foreach ($crate in $metadata.packages) {
     if ($crate.name -eq 'photo-viewer') { continue }

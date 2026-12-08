@@ -158,7 +158,7 @@ impl PhotoApp {
         self.map.view.clamp(area);
 
         // Moving the map, zooming, and drawing a box.
-        let response = ui.interact(area, Id::new("map-canvas"), Sense::click_and_drag());
+        let response = ui.interact(area, Id::unique("map-canvas"), Sense::click_and_drag());
         let pointer = response.hover_pos();
         let shift = ctx.input(|i| i.modifiers.shift);
         if response.drag_started() && shift {
@@ -217,7 +217,7 @@ impl PhotoApp {
             order.sort_by_key(|&i| taken(i));
             painter.add(egui::Shape::line(
                 order.iter().map(|&i| screen[i]).collect(),
-                Stroke::new(1.6_f32, Color32::from_rgba_unmultiplied(213, 160, 121, 170)),
+                Stroke::new(1.6_f32, translucent(213, 160, 121, 170)),
             ));
         }
 
@@ -250,7 +250,7 @@ impl PhotoApp {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             let members: Vec<PathBuf> = cluster.members.iter().map(|&i| located[i].path.clone()).collect();
             let thumb = self.ensure_thumb(&members[0]).zip(self.loader.thumbnail(&members[0]));
-            egui::show_tooltip_at_pointer(&ctx, ui.layer_id(), Id::new("map-marker-tip"), |ui| {
+            egui::Tooltip::always_open(ctx.clone(), ui.layer_id(), Id::unique("map-marker-tip"), egui::PopupAnchor::Pointer).gap(12.).show(|ui| {
                 if let Some((texture, data)) = thumb {
                     let size = egui::vec2(data.width as f32, data.height as f32);
                     let scale = (160. / size.x).min(110. / size.y);
@@ -304,7 +304,7 @@ impl PhotoApp {
         // The box being drawn.
         if let (Some(start), Some(now)) = (self.map.box_start, pointer.or(ctx.input(|i| i.pointer.hover_pos()))) {
             let rect = Rect::from_two_pos(start, now);
-            painter.rect_filled(rect, 0., Color32::from_rgba_unmultiplied(213, 160, 121, 30));
+            painter.rect_filled(rect, 0., translucent(213, 160, 121, 30));
             painter.rect_stroke(rect, 0., Stroke::new(1.2_f32, ACCENT), egui::StrokeKind::Inside);
         }
 
@@ -320,7 +320,7 @@ impl PhotoApp {
         let mut choose_layer: Option<Option<TileSource>> = None;
         let mut fit = false;
         let mut view_area = false;
-        egui::Area::new(Id::new("map-controls"))
+        egui::Area::new(Id::unique("map-controls"))
             .order(egui::Order::Middle)
             .fixed_pos(area.min + egui::vec2(12., 12.))
             .show(&ctx, |ui| {
@@ -374,7 +374,7 @@ impl PhotoApp {
         painter.rect_filled(credit_rect, 3., Color32::from_black_alpha(150));
         painter.galley(credit_rect.min + egui::vec2(5., 2.), galley, Color32::WHITE);
         if let Some(source) = online {
-            let link = ui.interact(credit_rect, Id::new("map-credit"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let link = ui.interact(credit_rect, Id::unique("map-credit"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if link.clicked() {
                 let _ = webbrowser::open(source.credit_url());
             }
@@ -410,11 +410,11 @@ impl PhotoApp {
             ui.set_min_width(220.);
             if ui.button(t("map.fit")).clicked() {
                 self.fit_located(&self.located(), area);
-                ui.close_menu();
+                ui.close();
             }
             if ui.button(t("map.filter_area")).clicked() {
                 self.filter_to_area(self.area_between(area.min, area.max, area));
-                ui.close_menu();
+                ui.close();
             }
         });
     }

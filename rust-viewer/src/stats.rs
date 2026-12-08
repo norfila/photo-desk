@@ -73,7 +73,7 @@ impl PhotoApp {
         let charts = self.charts();
         let data = self.chart_data(&charts);
         let mut action: Option<StatsAction> = None;
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area.shrink2(egui::vec2(18., 14.))), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink2(egui::vec2(18., 14.))), |ui| {
             // The header: what is counted, and the way to add a chart.
             ui.horizontal(|ui| {
                 ui.label(RichText::new(t("stats.heading")).size(18.).strong());
@@ -185,7 +185,7 @@ impl PhotoApp {
             painter.text(body.center(), egui::Align2::CENTER_CENTER, t("stats.empty"), FontId::proportional(12.), MUTED);
             return action;
         }
-        let id = Id::new(("stats-chart", index));
+        let id = Id::unique(("stats-chart", index));
         let picked = match data {
             ChartData::Across(bars) => across(ui, body, id, bars, spec),
             ChartData::Upright(bars) => upright(ui, body, id, bars, spec),
@@ -209,7 +209,7 @@ impl PhotoApp {
         let mut open = true;
         let mut done = None;
         egui::Window::new(if index.is_some() { t("stats.editor.edit") } else { t("stats.editor.new") })
-            .id(Id::new("stats-editor"))
+            .id(Id::unique("stats-editor"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0., 0.))
@@ -280,7 +280,7 @@ impl PhotoApp {
                     }
                     ui.label(t("stats.editor.name"));
                     let automatic = ChartSpec { title: String::new(), ..draft.clone() }.title();
-                    ui.add(egui::TextEdit::singleline(&mut draft.title).hint_text(automatic).desired_width(220.));
+                    ui.add(text_field(&mut draft.title).hint_text(automatic).desired_width(220.));
                     ui.end_row();
                 });
                 ui.add_space(10.);
@@ -354,7 +354,7 @@ fn across(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec)
         let row_rect = Rect::from_min_size(rect.min + egui::vec2(0., i as f32 * row), egui::vec2(rect.width(), row));
         let response = ui.interact(row_rect, id.with(i), if bar.rule.is_some() { Sense::click() } else { Sense::hover() });
         if response.hovered() {
-            painter.rect_filled(row_rect, 3., Color32::from_white_alpha(10));
+            painter.rect_filled(row_rect, 3., white_alpha(10));
         }
         let mut job = egui::text::LayoutJob::simple_singleline(bar.label.clone(), FontId::proportional(11.5), Color32::from_rgb(210, 214, 221));
         job.wrap = egui::text::TextWrapping::truncate_at_width(label_width - 8.);
@@ -390,7 +390,7 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
     let width = plot.width() / bars.len().max(1) as f32;
     let gap = if width > 6. { (width * 0.18).min(6.) } else { 0. };
     // The scale: the top line and its value.
-    painter.line_segment([plot.left_top(), plot.right_top()], Stroke::new(1.0_f32, Color32::from_white_alpha(14)));
+    painter.line_segment([plot.left_top(), plot.right_top()], Stroke::new(1.0_f32, white_alpha(14)));
     let top = match spec.measure {
         Measure::Count => lang::count(max.round() as usize),
         _ => charts::axis_label(&spec.value_field, max),
@@ -406,7 +406,7 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
             egui::pos2(column.right() - gap / 2., plot.bottom()),
         );
         if response.hovered() {
-            painter.rect_filled(column, 2., Color32::from_white_alpha(8));
+            painter.rect_filled(column, 2., white_alpha(8));
         }
         painter.rect_filled(shape, 1.5, if response.hovered() { ACCENT } else { BAR });
         let response = response.on_hover_text(tooltip(bar, spec));
@@ -448,9 +448,9 @@ fn heatmap(ui: &mut egui::Ui, rect: Rect, id: Id, cells: &[[usize; 24]; 7]) {
             let at = Rect::from_min_size(grid.min + egui::vec2(hour as f32 * cell.x, day as f32 * cell.y), cell).shrink(1.);
             let strength = (*count as f32 / max as f32).sqrt();
             let fill = if *count == 0 {
-                Color32::from_white_alpha(6)
+                white_alpha(6)
             } else {
-                Color32::from_rgba_unmultiplied(213, 160, 121, (40. + 215. * strength) as u8)
+                translucent(213, 160, 121, (40. + 215. * strength) as u8)
             };
             painter.rect_filled(at, 2., fill);
             let response = ui.interact(at, id.with((day, hour)), Sense::hover());
@@ -480,7 +480,7 @@ fn heatmap(ui: &mut egui::Ui, rect: Rect, id: Id, cells: &[[usize; 24]; 7]) {
 fn scatter(ui: &mut egui::Ui, rect: Rect, points: &[(f64, f64)], spec: &ChartSpec) {
     let painter = ui.painter_at(rect);
     let plot = Rect::from_min_max(rect.min + egui::vec2(52., 4.), rect.max - egui::vec2(6., 20.));
-    painter.rect_stroke(plot, 0., Stroke::new(1.0_f32, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
+    painter.rect_stroke(plot, 0., Stroke::new(1.0_f32, white_alpha(14)), egui::StrokeKind::Inside);
     let axis = |field: &str, values: &mut dyn Iterator<Item = f64>| {
         let values: Vec<f64> = values.collect();
         let log = matches!(field, "iso" | "exposure") && values.iter().all(|v| *v > 0.);
@@ -498,7 +498,7 @@ fn scatter(ui: &mut egui::Ui, rect: Rect, points: &[(f64, f64)], spec: &ChartSpe
     let (y_of, y_low, y_high) = axis(&spec.value_field, &mut points.iter().map(|p| p.1));
     for (x, y) in points {
         let at = egui::pos2(plot.left() + x_of(*x) * plot.width(), plot.bottom() - y_of(*y) * plot.height());
-        painter.circle_filled(at, 2.6, Color32::from_rgba_unmultiplied(213, 160, 121, 150));
+        painter.circle_filled(at, 2.6, translucent(213, 160, 121, 150));
     }
     let small = FontId::proportional(10.);
     painter.text(egui::pos2(plot.left(), plot.bottom() + 4.), egui::Align2::LEFT_TOP, charts::axis_label(&spec.field, x_low), small.clone(), MUTED);

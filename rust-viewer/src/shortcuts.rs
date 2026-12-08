@@ -501,11 +501,11 @@ impl Editor {
             }
         }
         egui::Window::new(crate::lang::t("command.help"))
-            .id(egui::Id::new("shortcut-editor"))
+            .id(egui::Id::unique("shortcut-editor"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(560.)
+            .default_width(574.)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(
@@ -519,7 +519,7 @@ impl Editor {
                     ui.label(RichText::new(message).small().color(egui::Color32::from_rgb(213, 160, 121)));
                 }
                 ui.add_space(6.);
-                let height = (ctx.screen_rect().height() - 220.).clamp(220., 560.);
+                let height = (ctx.content_rect().height() - 220.).clamp(220., 560.);
                 egui::ScrollArea::vertical()
                     .max_height(height)
                     .auto_shrink([false, true])
@@ -732,7 +732,7 @@ mod tests {
             modifiers: NONE,
         });
         let mut result = None;
-        let _ = ctx.run(input, |ctx| result = Some(editor.show(ctx)));
+        let _ = ctx.run_pass(input, |ctx| result = Some(editor.show(ctx)));
         assert!(matches!(result, Some(EditorResult::Open)));
         let draft = editor.draft.as_ref().unwrap();
         assert!(draft.bindings(Command::RotateRight).contains(&KeyCombo::parse("P").unwrap()));

@@ -49,15 +49,29 @@ fn viewer() -> PhotoApp {
 }
 
 fn frame(app: &mut PhotoApp, width: f32, time: f64, events: Vec<Event>) -> FullOutput {
+    frame_with(app, width, time, Modifiers::NONE, events)
+}
+
+/// One frame with these modifier keys held. egui keeps the modifier state
+/// between frames, so every frame states it first.
+fn frame_with(
+    app: &mut PhotoApp,
+    width: f32,
+    time: f64,
+    modifiers: Modifiers,
+    events: Vec<Event>,
+) -> FullOutput {
     let ctx = app.ctx.clone();
-    ctx.run(
+    let mut all = vec![Event::ModifiersChanged(modifiers)];
+    all.extend(events);
+    ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 800.))),
             time: Some(time),
-            events,
+            events: all,
             ..Default::default()
         },
-        |ctx| app.render(ctx),
+        |ui| app.render(ui),
     )
 }
 
@@ -1289,17 +1303,7 @@ fn the_map_groups_nearby_photos_and_filters_to_a_drawn_area() {
     let canvas = app.canvas_rect;
     let (from, to) = (canvas.min + egui::vec2(20., 80.), canvas.max - egui::vec2(20., 20.));
     let shifted = |app: &mut PhotoApp, time: f64, events: Vec<Event>| {
-        let ctx = app.ctx.clone();
-        let _ = ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.))),
-                time: Some(time),
-                modifiers: Modifiers::SHIFT,
-                events,
-                ..Default::default()
-            },
-            |ctx| app.render(ctx),
-        );
+        let _ = frame_with(app, 1280., time, Modifiers::SHIFT, events);
     };
     shifted(&mut app, 0.3, vec![Event::PointerMoved(from)]);
     shifted(&mut app, 0.31, vec![Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT }]);
@@ -1311,6 +1315,83 @@ fn the_map_groups_nearby_photos_and_filters_to_a_drawn_area() {
     frame(&mut app, 1280., 0.5, vec![]);
     assert!(app.filter.rules.iter().any(|r| r.field == "location" && r.op == "within"));
     assert_eq!(names(&app.visible), ["a.jpg", "b.jpg"], "the photo without a position is left out");
+}
+
+/// "Copy" in the right-click menu of a value in the information panel hands
+/// that value to the clipboard.
+#[test]
+fn copying_a_value_from_the_information_panel_reaches_the_clipboard() {
+    let mut app = viewer();
+    app.viewer_info = true;
+    app.information_cache.insert(
+        app.current.clone().unwrap(),
+        Ok(Metadata::from([("EXIF/Photo/BodySerialNumber".into(), "SONY ILCE-7M3".into())])),
+    );
+    app.metadata_search = "BodySerialNumber".into();
+    frame(&mut app, 1280., 0., vec![]);
+    let shown = frame(&mut app, 1280., 0.1, vec![]);
+    let value = find_text(&shown, "SONY ILCE-7M3").expect("the value in the information panel");
+    let menu = right_click(&mut app, value.center(), 0.2);
+    let copy = find_text(&menu, &t("info.copy")).expect("a Copy entry in the menu");
+
+    let mut copied = Vec::new();
+    let mut events = vec![vec![Event::PointerMoved(copy.center())]];
+    for pressed in [true, false] {
+        events.push(vec![Event::PointerButton {
+            pos: copy.center(),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    events.push(vec![]);
+    for (step, events) in events.into_iter().enumerate() {
+        let output = frame(&mut app, 1280., 0.3 + step as f64 * 0.01, events);
+        copied.extend(output.platform_output.commands.into_iter().filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        }));
+    }
+    assert_eq!(copied, ["SONY ILCE-7M3"]);
+}
+
+/// Pointing at a marker on the map shows the photo's name beside the pointer.
+#[test]
+fn a_map_marker_names_its_photo_under_the_pointer() {
+    fn circles(shape: &egui::Shape, found: &mut Vec<Pos2>) {
+        match shape {
+            egui::Shape::Circle(circle) if circle.radius == 6. => found.push(circle.center),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| circles(shape, found)),
+            _ => {}
+        }
+    }
+    let mut app = located_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    press(&mut app, egui::Key::M, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    let shown = frame(&mut app, 1280., 0.2, vec![]);
+    let mut markers = Vec::new();
+    for shape in &shown.shapes {
+        circles(&shape.shape, &mut markers);
+    }
+    assert_eq!(markers.len(), 2, "one marker for each located photo");
+    let on_map = |output: &FullOutput, canvas: Rect| {
+        ["a.jpg", "b.jpg"]
+            .into_iter()
+            .flat_map(|name| find_texts(output, name))
+            .find(|at| canvas.contains_rect(*at))
+    };
+    assert!(on_map(&shown, app.canvas_rect).is_none(), "no name on the map before pointing");
+
+    frame(&mut app, 1280., 0.3, vec![Event::PointerMoved(markers[0])]);
+    let pointed = frame(&mut app, 1280., 0.32, vec![]);
+    let name = on_map(&pointed, app.canvas_rect).expect("the photo's name beside the marker");
+    assert!(name.center().distance(markers[0]) < 220., "beside the pointer: {name:?}");
+    assert_eq!(pointed.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+
+    // Away from the markers it goes again.
+    frame(&mut app, 1280., 0.4, vec![Event::PointerMoved(markers[0] + egui::vec2(0., 60.))]);
+    let away = frame(&mut app, 1280., 0.42, vec![]);
+    assert!(on_map(&away, app.canvas_rect).is_none());
 }
 
 /// The filmstrip scrolls with the plain mouse wheel, not only Shift+wheel.
@@ -1327,7 +1408,13 @@ fn the_mouse_wheel_scrolls_the_filmstrip() {
     let over_strip = before.center() + egui::vec2(200., -30.);
     frame(&mut app, 1280., 0.1, vec![Event::PointerMoved(over_strip)]);
     // One notch of a mouse wheel moves one thumbnail (126 points).
-    let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0., -1.), modifiers: Modifiers::NONE };
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0., -1.),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    };
     frame(&mut app, 1280., 0.12, vec![wheel]);
     let mut output = frame(&mut app, 1280., 0.14, vec![]);
     for step in 1..40 {
@@ -1397,17 +1484,7 @@ fn compare_filmstrip_click_on_the_other_photo_only_moves_the_outline() {
 /// A click with modifier keys held, as egui reports them for the frame.
 fn click_with(app: &mut PhotoApp, position: Pos2, modifiers: Modifiers, time: f64) -> FullOutput {
     let run = |app: &mut PhotoApp, time: f64, events: Vec<Event>| {
-        let ctx = app.ctx.clone();
-        ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.))),
-                time: Some(time),
-                modifiers,
-                events,
-                ..Default::default()
-            },
-            |ctx| app.render(ctx),
-        )
+        frame_with(app, 1280., time, modifiers, events)
     };
     run(app, time, vec![Event::PointerMoved(position)]);
     for (step, pressed) in [(0.01, true), (0.02, false)] {

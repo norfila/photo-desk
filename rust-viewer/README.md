@@ -49,9 +49,12 @@ A recognized extension does not guarantee every file variant or camera model wor
 
 ## Build from source
 
-Requirements: Windows 10/11, Rust stable for x86-64, and a Windows resource compiler
-(Visual Studio's `rc.exe`, MinGW's `windres.exe`, or Zig). Cargo.lock pins dependency versions.
-The repository's local benchmark Rust/Zig toolchain is also supported automatically.
+Requirements: Windows 10/11, Rust stable for x86-64 with the Microsoft (MSVC)
+toolchain (`stable-x86_64-pc-windows-msvc`) and its C++ build tools, and a Windows
+resource compiler (Visual Studio's `rc.exe` or Zig). Cargo.lock pins dependency versions.
+The GNU Rust toolchain cannot build the window toolkit (egui 0.37); the build script
+stops with a message if it is the active one. A Zig and a Cargo package cache under
+`.benchmark-toolchains` are used automatically when present.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-rust.ps1 -Test -Package
@@ -66,7 +69,7 @@ The packaging script copies the native LibRaw and libheif codec DLLs and their l
 texts from `rust-viewer/assets/codecs`. LibRaw and libheif can instead be
 built independently from the upstream projects listed in THIRD_PARTY_NOTICES.md.
 
-For a normal MSVC Rust toolchain, `cargo build --release --locked` also works from
-`rust-viewer` when `rc.exe` is on PATH. `PHOTO_VIEWER_ZIG` can select an explicit Zig
+A plain `cargo build --release --locked` also works from `rust-viewer` when `rc.exe`
+is on PATH. `PHOTO_VIEWER_ZIG` can select an explicit Zig
 executable for resource compilation. The embedded manifest enables per-monitor DPI
 scaling and does not request administrator privileges.

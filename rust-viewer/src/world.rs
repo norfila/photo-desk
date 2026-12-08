@@ -214,7 +214,7 @@ pub fn rasterize_land(view: &MapView, rect: Rect, pixels_per_point: f32, land: C
             )
         })
         .collect();
-    ColorImage { size: [width, height], pixels }
+    ColorImage::new([width, height], pixels)
 }
 
 /// The outlines in view as screen polylines, thinned to points at least

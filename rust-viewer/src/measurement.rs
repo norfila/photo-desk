@@ -1,12 +1,15 @@
 //! Opt-in, isolated process-to-render measurements. A completed eframe screenshot
-//! confirms a rendered framebuffer. It also includes an extra event-loop/readback
-//! delay and does not measure the physical monitor's presentation latency.
+//! confirms a rendered framebuffer. The time is taken in the frame after the
+//! screenshot arrived, so it also includes an extra event-loop/readback delay,
+//! and it does not measure the physical monitor's presentation latency.
 use crate::{loading::Stage, types::Decoded};
 use eframe::egui;
 use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
-
-const MARKER: &str = "photo-viewer.measure.framebuffer";
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -50,6 +53,8 @@ pub struct Measurement {
     first_image: Option<(i64, Snapshot)>,
     refined: Option<(i64, Snapshot)>,
     pending: Option<Snapshot>,
+    /// Set by the window toolkit once the requested screenshot was read back.
+    arrived: Arc<AtomicBool>,
     done: bool,
 }
 
@@ -67,6 +72,7 @@ impl Measurement {
             first_image: None,
             refined: None,
             pending: None,
+            arrived: Arc::default(),
             done: false,
         }
     }
@@ -78,19 +84,7 @@ impl Measurement {
             return;
         }
         self.first_frame.get_or_insert_with(counter);
-        let finished = ctx.input(|input| {
-            input.events.iter().any(|event| {
-                if let egui::Event::Screenshot { user_data, .. } = event {
-                    user_data
-                        .data
-                        .as_ref()
-                        .and_then(|value| value.downcast_ref::<String>())
-                        .is_some_and(|value| value == MARKER)
-                } else {
-                    false
-                }
-            })
-        });
+        let finished = self.arrived.swap(false, Ordering::Relaxed);
         if finished {
             if let Some(snapshot) = self.pending.take() {
                 let stamp = counter();
@@ -114,9 +108,13 @@ impl Measurement {
             if let (Some(stage), Some(image)) = (stage, image) {
                 if self.first_image.is_none() || stage >= Stage::Preview {
                     self.pending = Some(Snapshot::new(stage, image));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(
-                        MARKER.to_string(),
-                    )));
+                    let (arrived, repaint) = (self.arrived.clone(), ctx.clone());
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                        egui::ScreenshotCallback::new(move |_| {
+                            arrived.store(true, Ordering::Relaxed);
+                            repaint.request_repaint();
+                        }),
+                    ));
                 }
             }
         }

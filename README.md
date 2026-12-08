@@ -41,9 +41,9 @@ Explorer, use **⋯ → Preferences… → Set up double-click opening…**.
 
 ## Build from source
 
-Requirements: 64-bit Windows 10/11, Rust stable, and a Windows resource compiler
-(`rc.exe`, `windres.exe`, or Zig). Dependency versions are pinned in
-`rust-viewer\Cargo.lock`.
+Requirements: 64-bit Windows 10/11, Rust stable with the Microsoft (MSVC) toolchain
+and its C++ build tools, and a Windows resource compiler (`rc.exe` or Zig).
+Dependency versions are pinned in `rust-viewer\Cargo.lock`.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1 -Test -Package

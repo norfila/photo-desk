@@ -79,7 +79,7 @@ fn icon_toggle(ui: &mut egui::Ui, selected: bool, tint: Color32, paint: impl FnO
         ui.painter().rect_filled(
             rect.shrink(1.),
             6.,
-            if selected { tint.gamma_multiply(0.16) } else { Color32::from_white_alpha(14) },
+            if selected { tint.gamma_multiply(0.16) } else { white_alpha(14) },
         );
     }
     let color = if selected {
@@ -134,16 +134,16 @@ pub(super) fn rule_chip(ui: &mut egui::Ui, key: &str, parts: &Parts, selected: b
     let close = ui.interact(close_rect, ui.make_persistent_id((key, "close")), Sense::click());
     let hovered = body.hovered() || op_response.hovered();
     let fill = if selected {
-        Color32::from_rgba_unmultiplied(213, 160, 121, if hovered { 60 } else { 40 })
+        translucent(213, 160, 121, if hovered { 60 } else { 40 })
     } else if hovered {
-        Color32::from_white_alpha(26)
+        white_alpha(26)
     } else {
-        Color32::from_white_alpha(14)
+        white_alpha(14)
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 13., fill);
     if op_response.hovered() {
-        painter.rect_filled(op_rect.shrink2(egui::vec2(0., 4.)), 4., Color32::from_white_alpha(26));
+        painter.rect_filled(op_rect.shrink2(egui::vec2(0., 4.)), 4., white_alpha(26));
     }
     let mut x = rect.left() + 11.;
     let baseline = |height: f32| rect.center().y - height / 2.;
@@ -166,7 +166,7 @@ pub(super) fn rule_chip(ui: &mut egui::Ui, key: &str, parts: &Parts, selected: b
     }
     let mark = egui::pos2(close_rect.center().x - 2., close_rect.center().y);
     if close.hovered() {
-        painter.circle_filled(mark, 8., Color32::from_white_alpha(28));
+        painter.circle_filled(mark, 8., white_alpha(28));
     }
     let stroke = Stroke::new(1.3_f32, if dim { DIM } else { value_color });
     for (a, b) in [((-3., -3.), (3., 3.)), ((-3., 3.), (3., -3.))] {
@@ -185,11 +185,11 @@ fn switch(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(36., 28.), if enabled { Sense::click() } else { Sense::hover() });
     let track = Rect::from_center_size(rect.center(), egui::vec2(28., 15.));
     let (fill, knob) = if !enabled {
-        (Color32::from_white_alpha(10), Color32::from_rgb(80, 85, 94))
+        (white_alpha(10), Color32::from_rgb(80, 85, 94))
     } else if on {
-        (Color32::from_rgba_unmultiplied(213, 160, 121, 90), ACCENT)
+        (translucent(213, 160, 121, 90), ACCENT)
     } else {
-        (Color32::from_white_alpha(if response.hovered() { 34 } else { 22 }), Color32::from_rgb(170, 177, 188))
+        (white_alpha(if response.hovered() { 34 } else { 22 }), Color32::from_rgb(170, 177, 188))
     };
     ui.painter().rect_filled(track, 7.5, fill);
     let x = if on && enabled { track.right() - 7.5 } else { track.left() + 7.5 };
@@ -349,15 +349,15 @@ impl PhotoApp {
     // -----------------------------------------------------------------------
     // The bar
 
-    pub(super) fn filter_bar(&mut self, ctx: &Context) {
+    pub(super) fn filter_bar(&mut self, root: &mut egui::Ui) {
         self.fui.chip_rects.clear();
-        egui::TopBottomPanel::top("filter-bar")
+        egui::Panel::top("filter-bar")
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(27, 29, 33))
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
+                    .inner_margin(panel_padding(10, 6, PanelEdge::Bottom)),
             )
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4., 4.);
                 ui.horizontal_top(|ui| {
                     let right = self.fui.right_width.clamp(120., 420.);
@@ -408,7 +408,7 @@ impl PhotoApp {
             t("filter.switch.off")
         };
         let response = switch(ui, self.filter.enabled, has_rules).on_hover_text(self.hint(label, Command::FilterToggle));
-        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, has_rules, self.filter.enabled, label));
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, has_rules, self.filter.enabled, label));
         if response.clicked() {
             self.toggle_filter();
         }
@@ -431,13 +431,13 @@ impl PhotoApp {
         let lit = self.filter.enabled && rule.as_ref().is_some_and(Rule::applies);
         let label = if unrated { t("rating.unrated") } else { op_label(&op) };
         let response = bar_chip(ui, "filter-rating-op", None, label, true, lit, 96.).on_hover_text(t("rating.compare"));
-        let id = Id::new("filter-rating-menu");
+        let id = Id::unique("filter-rating-menu");
         if response.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(id));
+            egui::Popup::toggle_id(ui.ctx(), id);
         }
         let mut chosen: Option<&str> = None;
         let mut choose_unrated = false;
-        egui::popup_below_widget(ui, id, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        popup_below(id, &response, |ui| {
             popup_style(ui);
             ui.set_min_width(170.);
             for choice in operators("rating") {
@@ -529,7 +529,7 @@ impl PhotoApp {
             .on_hover_text(flag_label(flag));
             #[cfg(test)]
             self.fui.flag_centers.push(response.rect.center());
-            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, chosen, flag_label(flag)));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, chosen, flag_label(flag)));
             if response.clicked() {
                 toggled = Some((*flag, chosen));
             }
@@ -581,12 +581,12 @@ impl PhotoApp {
                     self.start_editing(index);
                 }
             }
-            let menu = Id::new(("filter-rule-op-menu", index));
+            let menu = Id::unique(("filter-rule-op-menu", index));
             if chip.op.clicked() {
-                ui.memory_mut(|m| m.toggle_popup(menu));
+                egui::Popup::toggle_id(ui.ctx(), menu);
             }
             let mut chosen = None;
-            egui::popup_below_widget(ui, menu, &chip.op, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            popup_below(menu, &chip.op, |ui| {
                 popup_style(ui);
                 ui.set_min_width(150.);
                 let (field, current) = (&self.filter.rules[index].field, &self.filter.rules[index].op);
@@ -604,11 +604,11 @@ impl PhotoApp {
                 response.context_menu(|ui| {
                     if ui.button(if paused { t("rule.resume") } else { t("rule.pause") }).clicked() {
                         action = Some(false);
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button(t("filter.remove")).clicked() {
                         action = Some(true);
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
             }
@@ -719,11 +719,11 @@ impl PhotoApp {
             return;
         }
         // A dropdown open as this frame starts owns this frame's click and Esc.
-        let dropdown_open = ctx.memory(|m| m.any_popup_open());
+        let dropdown_open = egui::Popup::is_any_open(ctx);
         let chip = self.fui.chip_rects.iter().find(|(i, _)| *i == index).map(|(_, rect)| *rect);
         let anchor = chip.map_or(egui::pos2(12., 92.), |rect| egui::pos2(rect.left(), rect.bottom() + 6.));
         let mut outcome = Outcome::Open;
-        let area = egui::Area::new(Id::new("rule-editor"))
+        let area = egui::Area::new(Id::unique("rule-editor"))
             .order(egui::Order::Foreground)
             .fixed_pos(anchor)
             .constrain(true)
@@ -828,8 +828,8 @@ impl PhotoApp {
             (Kind::Text, "is" | "is_not") => self.list_values(ui, index, &mut rule, width),
             (Kind::Text, _) => {
                 ui.add(
-                    egui::TextEdit::singleline(&mut rule.values[0])
-                        .id(Id::new("filter-rule-text"))
+                    text_field(&mut rule.values[0])
+                        .id(Id::unique("filter-rule-text"))
                         .hint_text(t("rule.text_hint"))
                         .desired_width(f32::INFINITY),
                 );
@@ -837,16 +837,16 @@ impl PhotoApp {
             (Kind::Number, op) => {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut rule.values[0])
-                            .id(Id::new("filter-rule-number"))
+                        text_field(&mut rule.values[0])
+                            .id(Id::unique("filter-rule-number"))
                             .hint_text(if op == "between" { t("rule.from_hint") } else { number_hint(&rule.field) })
                             .desired_width(90.),
                     );
                     if op == "between" {
                         ui.label("–");
                         ui.add(
-                            egui::TextEdit::singleline(&mut rule.values[1])
-                                .id(Id::new("filter-rule-number-to"))
+                            text_field(&mut rule.values[1])
+                                .id(Id::unique("filter-rule-number-to"))
                                 .hint_text(t("rule.to_hint"))
                                 .desired_width(90.),
                         );
@@ -866,8 +866,8 @@ impl PhotoApp {
             (Kind::Date, "last_days") => {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut rule.values[0])
-                            .id(Id::new("filter-rule-days"))
+                        text_field(&mut rule.values[0])
+                            .id(Id::unique("filter-rule-days"))
                             .hint_text("30")
                             .desired_width(60.),
                     );
@@ -988,8 +988,8 @@ impl PhotoApp {
             rule.values.remove(i);
         }
         let response = ui.add(
-            egui::TextEdit::singleline(&mut self.fui.value_query)
-                .id(Id::new("filter-rule-value"))
+            text_field(&mut self.fui.value_query)
+                .id(Id::unique("filter-rule-value"))
                 .hint_text(t("rule.value_hint"))
                 .desired_width(f32::INFINITY),
         );
@@ -1075,7 +1075,7 @@ impl PhotoApp {
         let entries = self.settings.presets.entries();
         let current = self.current_preset();
         let mut action = None;
-        let area = egui::Area::new(Id::new("filter-presets-menu"))
+        let area = egui::Area::new(Id::unique("filter-presets-menu"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::LEFT_TOP)
             .fixed_pos(egui::pos2(button.left(), button.bottom() + 6.))
@@ -1108,8 +1108,8 @@ impl PhotoApp {
         let mut action = None;
         let name_box = |ui: &mut egui::Ui, text: &mut String, focus: &mut bool, id: &str| {
             let response = ui.add(
-                egui::TextEdit::singleline(text)
-                    .id(Id::new(id))
+                text_field(text)
+                    .id(Id::unique(id))
                     .hint_text(t("preset.name_hint"))
                     .char_limit(80)
                     .desired_width(ui.available_width() - 74.),
@@ -1141,9 +1141,9 @@ impl PhotoApp {
             let remove_rect = Rect::from_min_size(egui::pos2(rect.right() - 28., rect.top()), egui::vec2(28., 28.));
             let rename_rect = remove_rect.translate(egui::vec2(-30., 0.));
             let name_rect = Rect::from_min_max(rect.min, egui::pos2(rename_rect.left() - 4., rect.bottom()));
-            let row = ui.interact(name_rect, Id::new(("preset-row", &entry.key)), Sense::click());
+            let row = ui.interact(name_rect, Id::unique(("preset-row", &entry.key)), Sense::click());
             if row.hovered() {
-                ui.painter().rect_filled(name_rect, 6., Color32::from_white_alpha(14));
+                ui.painter().rect_filled(name_rect, 6., white_alpha(14));
             }
             let label = match active {
                 Some((_, true)) => format!("{}  ·  {}", entry.name, t("preset.modified")),
@@ -1158,14 +1158,14 @@ impl PhotoApp {
                 galley,
                 color,
             );
-            row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &entry.name));
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &entry.name));
             if row.on_hover_text(entry.criteria.summary()).clicked() {
                 action = Some(PresetAction::Apply(entry.key.clone()));
             }
             let icon = |ui: &mut egui::Ui, rect: Rect, name: &str, icon: IslandIcon, tooltip: &str| {
-                let response = ui.interact(rect, Id::new((name, &entry.key)), Sense::click());
+                let response = ui.interact(rect, Id::unique((name, &entry.key)), Sense::click());
                 if response.hovered() {
-                    round_fill(ui.painter(), rect, Color32::from_white_alpha(18));
+                    round_fill(ui.painter(), rect, white_alpha(18));
                 }
                 paint_icon(
                     ui.painter(),
@@ -1173,7 +1173,7 @@ impl PhotoApp {
                     icon,
                     if response.hovered() { TEXT } else { Color32::from_rgb(143, 150, 161) },
                 );
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
                 response.on_hover_text(tooltip).clicked()
             };
             if icon(ui, rename_rect, "preset-rename", IslandIcon::Pencil, t("preset.rename")) {
@@ -1349,11 +1349,11 @@ impl PhotoApp {
         let mut choice = None;
         let mut open = true;
         egui::Window::new(t("preset.import_title"))
-            .id(Id::new("preset-import-dialog"))
+            .id(Id::unique("preset-import-dialog"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(420.)
+            .default_width(434.)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(tn("preset.import_conflict", plan.conflicts.len()));
@@ -1417,8 +1417,8 @@ fn number_hint(field: &str) -> &'static str {
 fn date_box(ui: &mut egui::Ui, id: &str, value: &mut String) {
     let mut text = crate::filters::normalize_date(value).map_or_else(|| value.clone(), |date| lang::date(&date));
     let response = ui.add(
-        egui::TextEdit::singleline(&mut text)
-            .id(Id::new(id))
+        text_field(&mut text)
+            .id(Id::unique(id))
             .hint_text(lang::date_hint())
             .desired_width(110.),
     );
@@ -1544,12 +1544,12 @@ fn calendar(ui: &mut egui::Ui, days: &[(String, usize)], rule: &mut Rule) {
             egui::vec2(month_width, 24.),
         )
         .shrink(1.);
-        let response = ui.interact(cell, Id::new(("calendar-month", &prefix)), if photos > 0 { Sense::click() } else { Sense::hover() });
+        let response = ui.interact(cell, Id::unique(("calendar-month", &prefix)), if photos > 0 { Sense::click() } else { Sense::hover() });
         let chosen = photos > 0 && (inside(&first, &last) || around(&first, &last));
         if chosen {
-            ui.painter().rect_filled(cell, 4., Color32::from_rgba_unmultiplied(213, 160, 121, 70));
+            ui.painter().rect_filled(cell, 4., translucent(213, 160, 121, 70));
         } else if response.hovered() && photos > 0 {
-            ui.painter().rect_filled(cell, 4., Color32::from_white_alpha(22));
+            ui.painter().rect_filled(cell, 4., white_alpha(22));
         }
         ui.painter().text(
             cell.center(),
@@ -1597,12 +1597,12 @@ fn calendar(ui: &mut egui::Ui, days: &[(String, usize)], rule: &mut Rule) {
             )
             .shrink(1.);
             let photos = days.iter().find(|(d, _)| *d == date).map_or(0, |(_, c)| *c);
-            let response = ui.interact(cell_rect, Id::new(("calendar-day", &date)), if photos > 0 { Sense::click() } else { Sense::hover() });
+            let response = ui.interact(cell_rect, Id::unique(("calendar-day", &date)), if photos > 0 { Sense::click() } else { Sense::hover() });
             let chosen = inside(&date, &date);
             if chosen {
-                ui.painter().rect_filled(cell_rect, 4., Color32::from_rgba_unmultiplied(213, 160, 121, if photos > 0 { 70 } else { 24 }));
+                ui.painter().rect_filled(cell_rect, 4., translucent(213, 160, 121, if photos > 0 { 70 } else { 24 }));
             } else if response.hovered() && photos > 0 {
-                ui.painter().rect_filled(cell_rect, 4., Color32::from_white_alpha(22));
+                ui.painter().rect_filled(cell_rect, 4., white_alpha(22));
             }
             ui.painter().text(
                 cell_rect.center(),
