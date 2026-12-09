@@ -16,14 +16,25 @@ It does not install anything automatically. The old `run.cmd` entry point forwar
 launcher, but Windows starts a command shell for batch files. Use the shortcut or
 executable for normal opening without that shell.
 
-The folder view has a single toolbar. Its left end shows the current folder's name:
-click it for **Open folder…**, **Open images…**, and the last eight folders you
-opened. Next come the photo position, the **Filter** button that shows or hides the
-filter bar, **Compare**, **Statistics**, **Map**, and
-on the right zoom, Fit/Fill, rotate, photo information, fullscreen, and **⋯** for the
-slideshow, CSV export, preferences, and keyboard shortcuts.
+The folder view has a single toolbar. It starts with three menus:
 
-Open images or a folder from the folder menu, drop them onto the window, or pass paths:
+- **File**: the folder you are in, **Open folder…**, **Open images…**, the last eight
+  folders you opened, copying or moving photos to a folder, **Show in Explorer**, and
+  the CSV export.
+- **View**: the four views, photo information, the filter bar, GPS badges, zoom,
+  rotation, fullscreen, and the slideshow.
+- **Tools**: preferences and keyboard shortcuts.
+
+With one menu open, moving the pointer onto another opens that one. Next come the
+photo position, the **Filter** button that shows or hides the filter bar, and one
+switch for what the folder view shows: **Photo**, **Compare**, **Statistics**, or
+**Map** (icons only in a narrow window). On the right are zoom, rotate, photo
+information, and fullscreen. The window's title bar names the photo and its folder.
+
+The zoom number opens a small menu with **Fit entire photo**, **Fill viewing area**,
+and **Actual pixels (100%)**; the size in use is highlighted.
+
+Open images or a folder from the **File** menu, drop them onto the window, or pass paths:
 
 ```powershell
 & ".\Photo viewer.vbs" "D:\Photos\DSC_1234.NEF"
@@ -42,7 +53,7 @@ and choose **Open in new Photo viewer window** (on Windows 11 it is under **Show
 options**). Ratings and flags set in several windows at once are all kept. The
 executable accepts `--new-window` for the same behavior.
 
-To enable double-click opening in Explorer, open **⋯ → Preferences…** and choose
+To enable double-click opening in Explorer, open **Tools → Preferences…** and choose
 **Set up double-click opening…**. Choose Photo viewer in Windows Default apps for the
 image types you want. Registration applies to your account and leaves Windows'
 default-app choice under your control. Keep the portable folder at its final location
@@ -56,7 +67,8 @@ adds the **Open in new Photo viewer window** entry if it is missing.
 
 **Fit** shows the entire photograph, preserving its proportions. **Fill** reaches all
 edges of the viewing area and crops overflowing edges. **100%** uses actual image
-pixels. Zoom with the wheel, **Ctrl+=** / **Ctrl+−**, or toggle between fit and 100%
+pixels. All three are in the menu under the zoom number, in the folder view's toolbar
+and on the photo view's floating toolbar, and in **View**. Zoom with the wheel, **Ctrl+=** / **Ctrl+−**, or toggle between fit and 100%
 with **Z** or **Space**; drag to pan when zoomed in. View rotation does not rewrite
 the image.
 
@@ -84,7 +96,10 @@ already showing at the current window width. Right-click the image for the full 
 **Esc** leaves fullscreen first, then returns to browsing.
 
 Preferences remember the opening view, **Keep the floating toolbar visible**,
-fullscreen, Fit/Fill choice, background shade, and slideshow interval. Focused photos
+fullscreen, Fit/Fill choice, background shade, and slideshow interval.
+**Appearance** chooses a light or a dark window; **As Windows** follows the Windows
+setting and changes with it. Photos always lie on the background shade you chose, and
+the floating toolbar and everything drawn on a photo stay dark. Focused photos
 use Fill by default; choose Fit in preferences to keep every edge of the photo visible.
 
 The viewer includes 0–5 star ratings, pick/reject flags, CSV export, an organized
@@ -138,7 +153,7 @@ folder dialog starts where you last copied or moved photos to.
 
 ### GPS badges
 
-**⋯ → GPS badges on thumbnails** puts a small map pin on every filmstrip thumbnail
+**View → GPS badges on thumbnails** puts a small map pin on every filmstrip thumbnail
 whose photo has a GPS position, as Lightroom's thumbnail badges do. Positions are read
 in the background the first time, so the badges appear as they are found; the choice
 is remembered. The badges use the same positions as the map and the **GPS position**

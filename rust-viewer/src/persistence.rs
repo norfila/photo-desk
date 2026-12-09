@@ -20,6 +20,8 @@ pub struct ViewPreferences {
     pub start_fullscreen: bool,
     pub external_focused: bool,
     pub background: String,
+    /// Light or dark: `system` (as Windows), `light` or `dark`.
+    pub appearance: String,
     pub slideshow_seconds: u32,
     pub photo_sizing: String,
     /// Save ratings and flags as XMP in the photo, or a sidecar for RAW/HEIF.
@@ -58,6 +60,7 @@ impl Default for ViewPreferences {
             start_fullscreen: false,
             external_focused: true,
             background: "#121416".into(),
+            appearance: "system".into(),
             slideshow_seconds: 4,
             photo_sizing: "fill".into(),
             write_xmp: true,
@@ -110,6 +113,11 @@ impl ViewPreferences {
         }
         if let Some(value) = object.get("background").and_then(Value::as_str) {
             preferences.background = value.into();
+        }
+        if let Some(value) = object.get("appearance").and_then(Value::as_str) {
+            if ["system", "light", "dark"].contains(&value) {
+                preferences.appearance = value.into();
+            }
         }
         if let Some(value) = object.get("photo_sizing").and_then(Value::as_str) {
             preferences.photo_sizing = value.into();

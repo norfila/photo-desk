@@ -5,6 +5,7 @@ mod chrome;
 mod decode;
 mod dialogs;
 mod filters;
+mod icons;
 mod lang;
 mod library;
 mod loading;

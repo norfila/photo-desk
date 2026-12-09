@@ -513,10 +513,10 @@ impl Editor {
                         crate::lang::t("shortcuts.hint"),
                     )
                     .small()
-                    .color(egui::Color32::from_rgb(156, 163, 175)),
+                    .color(crate::theme::pal().muted),
                 );
                 if let Some(message) = &self.message {
-                    ui.label(RichText::new(message).small().color(egui::Color32::from_rgb(213, 160, 121)));
+                    ui.label(RichText::new(message).small().color(crate::theme::pal().accent));
                 }
                 ui.add_space(6.);
                 let height = (ctx.content_rect().height() - 220.).clamp(220., 560.);
@@ -561,7 +561,7 @@ impl Editor {
                                         ui.label(
                                             RichText::new(crate::lang::t("shortcuts.press"))
                                                 .small()
-                                                .color(egui::Color32::from_rgb(213, 160, 121)),
+                                                .color(crate::theme::pal().accent),
                                         );
                                     } else if ui
                                         .small_button("+")
@@ -587,9 +587,9 @@ impl Editor {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(crate::lang::t("shortcuts.save")).color(egui::Color32::from_rgb(32, 25, 20)),
+                                    RichText::new(crate::lang::t("shortcuts.save")).color(crate::theme::pal().on_accent),
                                 )
-                                .fill(egui::Color32::from_rgb(213, 160, 121)),
+                                .fill(crate::theme::pal().accent_fill),
                             )
                             .clicked()
                         {

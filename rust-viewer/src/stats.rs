@@ -9,8 +9,6 @@ use crate::filters::{Rule, add_value_rule, field_label, takes_list};
 
 const CARD_HEIGHT: f32 = 270.;
 const GAP: f32 = 14.;
-const CARD_FILL: Color32 = Color32::from_rgb(30, 32, 36);
-const BAR: Color32 = Color32::from_rgb(120, 128, 140);
 
 #[derive(Default)]
 pub(super) struct StatsUi {
@@ -84,7 +82,7 @@ impl PhotoApp {
                             &[("done", &lang::count(self.meta_done)), ("total", &lang::count(self.meta_total))],
                         ))
                         .size(11.)
-                        .color(MUTED),
+                        .color(pal().muted),
                     );
                 }
                 ui.add_space(12.);
@@ -131,7 +129,7 @@ impl PhotoApp {
                     ui.add_space(GAP);
                 }
                 if charts.is_empty() {
-                    ui.label(RichText::new(t("stats.none")).color(MUTED));
+                    ui.label(RichText::new(t("stats.none")).color(pal().muted));
                 }
             });
         });
@@ -162,7 +160,7 @@ impl PhotoApp {
 
     fn chart_card(&self, ui: &mut egui::Ui, rect: Rect, index: usize, spec: &ChartSpec, data: &ChartData) -> Option<StatsAction> {
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 8., CARD_FILL);
+        painter.rect_filled(rect, 8., pal().raised);
         let inner = rect.shrink2(egui::vec2(14., 12.));
         let mut action = None;
         let mut header = ui.new_child(
@@ -182,7 +180,7 @@ impl PhotoApp {
         });
         let body = Rect::from_min_max(inner.min + egui::vec2(0., 36.), inner.max);
         if data.is_empty() {
-            painter.text(body.center(), egui::Align2::CENTER_CENTER, t("stats.empty"), FontId::proportional(12.), MUTED);
+            painter.text(body.center(), egui::Align2::CENTER_CENTER, t("stats.empty"), FontId::proportional(12.), pal().muted);
             return action;
         }
         let id = Id::unique(("stats-chart", index));
@@ -285,7 +283,7 @@ impl PhotoApp {
                 });
                 ui.add_space(10.);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(draft.is_valid(), egui::Button::new(RichText::new(t("stats.editor.save")).color(Color32::BLACK)).fill(ACCENT)).clicked() {
+                    if ui.add_enabled(draft.is_valid(), egui::Button::new(RichText::new(t("stats.editor.save")).color(pal().on_accent)).fill(pal().accent_fill)).clicked() {
                         done = Some(true);
                     }
                     if ui.button(t("stats.editor.cancel")).clicked() {
@@ -354,25 +352,25 @@ fn across(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec)
         let row_rect = Rect::from_min_size(rect.min + egui::vec2(0., i as f32 * row), egui::vec2(rect.width(), row));
         let response = ui.interact(row_rect, id.with(i), if bar.rule.is_some() { Sense::click() } else { Sense::hover() });
         if response.hovered() {
-            painter.rect_filled(row_rect, 3., white_alpha(10));
+            painter.rect_filled(row_rect, 3., pal().tint(10));
         }
-        let mut job = egui::text::LayoutJob::simple_singleline(bar.label.clone(), FontId::proportional(11.5), Color32::from_rgb(210, 214, 221));
+        let mut job = egui::text::LayoutJob::simple_singleline(bar.label.clone(), FontId::proportional(11.5), pal().text);
         job.wrap = egui::text::TextWrapping::truncate_at_width(label_width - 8.);
         let galley = painter.layout_job(job);
-        painter.galley(egui::pos2(row_rect.left(), row_rect.center().y - galley.size().y / 2.), galley, Color32::WHITE);
+        painter.galley(egui::pos2(row_rect.left(), row_rect.center().y - galley.size().y / 2.), galley, pal().text);
         let room = rect.width() - label_width - value_width;
         let length = (room * (bar.value / max) as f32).max(if bar.count > 0 { 2. } else { 0. });
         let bar_rect = Rect::from_min_size(
             egui::pos2(rect.left() + label_width, row_rect.center().y - row * 0.32),
             egui::vec2(length, row * 0.64),
         );
-        painter.rect_filled(bar_rect, 2., if response.hovered() { ACCENT } else { BAR });
+        painter.rect_filled(bar_rect, 2., if response.hovered() { pal().accent } else { pal().chart_bar });
         painter.text(
             egui::pos2(bar_rect.right() + 6., row_rect.center().y),
             egui::Align2::LEFT_CENTER,
             value_text(bar, spec),
             FontId::proportional(11.),
-            MUTED,
+            pal().muted,
         );
         let response = response.on_hover_text(tooltip(bar, spec));
         if response.clicked() {
@@ -390,12 +388,12 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
     let width = plot.width() / bars.len().max(1) as f32;
     let gap = if width > 6. { (width * 0.18).min(6.) } else { 0. };
     // The scale: the top line and its value.
-    painter.line_segment([plot.left_top(), plot.right_top()], Stroke::new(1.0_f32, white_alpha(14)));
+    painter.line_segment([plot.left_top(), plot.right_top()], Stroke::new(1.0_f32, pal().tint(14)));
     let top = match spec.measure {
         Measure::Count => lang::count(max.round() as usize),
         _ => charts::axis_label(&spec.value_field, max),
     };
-    painter.text(plot.left_top() - egui::vec2(0., 2.), egui::Align2::LEFT_BOTTOM, top, FontId::proportional(10.), MUTED);
+    painter.text(plot.left_top() - egui::vec2(0., 2.), egui::Align2::LEFT_BOTTOM, top, FontId::proportional(10.), pal().muted);
     let mut picked = None;
     for (i, bar) in bars.iter().enumerate() {
         let column = Rect::from_min_size(egui::pos2(plot.left() + i as f32 * width, plot.top()), egui::vec2(width, plot.height()));
@@ -406,9 +404,9 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
             egui::pos2(column.right() - gap / 2., plot.bottom()),
         );
         if response.hovered() {
-            painter.rect_filled(column, 2., white_alpha(8));
+            painter.rect_filled(column, 2., pal().tint(8));
         }
-        painter.rect_filled(shape, 1.5, if response.hovered() { ACCENT } else { BAR });
+        painter.rect_filled(shape, 1.5, if response.hovered() { pal().accent } else { pal().chart_bar });
         let response = response.on_hover_text(tooltip(bar, spec));
         if response.clicked() {
             picked = bar.rule.clone();
@@ -419,11 +417,11 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
     let step = bars.len().div_ceil(fit).max(1);
     for (i, bar) in bars.iter().enumerate().step_by(step) {
         let x = plot.left() + (i as f32 + 0.5) * width;
-        let mut job = egui::text::LayoutJob::simple_singleline(bar.label.clone(), FontId::proportional(10.), MUTED);
+        let mut job = egui::text::LayoutJob::simple_singleline(bar.label.clone(), FontId::proportional(10.), pal().muted);
         job.wrap = egui::text::TextWrapping::truncate_at_width(width * step as f32 - 4.);
         let galley = painter.layout_job(job);
         let left = (x - galley.size().x / 2.).clamp(plot.left(), plot.right() - galley.size().x);
-        painter.galley(egui::pos2(left, plot.bottom() + 5.), galley, MUTED);
+        painter.galley(egui::pos2(left, plot.bottom() + 5.), galley, pal().muted);
     }
     picked
 }
@@ -442,20 +440,20 @@ fn heatmap(ui: &mut egui::Ui, rect: Rect, id: Id, cells: &[[usize; 24]; 7]) {
             egui::Align2::LEFT_CENTER,
             days.get(day).copied().unwrap_or_default(),
             FontId::proportional(10.),
-            MUTED,
+            pal().muted,
         );
         for (hour, count) in row.iter().enumerate() {
             let at = Rect::from_min_size(grid.min + egui::vec2(hour as f32 * cell.x, day as f32 * cell.y), cell).shrink(1.);
             let strength = (*count as f32 / max as f32).sqrt();
             let fill = if *count == 0 {
-                white_alpha(6)
+                pal().tint(6)
             } else {
-                translucent(213, 160, 121, (40. + 215. * strength) as u8)
+                pal().accent_tint((40. + 215. * strength) as u8)
             };
             painter.rect_filled(at, 2., fill);
             let response = ui.interact(at, id.with((day, hour)), Sense::hover());
             if response.hovered() {
-                painter.rect_stroke(at, 2., Stroke::new(1.0_f32, Color32::WHITE), egui::StrokeKind::Inside);
+                painter.rect_stroke(at, 2., Stroke::new(1.0_f32, pal().text_strong), egui::StrokeKind::Inside);
             }
             response.on_hover_text(format!(
                 "{} {hour:02}:00–{:02}:00\n{}",
@@ -471,7 +469,7 @@ fn heatmap(ui: &mut egui::Ui, rect: Rect, id: Id, cells: &[[usize; 24]; 7]) {
             egui::Align2::LEFT_TOP,
             format!("{hour:02}:00"),
             FontId::proportional(10.),
-            MUTED,
+            pal().muted,
         );
     }
 }
@@ -480,7 +478,7 @@ fn heatmap(ui: &mut egui::Ui, rect: Rect, id: Id, cells: &[[usize; 24]; 7]) {
 fn scatter(ui: &mut egui::Ui, rect: Rect, points: &[(f64, f64)], spec: &ChartSpec) {
     let painter = ui.painter_at(rect);
     let plot = Rect::from_min_max(rect.min + egui::vec2(52., 4.), rect.max - egui::vec2(6., 20.));
-    painter.rect_stroke(plot, 0., Stroke::new(1.0_f32, white_alpha(14)), egui::StrokeKind::Inside);
+    painter.rect_stroke(plot, 0., Stroke::new(1.0_f32, pal().tint(14)), egui::StrokeKind::Inside);
     let axis = |field: &str, values: &mut dyn Iterator<Item = f64>| {
         let values: Vec<f64> = values.collect();
         let log = matches!(field, "iso" | "exposure") && values.iter().all(|v| *v > 0.);
@@ -498,12 +496,12 @@ fn scatter(ui: &mut egui::Ui, rect: Rect, points: &[(f64, f64)], spec: &ChartSpe
     let (y_of, y_low, y_high) = axis(&spec.value_field, &mut points.iter().map(|p| p.1));
     for (x, y) in points {
         let at = egui::pos2(plot.left() + x_of(*x) * plot.width(), plot.bottom() - y_of(*y) * plot.height());
-        painter.circle_filled(at, 2.6, translucent(213, 160, 121, 150));
+        painter.circle_filled(at, 2.6, pal().accent_tint(150));
     }
     let small = FontId::proportional(10.);
-    painter.text(egui::pos2(plot.left(), plot.bottom() + 4.), egui::Align2::LEFT_TOP, charts::axis_label(&spec.field, x_low), small.clone(), MUTED);
-    painter.text(egui::pos2(plot.right(), plot.bottom() + 4.), egui::Align2::RIGHT_TOP, charts::axis_label(&spec.field, x_high), small.clone(), MUTED);
-    painter.text(egui::pos2(plot.left() - 6., plot.bottom()), egui::Align2::RIGHT_BOTTOM, charts::axis_label(&spec.value_field, y_low), small.clone(), MUTED);
-    painter.text(egui::pos2(plot.left() - 6., plot.top()), egui::Align2::RIGHT_TOP, charts::axis_label(&spec.value_field, y_high), small, MUTED);
+    painter.text(egui::pos2(plot.left(), plot.bottom() + 4.), egui::Align2::LEFT_TOP, charts::axis_label(&spec.field, x_low), small.clone(), pal().muted);
+    painter.text(egui::pos2(plot.right(), plot.bottom() + 4.), egui::Align2::RIGHT_TOP, charts::axis_label(&spec.field, x_high), small.clone(), pal().muted);
+    painter.text(egui::pos2(plot.left() - 6., plot.bottom()), egui::Align2::RIGHT_BOTTOM, charts::axis_label(&spec.value_field, y_low), small.clone(), pal().muted);
+    painter.text(egui::pos2(plot.left() - 6., plot.top()), egui::Align2::RIGHT_TOP, charts::axis_label(&spec.value_field, y_high), small, pal().muted);
     let _ = ui;
 }

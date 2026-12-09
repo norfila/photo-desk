@@ -10,7 +10,7 @@ use windows::Win32::Foundation::{
     BOOL, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, HWND,
     INVALID_HANDLE_VALUE, LPARAM, LocalFree,
 };
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_CLOAK, DWMWA_TEXT_COLOR, DwmSetWindowAttribute};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
 };
@@ -84,6 +84,27 @@ fn set_cloaked(window: HWND, cloaked: bool) -> bool {
         )
         .is_ok()
     }
+}
+/// Give the window's title bar this background and text colour (red, green,
+/// blue), so it reads as part of the app. Call on the UI thread. Windows 11
+/// does this. `None` while there is no window yet (ask again), `Some(false)`
+/// if Windows refuses (Windows 10).
+pub fn tint_title_bar(background: [u8; 3], text: [u8; 3]) -> Option<bool> {
+    let window = own_window()?;
+    let set = |attribute, [r, g, b]: [u8; 3]| {
+        // A COLORREF: 0x00BBGGRR.
+        let color = u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
+        unsafe {
+            DwmSetWindowAttribute(
+                window,
+                attribute,
+                &color as *const u32 as *const core::ffi::c_void,
+                size_of::<u32>() as u32,
+            )
+            .is_ok()
+        }
+    };
+    Some(set(DWMWA_CAPTION_COLOR, background) && set(DWMWA_TEXT_COLOR, text))
 }
 /// The top-level window the calling thread created through the window toolkit.
 fn own_window() -> Option<HWND> {

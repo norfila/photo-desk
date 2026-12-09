@@ -91,6 +91,18 @@ fn find_text(output: &FullOutput, expected: &str) -> Option<Rect> {
         .find_map(|shape| visit(&shape.shape, expected))
 }
 
+/// The first text drawn that ends with `ending`, such as the zoom's "73%".
+fn find_text_ending(output: &FullOutput, ending: &str) -> Option<Rect> {
+    fn visit(shape: &egui::Shape, ending: &str) -> Option<Rect> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text().ends_with(ending) => Some(text.visual_bounding_rect()),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| visit(shape, ending)),
+            _ => None,
+        }
+    }
+    output.shapes.iter().find_map(|shape| visit(&shape.shape, ending))
+}
+
 /// Every place `expected` is drawn, in drawing order.
 fn find_texts(output: &FullOutput, expected: &str) -> Vec<Rect> {
     fn visit(shape: &egui::Shape, expected: &str, found: &mut Vec<Rect>) {
@@ -335,10 +347,50 @@ fn revealed_controls_fit_narrow_and_wide_viewports_without_resizing_the_photo() 
             "floating controls cannot reserve a strip of canvas height"
         );
         assert!(
-            find_text(&output, "Fit").is_some() && find_text(&output, "Fill").is_some(),
-            "the primary sizing controls remain directly accessible"
+            find_text(&output, "Fit").is_none() && find_text(&output, "Fill").is_none(),
+            "Fit and Fill are no longer words on the toolbar"
         );
+        // They are one click away, under the zoom number.
+        let zoom = find_text_ending(&output, "%").expect("the zoom number is on the toolbar");
+        assert!(island.contains(zoom.center()), "{zoom:?} in {island:?}");
+        let menu = click(&mut app, width, zoom.center(), 0.2);
+        assert!(find_text(&menu, "Fit entire photo").is_some(), "{width}");
+        let fill = find_text(&menu, "Fill viewing area").expect("fill in the zoom menu");
+        assert!(fill.left() >= 0. && fill.right() <= width, "the menu is inside the window: {fill:?}");
     }
+}
+
+#[test]
+fn the_zoom_number_opens_fit_fill_and_actual_pixels() {
+    // On the photo view's toolbar …
+    let mut app = viewer();
+    let output = reveal(&mut app, 1280.);
+    assert_eq!(app.view.sizing, Sizing::Fill);
+    let zoom = find_text_ending(&output, "%").expect("zoom number");
+    let menu = click(&mut app, 1280., zoom.center(), 0.2);
+    let fit = find_text(&menu, "Fit entire photo").expect("the zoom menu is open");
+    let idle = frame(&mut app, 1280., 20., vec![Event::PointerMoved(fit.center())]);
+    assert!(
+        find_text(&idle, "Fit entire photo").is_some(),
+        "the open zoom menu keeps its toolbar after the hide delay"
+    );
+    click(&mut app, 1280., fit.center(), 20.1);
+    assert_eq!(app.view.sizing, Sizing::Fit);
+    let closed = frame(&mut app, 1280., 20.3, vec![]);
+    assert!(find_text(&closed, "Fit entire photo").is_none(), "choosing closes the menu");
+    assert!(app.focused, "the photo view stays");
+    // … and in the folder view's bar.
+    let mut app = folder_view();
+    frame(&mut app, 1280., 0., vec![]);
+    let output = frame(&mut app, 1280., 0.1, vec![]);
+    let zoom = find_text_ending(&output, "%").expect("zoom number in the bar");
+    assert!(zoom.bottom() <= 44., "{zoom:?}");
+    let menu = click(&mut app, 1280., zoom.center(), 0.2);
+    let actual = find_text(&menu, "Actual pixels (100%)").expect("100% in the zoom menu");
+    click(&mut app, 1280., actual.center(), 0.4);
+    assert_eq!(app.view.sizing, Sizing::Manual);
+    let output = frame(&mut app, 1280., 0.6, vec![]);
+    assert!(find_text(&output, "100%").is_some(), "the number shows the new zoom");
 }
 
 #[test]
@@ -467,12 +519,19 @@ fn folder_view_has_one_compact_top_bar_and_a_filter_bar_below_it() {
             "{retired} is no longer a separate bar control"
         );
     }
-    let folder = find_text(&output, "2026 Iceland").expect("folder menu names the folder");
+    assert!(
+        find_text(&output, "Fit").is_none() && find_text(&output, "Fill").is_none(),
+        "Fit and Fill are in the zoom menu, not words in the bar"
+    );
+    let file = find_text(&output, "File").expect("File menu");
+    let view = find_text(&output, "View").expect("View menu");
+    let tools = find_text(&output, "Tools").expect("Tools menu");
     let filter = find_text(&output, "Filter").expect("filter button");
-    let fit = find_text(&output, "Fit").expect("fit");
-    for rect in [folder, filter, fit] {
+    let zoom = find_text_ending(&output, "%").expect("zoom number");
+    for rect in [file, view, tools, filter, zoom] {
         assert!(rect.bottom() <= 44., "{rect:?} is in the single bar");
     }
+    assert!(file.right() < view.left() && view.right() < tools.left() && tools.right() < filter.left());
     // The filter bar is one slim row between the toolbar and the photo.
     let presets = find_text(&output, "Presets").expect("presets in the filter bar");
     let add = find_text(&output, "Add").expect("add a rule");
@@ -491,6 +550,102 @@ fn folder_view_has_one_compact_top_bar_and_a_filter_bar_below_it() {
     assert!(find_text(&output, "Presets").is_none());
     assert!(app.canvas_rect.top() <= 46., "{:?}", app.canvas_rect);
     assert!(!SettingsStore::load(&app.settings.path).preferences.show_filter_bar, "remembered");
+}
+
+#[test]
+fn the_menus_hold_the_commands_and_the_pointer_moves_between_them() {
+    let mut app = folder_view();
+    frame(&mut app, 1280., 0., vec![]);
+    let bar = frame(&mut app, 1280., 0.1, vec![]);
+    let file = find_text(&bar, "File").unwrap();
+    let view = find_text(&bar, "View").unwrap();
+    let tools = find_text(&bar, "Tools").unwrap();
+    // File: where the photos are, opening, and what is done with the file.
+    let open = click(&mut app, 1280., file.center(), 0.2);
+    for entry in [
+        r"D:\Photos\2026 Iceland",
+        "Open folder…",
+        "Open images…",
+        "Copy to folder…",
+        "Move to folder…",
+        "Show in Explorer",
+        "Export ratings and flags…",
+    ] {
+        let rect = find_text(&open, entry).unwrap_or_else(|| panic!("{entry} is in the File menu"));
+        assert!(rect.top() >= 40., "{entry} is in the menu under the bar: {rect:?}");
+    }
+    assert!(find_text(&open, "Preferences…").is_none());
+    // With a menu open, moving onto the next one opens it instead.
+    frame(&mut app, 1280., 0.4, vec![Event::PointerMoved(view.center())]);
+    let open = frame(&mut app, 1280., 0.5, vec![]);
+    assert!(find_text(&open, "Open folder…").is_none(), "File closed");
+    for entry in [
+        "Photo information",
+        "Filter bar",
+        "GPS badges on thumbnails",
+        "Zoom in",
+        "Fit entire photo",
+        "Fill viewing area",
+        "Actual pixels (100%)",
+        "Rotate clockwise",
+        "Fullscreen photo",
+        "Start slideshow",
+    ] {
+        assert!(find_text(&open, entry).is_some(), "{entry} is in the View menu");
+    }
+    assert!(find_text(&open, "Rotate counterclockwise").is_none(), "keyboard-only");
+    // The four views are in the menu as well as in the switch.
+    for name in ["Photo", "Compare", "Statistics", "Map"] {
+        assert_eq!(find_texts(&open, name).len(), 2, "{name}: switch and View menu");
+    }
+    let map = find_texts(&open, "Map").into_iter().find(|rect| rect.top() >= 44.).unwrap();
+    click(&mut app, 1280., map.center(), 0.6);
+    assert_eq!(app.folder_view, FolderView::Map);
+    let closed = frame(&mut app, 1280., 0.8, vec![]);
+    assert!(find_text(&closed, "Photo information").is_none(), "choosing closes the menu");
+    // Tools: setting the program up.
+    let open = click(&mut app, 1280., tools.center(), 1.0);
+    for entry in ["Preferences…", "Keyboard shortcuts", "Customize shortcuts…"] {
+        assert!(find_text(&open, entry).is_some(), "{entry} is in the Tools menu");
+    }
+    let preferences = find_text(&open, "Preferences…").unwrap();
+    click(&mut app, 1280., preferences.center(), 1.2);
+    assert!(app.dialogs.busy(), "Preferences opened");
+}
+
+#[test]
+fn one_switch_chooses_what_the_folder_view_shows() {
+    let mut app = folder_view();
+    frame(&mut app, 1280., 0., vec![]);
+    let bar = frame(&mut app, 1280., 0.1, vec![]);
+    let rects: Vec<Rect> = ["Photo", "Compare", "Statistics", "Map"]
+        .into_iter()
+        .map(|name| find_text(&bar, name).unwrap_or_else(|| panic!("{name} is named in a wide window")))
+        .collect();
+    for pair in rects.windows(2) {
+        assert!(pair[0].right() < pair[1].left(), "in one row: {pair:?}");
+        assert!(pair[1].left() - pair[0].right() < 60., "side by side: {pair:?}");
+    }
+    click(&mut app, 1280., rects[2].center(), 0.2);
+    assert_eq!(app.folder_view, FolderView::Statistics);
+    click(&mut app, 1280., rects[3].center(), 0.4);
+    assert_eq!(app.folder_view, FolderView::Map, "from one view straight to another");
+    click(&mut app, 1280., rects[3].center(), 0.6);
+    assert_eq!(app.folder_view, FolderView::Photo, "a second click goes back to the photo");
+    click(&mut app, 1280., rects[2].center(), 0.8);
+    click(&mut app, 1280., rects[0].center(), 1.0);
+    assert_eq!(app.folder_view, FolderView::Photo, "Photo leaves the statistics");
+    // A click on the view that is showing leaves the zoom alone.
+    app.view.sizing = Sizing::Manual;
+    click(&mut app, 1280., rects[0].center(), 1.2);
+    assert_eq!(app.view.sizing, Sizing::Manual);
+    // In the narrowest window the switch is icons, and everything still fits.
+    let narrow = frame(&mut app, 960., 1.4, vec![]);
+    let narrow = if find_text(&narrow, "Statistics").is_some() { frame(&mut app, 960., 1.5, vec![]) } else { narrow };
+    assert!(find_text(&narrow, "Statistics").is_none(), "icons only at 960 points");
+    let zoom = find_text_ending(&narrow, "%").expect("zoom number at 960 points");
+    let filter = find_text(&narrow, "Filter").expect("filter button at 960 points");
+    assert!(filter.right() < zoom.left() && zoom.right() <= 960., "{filter:?} {zoom:?}");
 }
 
 /// Three photos with indexed metadata, as the background index records them.

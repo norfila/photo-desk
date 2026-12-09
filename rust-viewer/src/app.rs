@@ -1,3 +1,5 @@
+use crate::icons;
+use crate::theme::{self, pal};
 use crate::{
     chrome::{ChromeVisibility, IslandLayout},
     decode,
@@ -12,7 +14,6 @@ use crate::{
     review_xmp::{self, FileReview, Storage},
     selection::{Click, Selection},
     shortcuts::{self, Command, EditorResult, Keymap},
-    theme::{translucent, white_alpha},
     transfer,
     types::{Decoded, Metadata},
     view::{Sizing, View},
@@ -33,16 +34,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ACCENT: Color32 = Color32::from_rgb(213, 160, 121);
-const MUTED: Color32 = Color32::from_rgb(143, 150, 161);
-const FOLDER_POPUP: &str = "top-bar-folder-menu";
-const MORE_POPUP: &str = "top-bar-more-menu";
+const FILE_POPUP: &str = "top-bar-file-menu";
+const VIEW_POPUP: &str = "top-bar-view-menu";
+const TOOLS_POPUP: &str = "top-bar-tools-menu";
+const BAR_ZOOM_POPUP: &str = "top-bar-zoom-menu";
+const ISLAND_ZOOM_POPUP: &str = "photo-island-zoom-menu";
+/// The room the top bar keeps for its right-hand controls: zoom, rotate,
+/// information and fullscreen in the photo view, the last two elsewhere.
+const BAR_RIGHT_GROUP: (f32, f32) = (250., 90.);
 /// The filmstrip's smallest and largest height, in points.
 const FILMSTRIP_HEIGHT: (f32, f32) = (120., 300.);
 /// The GPS badge on a filmstrip thumbnail: a square of this side, in points.
 const GPS_BADGE_SIZE: f32 = 16.;
-const PICK_COLOR: Color32 = Color32::from_rgb(146, 200, 161);
-const REJECT_COLOR: Color32 = Color32::from_rgb(219, 150, 147);
 type ScanResult = (u64, Result<Vec<PathBuf>, String>, Option<PathBuf>);
 type MetaResult = (u64, PathBuf, Metadata);
 type InformationResult = (PathBuf, Result<Metadata, String>);
@@ -61,6 +64,8 @@ enum FolderView {
 
 pub struct PhotoApp {
     ctx: Context,
+    /// The appearance the title bar was last coloured for (`true`: dark).
+    title_bar: Option<bool>,
     settings: SettingsStore,
     reviews: ReviewStore,
     loader: Loader,
@@ -216,7 +221,7 @@ impl PhotoApp {
         paths: Vec<PathBuf>,
         capture: Option<Capture>,
     ) -> Self {
-        configure(&ctx);
+        configure(&ctx, &settings.preferences.appearance);
         let (scan_tx, scan_rx) = mpsc::channel();
         let (meta_tx, meta_rx) = mpsc::channel();
         let (information_request, requests) = mpsc::channel::<PathBuf>();
@@ -302,6 +307,7 @@ impl PhotoApp {
             last_tile_click: None,
             startup: None,
             ctx: ctx.clone(),
+            title_bar: None,
             loader: Loader::new(ctx),
             settings,
             reviews,
@@ -573,10 +579,7 @@ impl PhotoApp {
             self.display(stage, data);
         }
         self.ctx
-            .send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                "{} · Photo viewer",
-                file_name(&path)
-            )));
+            .send_viewport_cmd(egui::ViewportCommand::Title(window_title(&path)));
         self.ctx.request_repaint();
     }
     fn navigate(&mut self, step: isize) {
@@ -1619,14 +1622,14 @@ impl PhotoApp {
             egui::Label::new(
                 RichText::new(format!("{index} / {count}"))
                     .size(11.)
-                    .color(if filtered { ACCENT } else { MUTED }),
+                    .color(if filtered { pal().accent } else { pal().muted }),
             ),
         );
         if filtered {
             ui.painter().circle_filled(
                 egui::pos2(response.rect.right() - 2., response.rect.top() + 7.),
                 2.5,
-                ACCENT,
+                pal().accent,
             );
             response.on_hover_text(format!("{}\n{}", self.count_text(), self.filter.summary()));
         }
@@ -1660,21 +1663,21 @@ impl PhotoApp {
             .movable(false)
             .fade_in(false)
             .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
+            .show(ctx, |ui| theme::on_photo(ui, |ui| {
                 ui.set_max_width(layout.width);
                 egui::Frame::new()
-                    .fill(translucent(24, 26, 30, 244))
-                    .stroke(Stroke::new(1.0_f32, white_alpha(30)))
+                    .fill(theme::island_fill())
+                    .stroke(Stroke::new(1.0_f32, pal().tint(30)))
                     .corner_radius(22)
                     .inner_margin(egui::Margin::symmetric(9, 7))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 3],
                         blur: 14,
                         spread: 1,
-                        color: Color32::from_black_alpha(100),
+                        color: theme::ISLAND_SHADOW,
                     })
                     .show(ui, |ui| self.island_contents(ui, &layout));
-            });
+            }));
         self.chrome_rect = Some(response.response.rect);
         // The menu uses egui's MenuRootManager rather than Memory.popup. Keep
         // its parent alive until the menu itself closes, wherever the pointer is.
@@ -1700,8 +1703,8 @@ impl PhotoApp {
         ui.style_mut().visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
         ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        ui.style_mut().visuals.widgets.hovered.bg_fill = white_alpha(20);
-        ui.style_mut().visuals.widgets.hovered.weak_bg_fill = white_alpha(20);
+        ui.style_mut().visuals.widgets.hovered.bg_fill = pal().tint(20);
+        ui.style_mut().visuals.widgets.hovered.weak_bg_fill = pal().tint(20);
         ui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::NONE;
         ui.style_mut().visuals.widgets.active.bg_stroke = Stroke::NONE;
         ui.style_mut().visuals.widgets.inactive.corner_radius = 14.into();
@@ -1742,12 +1745,12 @@ impl PhotoApp {
                             egui::Label::new(
                                 RichText::new(&name)
                                     .size(12.)
-                                    .color(Color32::from_rgb(235, 237, 241)),
+                                    .color(pal().text_strong),
                             )
                             .truncate(),
                         );
                         ui.add(
-                            egui::Label::new(RichText::new(detail).size(10.).color(MUTED))
+                            egui::Label::new(RichText::new(detail).size(10.).color(pal().muted))
                                 .truncate(),
                         );
                     },
@@ -1795,41 +1798,13 @@ impl PhotoApp {
                 self.view.sizing = Sizing::Manual;
                 self.view.zoom /= 1.25;
             }
-            if island_text(
-                ui,
-                "zoom",
-                &format!(
-                    "{:.0}%",
-                    self.view.zoom * self.ctx.pixels_per_point() * 100.
-                ),
-                48.,
-                false,
-            )
-            .on_hover_text(&self.hint(t("toolbar.actual_pixels"), Command::ActualPixels))
-            .clicked()
-            {
-                self.view.sizing = Sizing::Manual;
-                self.view.zoom = 1. / self.ctx.pixels_per_point();
-                self.view.pan = Vec2::ZERO;
-            }
+            self.zoom_menu(ui, "zoom", ISLAND_ZOOM_POPUP);
             if layout.show_zoom_steps
                 && island_icon(ui, "zoom-in", IslandIcon::Plus, &self.hint(t("command.zoom-in"), Command::ZoomIn), true, false)
                     .clicked()
             {
                 self.view.sizing = Sizing::Manual;
                 self.view.zoom *= 1.25;
-            }
-            if island_text(ui, "fit", t("toolbar.fit"), 34., self.view.sizing == Sizing::Fit)
-                .on_hover_text(&self.hint(t("toolbar.fit_hint"), Command::Fit))
-                .clicked()
-            {
-                self.sizing(Sizing::Fit);
-            }
-            if island_text(ui, "fill", t("toolbar.fill"), 34., self.view.sizing == Sizing::Fill)
-                .on_hover_text(&self.hint(t("toolbar.fill_hint"), Command::Fill))
-                .clicked()
-            {
-                self.sizing(Sizing::Fill);
             }
             island_separator(ui);
             if layout.show_metadata {
@@ -1859,12 +1834,12 @@ impl PhotoApp {
                             egui::Label::new(
                                 RichText::new(dimensions)
                                     .size(11.)
-                                    .color(Color32::LIGHT_GRAY),
+                                    .color(theme::LABEL_TEXT),
                             )
                             .truncate(),
                         );
                         ui.add(
-                            egui::Label::new(RichText::new(&details).size(10.).color(MUTED))
+                            egui::Label::new(RichText::new(&details).size(10.).color(pal().muted))
                                 .truncate(),
                         );
                     },
@@ -1953,7 +1928,7 @@ impl PhotoApp {
                         ui.set_min_width(250.);
                         if !layout.show_filename {
                             ui.add(
-                                egui::Label::new(RichText::new(&name).size(11.).color(MUTED))
+                                egui::Label::new(RichText::new(&name).size(11.).color(pal().muted))
                                     .truncate(),
                             );
                             ui.separator();
@@ -1973,21 +1948,22 @@ impl PhotoApp {
             self.chrome_menu_open = menu.1;
         });
     }
-    /// The folder view's single toolbar: folder menu, photo position, filters,
-    /// and an active-filter chip on the left; zoom and view controls on the
-    /// right. It uses the same controls as the floating photo toolbar.
+    /// The folder view's single toolbar: the File, View and Tools menus, photo
+    /// position, the filter button, the view switch and an active-filter chip
+    /// on the left; zoom and view controls on the right. It uses the same
+    /// controls as the floating photo toolbar.
     fn top_bar(&mut self, root: &mut egui::Ui) {
         egui::Panel::top("top-bar")
             .exact_size(44.)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(30, 32, 36))
+                    .fill(pal().raised)
                     .inner_margin(panel_padding(10, 8, PanelEdge::Bottom)),
             )
             .show(root, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4., 0.);
                 ui.horizontal_centered(|ui| {
-                    self.folder_menu(ui);
+                    self.menu_bar(ui);
                     island_separator(ui);
                     let (index, count) = self.position();
                     let (step_index, step_count) = self.stepping_position();
@@ -2034,40 +2010,12 @@ impl PhotoApp {
                     if filter_button.clicked() {
                         self.run_command(Command::FilterBar);
                     }
-                    // Lightroom's Compare (C), Statistics, and the Map. Each is lit
-                    // while showing and leaves on a second click, so no separate
-                    // Done button is needed. Named where there is room, icons
-                    // (with their names as tooltips) in a narrow window.
-                    let comparing = self.comparing();
-                    let shown = self.folder_view;
-                    let right_group = if shown == FolderView::Photo { 340. } else { 120. };
-                    let named = ui.available_width() - right_group >= 330. + if comparing { 96. } else { 0. };
-                    let view_button = |ui: &mut egui::Ui, key: &str, icon: IslandIcon, label: &str, hint: String, selected: bool, width: f32| {
-                        if named {
-                            bar_chip(ui, key, Some(icon), label, false, selected, width).on_hover_text(hint)
-                        } else {
-                            island_icon(ui, key, icon, &hint, true, selected)
-                        }
-                    };
-                    let hint = self.hint(if comparing { t("compare.leave") } else { t("compare.enter") }, Command::Compare);
-                    if view_button(ui, "bar-compare", IslandIcon::Compare, t("compare.title"), hint, comparing, 110.).clicked() {
-                        self.toggle_compare();
-                    }
-                    if comparing {
-                        self.compare_controls(ui);
-                    }
-                    let hint = self.hint(t("command.statistics"), Command::Statistics);
-                    if view_button(ui, "bar-stats", IslandIcon::Chart, t("stats.heading"), hint, shown == FolderView::Statistics, 120.).clicked() {
-                        self.toggle_folder_view(FolderView::Statistics);
-                    }
-                    let hint = self.hint(t("command.map"), Command::Map);
-                    if view_button(ui, "bar-map", IslandIcon::MapPin, t("map.title"), hint, shown == FolderView::Map, 80.).clicked() {
-                        self.toggle_folder_view(FolderView::Map);
-                    }
+                    self.view_switch(ui);
                     // With the bar hidden, the filter in use is still named
                     // here, sized to the space the right-hand controls leave.
-                    const RIGHT_GROUP: f32 = 340.;
-                    let room = ui.available_width() - RIGHT_GROUP;
+                    let comparing = self.comparing();
+                    let shown = self.folder_view;
+                    let room = ui.available_width() - BAR_RIGHT_GROUP.0;
                     if !bar_shown && !comparing && shown == FolderView::Photo && self.filter.has_rules() && room > 90. {
                         let summary = self.filter.summary();
                         let text = if self.filter.enabled {
@@ -2090,7 +2038,6 @@ impl PhotoApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        self.more_menu(ui);
                         if island_icon(
                             ui,
                             "bar-fullscreen",
@@ -2129,18 +2076,6 @@ impl PhotoApp {
                                 self.rotate(1);
                             }
                             island_separator(ui);
-                            if island_text(ui, "bar-fill", t("toolbar.fill"), 34., self.view.sizing == Sizing::Fill)
-                                .on_hover_text(self.hint(t("toolbar.fill_hint_crop"), Command::Fill))
-                                .clicked()
-                            {
-                                self.sizing(Sizing::Fill);
-                            }
-                            if island_text(ui, "bar-fit", t("toolbar.fit"), 34., self.view.sizing == Sizing::Fit)
-                                .on_hover_text(self.hint(t("toolbar.fit_hint"), Command::Fit))
-                                .clicked()
-                            {
-                                self.sizing(Sizing::Fit);
-                            }
                             if island_icon(
                                 ui,
                                 "bar-zoom-in",
@@ -2153,18 +2088,7 @@ impl PhotoApp {
                             {
                                 self.zoom_by(1.25);
                             }
-                            if island_text(
-                                ui,
-                                "bar-zoom",
-                                &format!("{:.0}%", self.view.zoom * self.ctx.pixels_per_point() * 100.),
-                                48.,
-                                false,
-                            )
-                            .on_hover_text(self.hint(t("toolbar.actual_pixels"), Command::ActualPixels))
-                            .clicked()
-                            {
-                                self.actual_pixels();
-                            }
+                            self.zoom_menu(ui, "bar-zoom", BAR_ZOOM_POPUP);
                             if island_icon(
                                 ui,
                                 "bar-zoom-out",
@@ -2182,90 +2106,268 @@ impl PhotoApp {
                 });
             });
     }
-    /// The folder name opens a menu with Open folder, Open images, and the
-    /// recently opened folders.
-    fn folder_menu(&mut self, ui: &mut egui::Ui) {
-        let folder = Path::new(&self.settings.last_folder)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| t("toolbar.open").into());
-        let mut response = bar_chip(ui, "bar-folder", Some(IslandIcon::Folder), &folder, true, false, 190.);
+    /// One switch for what the folder view shows: the photo, two photos side
+    /// by side (Lightroom's Compare, C), the statistics, or the map. The view
+    /// showing is lit; a second click on Compare, Statistics or Map goes back
+    /// to the photo. Named where there is room, icons (with their names as
+    /// tooltips) in a narrow window.
+    fn view_switch(&mut self, ui: &mut egui::Ui) {
+        let comparing = self.comparing();
+        let shown = self.folder_view;
+        let photo = shown == FolderView::Photo && !comparing;
+        let views = [
+            ("bar-photo", IslandIcon::Photo, t("menu.photo"), self.hint(t("menu.photo"), Command::Grid), photo),
+            (
+                "bar-compare",
+                IslandIcon::Compare,
+                t("compare.title"),
+                self.hint(if comparing { t("compare.leave") } else { t("compare.enter") }, Command::Compare),
+                comparing,
+            ),
+            (
+                "bar-stats",
+                IslandIcon::Chart,
+                t("stats.heading"),
+                self.hint(t("command.statistics"), Command::Statistics),
+                shown == FolderView::Statistics,
+            ),
+            ("bar-map", IslandIcon::MapPin, t("map.title"), self.hint(t("command.map"), Command::Map), shown == FolderView::Map),
+        ];
+        // What the named switch needs, beside the right-hand controls, the
+        // compare controls and a little air.
+        let named_width: f32 = views.iter().map(|view| chip_width(ui, view.2, true, false, 120.) + 4.).sum();
+        let right_group = if shown == FolderView::Photo { BAR_RIGHT_GROUP.0 } else { BAR_RIGHT_GROUP.1 };
+        let others = right_group + if comparing { 96. } else { 0. } + 40.;
+        let named = ui.available_width() - others >= named_width;
+        ui.add_space(2.);
+        let track = ui.painter().add(egui::Shape::Noop);
+        let mut bounds: Option<Rect> = None;
+        let mut clicked = None;
+        for (index, (key, icon, label, hint, selected)) in views.into_iter().enumerate() {
+            let response = if named {
+                bar_chip(ui, key, Some(icon), label, false, selected, 120.).on_hover_text(hint)
+            } else {
+                island_icon(ui, key, icon, &hint, true, selected)
+            };
+            bounds = Some(bounds.map_or(response.rect, |all| all.union(response.rect)));
+            if response.clicked() {
+                clicked = Some(index);
+            }
+        }
+        if let Some(bounds) = bounds {
+            // A recessed track, as under a segmented control.
+            ui.painter().set(track, egui::Shape::rect_filled(bounds.expand(1.), 15., pal().well));
+        }
+        ui.add_space(2.);
+        match clicked {
+            Some(0) if !photo => self.browser(),
+            Some(1) => self.toggle_compare(),
+            Some(2) => self.toggle_folder_view(FolderView::Statistics),
+            Some(3) => self.toggle_folder_view(FolderView::Map),
+            _ => {}
+        }
+        if self.comparing() {
+            self.compare_controls(ui);
+        }
+    }
+    /// File, View and Tools: every command that is not a button, in the
+    /// place a Windows program keeps it. With one menu open, the pointer
+    /// moving onto another opens that one.
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let menus = [
+            (FILE_POPUP, "bar-file", t("menu.file")),
+            (VIEW_POPUP, "bar-view", t("menu.view")),
+            (TOOLS_POPUP, "bar-tools", t("menu.tools")),
+        ];
+        let ctx = ui.ctx().clone();
+        let any_open = menus.iter().any(|menu| egui::Popup::is_id_open(&ctx, Id::unique(menu.0)));
+        for (popup, key, title) in menus {
+            let id = Id::unique(popup);
+            let open = egui::Popup::is_id_open(&ctx, id);
+            let response = island_text(ui, key, title, 0., open);
+            if response.clicked() {
+                egui::Popup::toggle_id(&ctx, id);
+            } else if any_open && !open && response.hovered() {
+                egui::Popup::open_id(&ctx, id);
+            }
+            popup_below(id, &response, |ui| {
+                popup_style(ui, 250.);
+                // A menu is as wide as its longest entry; nothing wraps.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                match popup {
+                    FILE_POPUP => self.file_menu(ui),
+                    VIEW_POPUP => self.view_menu(ui),
+                    _ => self.tools_menu(ui),
+                }
+            });
+        }
+    }
+    /// Opening and recent folders, and what is done with the photo's file.
+    fn file_menu(&mut self, ui: &mut egui::Ui) {
         if !self.settings.last_folder.is_empty() {
-            response = response.on_hover_text(&self.settings.last_folder);
+            ui.add(
+                egui::Label::new(RichText::new(&self.settings.last_folder).size(11.).color(pal().muted))
+                    .truncate(),
+            );
+            ui.separator();
         }
-        let id = Id::unique(FOLDER_POPUP);
-        if response.clicked() {
-            egui::Popup::toggle_id(ui.ctx(), id);
+        if self.menu_item(ui, t("command.open-folder"), Some(Command::OpenFolder), false) {
+            self.open_dialog(true);
         }
-        popup_below(id, &response, |ui| {
-            popup_style(ui);
-            if self.menu_item(ui, t("command.open-folder"), Some(Command::OpenFolder), false) {
-                self.open_dialog(true);
+        if self.menu_item(ui, t("command.open-images"), Some(Command::OpenImages), false) {
+            self.open_dialog(false);
+        }
+        let recent: Vec<String> = self
+            .settings
+            .recent_folders
+            .iter()
+            .filter(|f| !f.eq_ignore_ascii_case(&self.settings.last_folder))
+            .filter(|f| Path::new(f).is_dir())
+            .cloned()
+            .collect();
+        if !recent.is_empty() {
+            ui.separator();
+            ui.label(RichText::new(t("toolbar.recent")).size(11.).color(pal().muted));
+            for folder in recent {
+                let name = Path::new(&folder)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| folder.clone());
+                let entry = egui::Button::new(name).min_size(egui::vec2(ui.available_width(), 0.));
+                if ui.add(entry).on_hover_text(&folder).clicked() {
+                    self.browser();
+                    self.open_paths(vec![PathBuf::from(folder)], false);
+                }
             }
-            if self.menu_item(ui, t("command.open-images"), Some(Command::OpenImages), false) {
-                self.open_dialog(false);
+        }
+        ui.separator();
+        ui.add_enabled_ui(self.current.is_some(), |ui| {
+            if self.menu_item(ui, t("command.copy-to-folder"), Some(Command::CopyToFolder), false) {
+                self.transfer(transfer::Mode::Copy, self.transfer_targets());
             }
-            let recent: Vec<String> = self
-                .settings
-                .recent_folders
-                .iter()
-                .filter(|f| !f.eq_ignore_ascii_case(&self.settings.last_folder))
-                .filter(|f| Path::new(f).is_dir())
-                .cloned()
-                .collect();
-            if !recent.is_empty() {
-                ui.separator();
-                ui.label(RichText::new(t("toolbar.recent")).size(11.).color(MUTED));
-                for folder in recent {
-                    let name = Path::new(&folder)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| folder.clone());
-                    let entry = egui::Button::new(name).min_size(egui::vec2(ui.available_width(), 0.));
-                    if ui.add(entry).on_hover_text(&folder).clicked() {
-                        self.browser();
-                        self.open_paths(vec![PathBuf::from(folder)], false);
-                    }
+            if self.menu_item(ui, t("command.move-to-folder"), Some(Command::MoveToFolder), false) {
+                self.transfer(transfer::Mode::Move, self.transfer_targets());
+            }
+            if self.menu_item(ui, t("menu.explorer"), None, false) {
+                if let Some(p) = &self.review_target() {
+                    reveal_in_explorer(p);
                 }
             }
         });
+        ui.separator();
+        if self.menu_item(ui, t("menu.export"), Some(Command::Export), false) {
+            self.export();
+        }
     }
-    /// Less frequent actions: slideshow, export, preferences, shortcuts.
-    fn more_menu(&mut self, ui: &mut egui::Ui) {
-        let response = island_icon(ui, "bar-more", IslandIcon::Dots, t("toolbar.more"), true, false);
-        let id = Id::unique(MORE_POPUP);
+    /// What the window shows: the view, the panels, the photo's size and
+    /// turn, fullscreen and the slideshow.
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        let comparing = self.comparing();
+        let shown = self.folder_view;
+        let photo = shown == FolderView::Photo && !comparing;
+        if self.menu_item(ui, t("menu.photo"), Some(Command::Grid), photo) && !photo {
+            self.browser();
+        }
+        if self.menu_item(ui, t("compare.title"), Some(Command::Compare), comparing) {
+            self.toggle_compare();
+        }
+        if self.menu_item(ui, t("stats.heading"), Some(Command::Statistics), shown == FolderView::Statistics) {
+            self.toggle_folder_view(FolderView::Statistics);
+        }
+        if self.menu_item(ui, t("map.title"), Some(Command::Map), shown == FolderView::Map) {
+            self.toggle_folder_view(FolderView::Map);
+        }
+        ui.separator();
+        if self.menu_item(ui, t("command.info"), Some(Command::Info), self.info && !self.distraction) {
+            self.toggle_info();
+        }
+        let bar_shown = self.settings.preferences.show_filter_bar && !self.distraction;
+        if self.menu_item(ui, t("menu.filter_bar"), Some(Command::FilterBar), bar_shown) {
+            self.run_command(Command::FilterBar);
+        }
+        if self.menu_item(ui, t("command.gps-markers"), Some(Command::GpsMarkers), self.settings.preferences.gps_markers) {
+            self.toggle_gps_markers();
+        }
+        ui.separator();
+        // Zoom and rotation belong to a photo; the statistics and the map
+        // have none on screen.
+        ui.add_enabled_ui(shown == FolderView::Photo, |ui| {
+            let sizing = self.view.sizing;
+            if self.menu_item(ui, t("command.zoom-in"), Some(Command::ZoomIn), false) {
+                self.zoom_by(1.25);
+            }
+            if self.menu_item(ui, t("command.zoom-out"), Some(Command::ZoomOut), false) {
+                self.zoom_by(1. / 1.25);
+            }
+            if self.menu_item(ui, t("command.fit"), Some(Command::Fit), sizing == Sizing::Fit) {
+                self.sizing(Sizing::Fit);
+            }
+            if self.menu_item(ui, t("command.fill"), Some(Command::Fill), sizing == Sizing::Fill) {
+                self.sizing(Sizing::Fill);
+            }
+            if self.menu_item(ui, t("command.actual-pixels"), Some(Command::ActualPixels), false) {
+                self.actual_pixels();
+            }
+            // Counterclockwise rotation is keyboard-only (Ctrl+[ by default).
+            if self.menu_item(ui, t("command.rotate-right"), Some(Command::RotateRight), false) {
+                self.rotate(1);
+            }
+        });
+        ui.separator();
+        if self.menu_item(ui, t("command.fullscreen"), Some(Command::Fullscreen), self.fullscreen) {
+            self.set_fullscreen(!self.fullscreen);
+        }
+        if self.menu_item(
+            ui,
+            t("menu.window_fullscreen"),
+            Some(Command::WindowFullscreen),
+            self.window_fullscreen,
+        ) {
+            self.set_window_fullscreen(!self.window_fullscreen);
+        }
+        let slideshow = if self.slideshow { t("menu.slideshow_stop") } else { t("menu.slideshow_start") };
+        if self.menu_item(ui, slideshow, Some(Command::Play), false) {
+            self.slideshow = !self.slideshow;
+            self.slide_due = Instant::now()
+                + Duration::from_secs(self.settings.preferences.slideshow_seconds as u64);
+        }
+    }
+    /// Setting the program up.
+    fn tools_menu(&mut self, ui: &mut egui::Ui) {
+        if self.menu_item(ui, t("command.preferences"), Some(Command::Preferences), false) {
+            self.dialogs.open_preferences(&self.settings.preferences);
+        }
+        if self.menu_item(ui, t("command.help"), Some(Command::Help), false) {
+            self.help = true;
+        }
+        if self.menu_item(ui, t("help.customize"), None, false) {
+            self.shortcut_editor.open(&self.settings.preferences.shortcuts);
+        }
+    }
+    /// The zoom in percent. It opens a small menu with the three sizes a
+    /// photo is usually wanted at; the one in use is lit there.
+    fn zoom_menu(&mut self, ui: &mut egui::Ui, key: &str, popup: &str) {
+        let id = Id::unique(popup);
+        let open = egui::Popup::is_id_open(ui.ctx(), id);
+        let text = format!("{:.0}%", self.view.zoom * self.ctx.pixels_per_point() * 100.);
+        let mut response = island_dropdown(ui, key, &text, 62., open);
+        if !open {
+            response = response.on_hover_text(t("toolbar.zoom_menu"));
+        }
         if response.clicked() {
             egui::Popup::toggle_id(ui.ctx(), id);
         }
         popup_below(id, &response, |ui| {
-            popup_style(ui);
-            let slideshow = if self.slideshow { t("menu.slideshow_stop") } else { t("menu.slideshow_start") };
-            if self.menu_item(ui, slideshow, Some(Command::Play), false) {
-                self.slideshow = !self.slideshow;
-                self.slide_due = Instant::now()
-                    + Duration::from_secs(self.settings.preferences.slideshow_seconds as u64);
+            popup_style(ui, 210.);
+            let sizing = self.view.sizing;
+            if self.menu_item(ui, t("command.fit"), Some(Command::Fit), sizing == Sizing::Fit) {
+                self.sizing(Sizing::Fit);
             }
-            if self.menu_item(
-                ui,
-                t("menu.window_fullscreen"),
-                Some(Command::WindowFullscreen),
-                self.window_fullscreen,
-            ) {
-                self.set_window_fullscreen(!self.window_fullscreen);
+            if self.menu_item(ui, t("command.fill"), Some(Command::Fill), sizing == Sizing::Fill) {
+                self.sizing(Sizing::Fill);
             }
-            if self.menu_item(ui, t("command.gps-markers"), Some(Command::GpsMarkers), self.settings.preferences.gps_markers) {
-                self.toggle_gps_markers();
-            }
-            ui.separator();
-            if self.menu_item(ui, t("menu.export"), Some(Command::Export), false) {
-                self.export();
-            }
-            if self.menu_item(ui, t("command.preferences"), Some(Command::Preferences), false) {
-                self.dialogs.open_preferences(&self.settings.preferences);
-            }
-            if self.menu_item(ui, t("command.help"), Some(Command::Help), false) {
-                self.help = true;
+            if self.menu_item(ui, t("command.actual-pixels"), Some(Command::ActualPixels), false) {
+                self.actual_pixels();
             }
         });
     }
@@ -2285,7 +2387,7 @@ impl PhotoApp {
             .exact_size(height)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(27, 29, 33))
+                    .fill(pal().window)
                     .inner_margin(panel_padding(16, 7, PanelEdge::Top)),
             )
             .show(root, |ui| {
@@ -2306,7 +2408,7 @@ impl PhotoApp {
                                 &[("done", &lang::count(self.meta_done)), ("total", &lang::count(self.meta_total))],
                             ))
                             .size(11.)
-                            .color(MUTED),
+                            .color(pal().muted),
                         );
                     }
                 });
@@ -2366,27 +2468,27 @@ impl PhotoApp {
                             // Selected beside the active photo (Ctrl/Shift+click).
                             let also_selected = !is_selected && self.selection.contains(path);
                             let color = if is_selected {
-                                Color32::from_rgb(48, 43, 39)
+                                pal().thumb_selected
                             } else if also_selected {
-                                Color32::from_rgb(42, 39, 36)
+                                pal().thumb_marked
                             } else if response.hovered() {
-                                Color32::from_rgb(40, 45, 51)
+                                pal().thumb_hover
                             } else {
-                                Color32::from_rgb(27, 29, 33)
+                                pal().window
                             };
                             ui.painter().rect_filled(rect, 5., color);
                             if is_selected {
                                 ui.painter().rect_stroke(
                                     rect,
                                     5.,
-                                    Stroke::new(1.5_f32, ACCENT),
+                                    Stroke::new(1.5_f32, pal().accent),
                                     egui::StrokeKind::Inside,
                                 );
                             } else if also_selected {
                                 ui.painter().rect_stroke(
                                     rect,
                                     5.,
-                                    Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.55)),
+                                    Stroke::new(1.0_f32, pal().accent.gamma_multiply(0.55)),
                                     egui::StrokeKind::Inside,
                                 );
                             } else if candidate.as_ref() == Some(path) {
@@ -2394,13 +2496,13 @@ impl PhotoApp {
                                 ui.painter().rect_stroke(
                                     rect,
                                     5.,
-                                    Stroke::new(1.5_f32, Color32::from_rgb(170, 177, 188)),
+                                    Stroke::new(1.5_f32, pal().text_soft),
                                     egui::StrokeKind::Inside,
                                 );
                             }
                             let image_rect = Rect::from_min_size(rect.min + egui::vec2(7., 6.), image_size);
                             ui.painter()
-                                .rect_filled(image_rect, 2., Color32::from_rgb(17, 19, 21));
+                                .rect_filled(image_rect, 2., pal().well);
                             if let Some(texture) = self.ensure_thumb(path) {
                                 let size = self
                                     .loader
@@ -2413,7 +2515,7 @@ impl PhotoApp {
                                     texture,
                                     Rect::from_center_size(image_rect.center(), size * scale),
                                     Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
-                                    Color32::WHITE,
+                                    theme::NO_TINT,
                                 );
                             }
                             // Lightroom's thumbnail badge: the photo has a GPS
@@ -2441,23 +2543,23 @@ impl PhotoApp {
                                 name,
                                 FontId::proportional(10.5),
                                 if is_selected {
-                                    Color32::from_rgb(239, 219, 202)
+                                    pal().thumb_text_selected
                                 } else if also_selected {
-                                    Color32::from_rgb(214, 200, 188)
+                                    pal().thumb_text_marked
                                 } else {
-                                    MUTED
+                                    pal().muted
                                 },
                             );
                             let rating = self.reviews.rating(path);
                             for star in 0..5 {
                                 let center = egui::pos2(rect.min.x + 13. + star as f32 * 11., rect.max.y - 11.);
                                 if star < rating {
-                                    paint_star(ui.painter(), center, 4.5, ACCENT);
+                                    paint_star(ui.painter(), center, 4.5, pal().accent);
                                 } else {
                                     ui.painter().circle_filled(
                                         center,
                                         1.1,
-                                        Color32::from_rgb(77, 85, 97),
+                                        pal().faint,
                                     );
                                 }
                             }
@@ -2470,13 +2572,13 @@ impl PhotoApp {
                                     egui::pos2(rect.right() - 13., rect.max.y - 11.),
                                     flag,
                                     9.,
-                                    if flag == "pick" { PICK_COLOR } else { REJECT_COLOR },
+                                    if flag == "pick" { pal().pick } else { pal().reject },
                                 );
                             }
                             // Rated or flagged out of the filter: it stays, dimmed,
                             // until another photo is selected.
                             let response = if self.fui.held.as_ref() == Some(path) {
-                                ui.painter().rect_filled(rect, 5., translucent(27, 29, 33, 150));
+                                ui.painter().rect_filled(rect, 5., theme::held_veil());
                                 response.on_hover_text(t("filter.held"))
                             } else {
                                 response
@@ -2567,7 +2669,7 @@ impl PhotoApp {
         if response.hovered() || response.dragged() {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
             ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, Id::unique("filmstrip-edge")))
-                .hline(strip.x_range(), strip.top(), Stroke::new(2.0_f32, ACCENT));
+                .hline(strip.x_range(), strip.top(), Stroke::new(2.0_f32, pal().accent));
         }
         if response.dragged() {
             if let Some(pointer) = ctx.input(|i| i.pointer.interact_pos()) {
@@ -2601,7 +2703,7 @@ impl PhotoApp {
             .resizable(true)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(30, 32, 36))
+                    .fill(pal().raised)
                     .inner_margin(panel_padding(19, 16, PanelEdge::Left)),
             )
             .show(root, |ui| {
@@ -2634,7 +2736,7 @@ impl PhotoApp {
                     RichText::new(t("info.title"))
                         .size(10.)
                         .strong()
-                        .color(MUTED),
+                        .color(pal().muted),
                 );
                 ui.add_space(5.);
                 let show_empty = &mut self.settings.preferences.show_empty_metadata;
@@ -2651,7 +2753,7 @@ impl PhotoApp {
                     ui.label(
                         RichText::new(t("info.partial"))
                             .size(10.)
-                            .color(MUTED),
+                            .color(pal().muted),
                     );
                 }
                 let query = self.metadata_search.trim().to_lowercase();
@@ -2677,16 +2779,16 @@ impl PhotoApp {
                                     ui.painter().rect_filled(
                                         rect,
                                         0.,
-                                        Color32::from_rgb(21, 23, 26),
+                                        pal().well,
                                     );
                                     if let Some(d) = &data {
                                         // Each channel as a translucent area with its
                                         // outline, so overlaps read as mixed colors.
                                         let curves = histogram_curves(&d.histogram);
                                         for (c, color) in [
-                                            Color32::from_rgb(220, 121, 121),
-                                            Color32::from_rgb(130, 189, 146),
-                                            Color32::from_rgb(128, 159, 214),
+                                            pal().histogram[0],
+                                            pal().histogram[1],
+                                            pal().histogram[2],
                                         ]
                                         .into_iter()
                                         .enumerate()
@@ -2699,7 +2801,7 @@ impl PhotoApp {
                                                     )
                                                 })
                                                 .collect();
-                                            let fill = translucent(color.r(), color.g(), color.b(), 56);
+                                            let fill = pal().wash(color, 56);
                                             let mut area = egui::Mesh::default();
                                             for (i, point) in points.iter().enumerate() {
                                                 area.colored_vertex(egui::pos2(point.x, rect.bottom()), fill);
@@ -2767,7 +2869,7 @@ impl PhotoApp {
                                                         egui::Label::new(
                                                             RichText::new(&field.label)
                                                                 .size(11.)
-                                                                .color(MUTED),
+                                                                .color(pal().muted),
                                                         )
                                                         .wrap(),
                                                     )
@@ -2784,9 +2886,9 @@ impl PhotoApp {
                                                     })
                                                     .size(11.)
                                                     .color(if empty {
-                                                        MUTED
+                                                        pal().muted
                                                     } else {
-                                                        Color32::from_rgb(222, 226, 232)
+                                                        pal().text
                                                     }),
                                                 )
                                                 .wrap()
@@ -2846,14 +2948,14 @@ impl PhotoApp {
                                     t("info.no_match")
                                 })
                                 .size(11.)
-                                .color(MUTED),
+                                .color(pal().muted),
                             );
                         }
                     });
                 let block_top = ui.min_rect().bottom();
                 ui.add_space(2.);
                 ui.separator();
-                ui.label(RichText::new(t("info.review")).size(10.).color(MUTED));
+                ui.label(RichText::new(t("info.review")).size(10.).color(pal().muted));
                 let rating = target.as_ref().map_or(0, |p| self.reviews.rating(p));
                 let flag = self
                     .current
@@ -2885,9 +2987,9 @@ impl PhotoApp {
                     for (index, center) in centers.into_iter().enumerate() {
                         let stars = index as u8 + 1;
                         let color = match hovered {
-                            Some(hover) if stars <= hover => ACCENT.gamma_multiply(0.75),
-                            _ if stars <= rating => ACCENT,
-                            _ => Color32::from_rgb(70, 76, 87),
+                            Some(hover) if stars <= hover => pal().accent.gamma_multiply(0.75),
+                            _ if stars <= rating => pal().accent,
+                            _ => pal().faint,
                         };
                         paint_star(ui.painter(), center, 9.5, color);
                     }
@@ -2899,14 +3001,14 @@ impl PhotoApp {
                     let (rule, _) = ui.allocate_exact_size(egui::vec2(1., 30.), Sense::hover());
                     ui.painter().line_segment(
                         [rule.center_top() + egui::vec2(0., 7.), rule.center_bottom() - egui::vec2(0., 7.)],
-                        Stroke::new(1.0_f32, white_alpha(28)),
+                        Stroke::new(1.0_f32, pal().tint(28)),
                     );
                     ui.add_space(8.);
                     // Picked, unflagged, rejected: Lightroom's three flag states.
                     for (value, label, color, command) in [
-                        ("pick", t("review.pick"), PICK_COLOR, Command::Pick),
-                        ("none", t("flag.none"), Color32::from_rgb(220, 224, 231), Command::Unflag),
-                        ("reject", t("review.reject"), REJECT_COLOR, Command::Reject),
+                        ("pick", t("review.pick"), pal().pick, Command::Pick),
+                        ("none", t("flag.none"), pal().text, Command::Unflag),
+                        ("reject", t("review.reject"), pal().reject, Command::Reject),
                     ] {
                         let active = flag == value || (value == "none" && flag.is_empty());
                         let (rect, response) =
@@ -2924,16 +3026,16 @@ impl PhotoApp {
                                 if active {
                                     color.gamma_multiply(0.16)
                                 } else {
-                                    white_alpha(14)
+                                    pal().tint(14)
                                 },
                             );
                         }
                         let glyph = if active {
                             color
                         } else if response.hovered() {
-                            Color32::from_rgb(170, 177, 188)
+                            pal().text_soft
                         } else {
-                            Color32::from_rgb(112, 120, 133)
+                            pal().dim
                         };
                         paint_flag(ui.painter(), rect.center(), value, 17., glyph);
                         if response.clicked() {
@@ -3067,7 +3169,7 @@ impl PhotoApp {
                 ui.label(
                     RichText::new(t("help.defaults"))
                         .size(11.)
-                        .color(MUTED),
+                        .color(pal().muted),
                 );
                 egui::ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 220.).clamp(240., 620.))
@@ -3135,7 +3237,7 @@ impl PhotoApp {
                                 .spacing([22., 4.])
                                 .show(ui, |ui| {
                                     for (keys, label) in entries {
-                                        ui.label(RichText::new(keys).color(ACCENT));
+                                        ui.label(RichText::new(keys).color(pal().accent));
                                         ui.label(label);
                                         ui.end_row();
                                     }
@@ -3155,12 +3257,17 @@ impl PhotoApp {
     }
     fn canvas(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
-        let background = parse_color(&self.settings.preferences.background);
+        let other = if self.focused { FolderView::Photo } else { self.folder_view };
+        // Photos lie on the background chosen in the preferences; the charts'
+        // cards on a recessed surface of the appearance in use.
+        let background = match other {
+            FolderView::Statistics => pal().well,
+            FolderView::Photo | FolderView::Map => parse_color(&self.settings.preferences.background),
+        };
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(background).inner_margin(0))
             .show(root, |ui| {
                 let comparing = self.comparing() && self.current.is_some();
-                let other = if self.focused { FolderView::Photo } else { self.folder_view };
                 let (area, response) = ui.allocate_exact_size(
                     ui.available_size(),
                     if comparing || other != FolderView::Photo { Sense::hover() } else { Sense::click_and_drag() },
@@ -3177,115 +3284,122 @@ impl PhotoApp {
                     }
                     FolderView::Photo => {}
                 }
-                if comparing {
-                    self.compare_canvas(ui, area);
-                    return;
-                }
-                self.view.update_scale(area.size());
-                if let Some(texture) = &self.texture {
-                    paint_photo(ui.painter(), texture.id(), area, &self.view);
-                    if self.first_painted.is_none() {
-                        self.first_painted =
-                            Some(self.current_started.elapsed().as_secs_f64() * 1000.);
+                // The photo area is dark in both appearances; what is drawn on it
+                // (messages, labels, the compare view) uses the dark colours.
+                theme::on_photo(ui, |ui| {
+                    if comparing {
+                        self.compare_canvas(ui, area);
+                        return;
                     }
-                    if self.full_pending {
-                        let label = Rect::from_min_size(
-                            area.min + egui::vec2(12., 12.),
-                            egui::vec2(114., 26.),
-                        );
-                        ui.painter()
-                            .rect_filled(label, 4., Color32::from_black_alpha(180));
-                        ui.painter().text(
-                            label.center(),
-                            egui::Align2::CENTER_CENTER,
-                            t("canvas.loading_detail"),
-                            FontId::proportional(11.),
-                            Color32::LIGHT_GRAY,
-                        );
-                    }
-                } else if self.current.is_none() && self.paths.is_empty() {
-                    ui.scope_builder(
-                        egui::UiBuilder::new().max_rect(Rect::from_center_size(
-                            area.center(),
-                            egui::vec2(450., 190.),
-                        )),
-                        |ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(15.);
-                                ui.label(RichText::new(t("canvas.welcome")).size(26.));
-                                ui.add_space(10.);
-                                ui.label(
-                                    RichText::new(t("canvas.welcome_hint"))
-                                        .color(MUTED),
-                                );
-                                ui.add_space(22.);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(85.);
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(t("canvas.open_folder"))
-                                                    .color(Color32::BLACK),
+                    self.view.update_scale(area.size());
+                    if let Some(texture) = &self.texture {
+                        paint_photo(ui.painter(), texture.id(), area, &self.view);
+                        if self.first_painted.is_none() {
+                            self.first_painted =
+                                Some(self.current_started.elapsed().as_secs_f64() * 1000.);
+                        }
+                        if self.full_pending {
+                            let label = Rect::from_min_size(
+                                area.min + egui::vec2(12., 12.),
+                                egui::vec2(114., 26.),
+                            );
+                            ui.painter()
+                                .rect_filled(label, 4., theme::LABEL_SCRIM);
+                            ui.painter().text(
+                                label.center(),
+                                egui::Align2::CENTER_CENTER,
+                                t("canvas.loading_detail"),
+                                FontId::proportional(11.),
+                                theme::LABEL_TEXT,
+                            );
+                        }
+                    } else if self.current.is_none() && self.paths.is_empty() {
+                        ui.scope_builder(
+                            egui::UiBuilder::new().max_rect(Rect::from_center_size(
+                                area.center(),
+                                egui::vec2(450., 190.),
+                            )),
+                            |ui| {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(15.);
+                                    ui.label(RichText::new(t("canvas.welcome")).size(26.));
+                                    ui.add_space(10.);
+                                    ui.label(
+                                        RichText::new(t("canvas.welcome_hint"))
+                                            .color(pal().muted),
+                                    );
+                                    ui.add_space(22.);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(85.);
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(t("canvas.open_folder"))
+                                                        .color(pal().on_accent),
+                                                )
+                                                .fill(pal().accent_fill),
                                             )
-                                            .fill(ACCENT),
+                                            .clicked()
+                                        {
+                                            self.open_dialog(true)
+                                        }
+                                        if ui.button(t("canvas.choose_images")).clicked() {
+                                            self.open_dialog(false)
+                                        }
+                                    });
+                                    ui.add_space(20.);
+                                    ui.label(
+                                        RichText::new(
+                                            "JPEG · RAW · TIFF · PNG · GIF · HEIC · WebP · AVIF",
                                         )
-                                        .clicked()
-                                    {
-                                        self.open_dialog(true)
-                                    }
-                                    if ui.button(t("canvas.choose_images")).clicked() {
-                                        self.open_dialog(false)
-                                    }
+                                        .size(11.)
+                                        .color(pal().muted),
+                                    );
                                 });
-                                ui.add_space(20.);
-                                ui.label(
-                                    RichText::new(
-                                        "JPEG · RAW · TIFF · PNG · GIF · HEIC · WebP · AVIF",
-                                    )
-                                    .size(11.)
-                                    .color(MUTED),
-                                );
-                            });
-                        },
-                    );
-                } else if self.visible.is_empty() && !self.paths.is_empty() && self.filter.active() {
-                    self.no_match(ui, area);
-                } else {
-                    ui.painter().text(
-                        area.center(),
-                        egui::Align2::CENTER_CENTER,
-                        if self.error.is_empty() {
-                            t("canvas.loading")
-                        } else {
-                            &self.error
-                        },
-                        FontId::proportional(14.),
-                        MUTED,
-                    );
-                }
-                if response.dragged() {
-                    self.view.pan += ctx.input(|i| i.pointer.delta());
-                    self.view.clamp(area.size());
-                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                }
-                if response.hovered() {
-                    let delta = ctx.input(|i| i.smooth_scroll_delta.y);
-                    if delta.abs() > 0.1 {
-                        let pointer = ctx
-                            .input(|i| i.pointer.hover_pos())
-                            .unwrap_or(area.center());
-                        self.view
-                            .set_zoom(self.view.zoom * (delta * 0.002).exp(), area, pointer);
+                            },
+                        );
+                    } else if self.visible.is_empty() && !self.paths.is_empty() && self.filter.active() {
+                        self.no_match(ui, area);
+                    } else {
+                        ui.painter().text(
+                            area.center(),
+                            egui::Align2::CENTER_CENTER,
+                            if self.error.is_empty() {
+                                t("canvas.loading")
+                            } else {
+                                &self.error
+                            },
+                            FontId::proportional(14.),
+                            pal().muted,
+                        );
                     }
-                    // Like ImageGlass: double-click shows actual pixels where you
-                    // click; after any zoom it returns to the whole photo.
-                    // Fullscreen stays on F / F11 and the window's own title bar.
-                    if response.double_clicked() {
-                        let pointer = ctx
-                            .input(|i| i.pointer.interact_pos())
-                            .unwrap_or(area.center());
-                        self.toggle_zoom_at(area, pointer);
+                    if response.dragged() {
+                        self.view.pan += ctx.input(|i| i.pointer.delta());
+                        self.view.clamp(area.size());
+                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     }
+                    if response.hovered() {
+                        let delta = ctx.input(|i| i.smooth_scroll_delta.y);
+                        if delta.abs() > 0.1 {
+                            let pointer = ctx
+                                .input(|i| i.pointer.hover_pos())
+                                .unwrap_or(area.center());
+                            self.view
+                                .set_zoom(self.view.zoom * (delta * 0.002).exp(), area, pointer);
+                        }
+                        // Like ImageGlass: double-click shows actual pixels where you
+                        // click; after any zoom it returns to the whole photo.
+                        // Fullscreen stays on F / F11 and the window's own title bar.
+                        if response.double_clicked() {
+                            let pointer = ctx
+                                .input(|i| i.pointer.interact_pos())
+                                .unwrap_or(area.center());
+                            self.toggle_zoom_at(area, pointer);
+                        }
+                    }
+                });
+                if comparing {
+                    return;
                 }
                 response.context_menu(|ui| {
                     ui.set_min_width(250.);
@@ -3310,7 +3424,7 @@ impl PhotoApp {
                         RichText::new(if reading { t("filter.empty.reading") } else { t("filter.empty.title") }).size(18.),
                     );
                     ui.add_space(2.);
-                    ui.label(RichText::new(self.count_text()).color(MUTED));
+                    ui.label(RichText::new(self.count_text()).color(pal().muted));
                     ui.add_space(12.);
                     if ui
                         .button(self.hint(t("filter.turn_off"), Command::FilterToggle))
@@ -3345,6 +3459,7 @@ impl PhotoApp {
         self.keymap = Keymap::new(&self.settings.preferences.shortcuts);
         lang::set_language(&self.settings.preferences.language, lang::directory().as_deref());
         lang::set_formats(&self.settings.preferences.date_format, &self.settings.preferences.number_format);
+        self.ctx.set_theme(theme::preference(&self.settings.preferences.appearance));
         if self.focused || self.fullscreen {
             self.view.sizing = self.preferred_sizing();
         }
@@ -3453,6 +3568,16 @@ impl PhotoApp {
     }
     fn render(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
+        theme::follow(ctx);
+        // The title bar takes the top bar's colour. Windows may refuse (before
+        // Windows 11); it is asked once per appearance, not every frame, and
+        // again only while the window is not there yet.
+        if self.title_bar != Some(pal().dark) {
+            let (bar, text) = (pal().raised, pal().text);
+            if platform::tint_title_bar([bar.r(), bar.g(), bar.b()], [text.r(), text.g(), text.b()]).is_some() {
+                self.title_bar = Some(pal().dark);
+            }
+        }
         self.poll();
         self.finish_startup(ctx);
         self.track_window(ctx);
@@ -3679,10 +3804,8 @@ enum IslandIcon {
     Fullscreen(bool),
     Pin,
     Play(bool),
-    Folder,
     Filter,
     ChevronDown,
-    Dots,
     Check,
     Trash,
     Pencil,
@@ -3698,6 +3821,8 @@ enum IslandIcon {
     Chart,
     /// A map pin.
     MapPin,
+    /// A framed picture: the photo view.
+    Photo,
 }
 
 fn island_control(
@@ -3720,11 +3845,11 @@ fn island_control(
         .inner
     };
     let fill = if selected {
-        translucent(213, 160, 121, 40)
+        pal().accent_tint(40)
     } else if response.is_pointer_button_down_on() {
-        white_alpha(30)
+        pal().tint(30)
     } else if response.hovered() {
-        white_alpha(18)
+        pal().tint(18)
     } else {
         Color32::TRANSPARENT
     };
@@ -3732,12 +3857,12 @@ fn island_control(
     if response.has_focus() {
         if rect.width() - rect.height() < 0.5 {
             ui.painter()
-                .circle_stroke(rect.center(), rect.height() / 2. - 0.5, Stroke::new(1.0_f32, ACCENT));
+                .circle_stroke(rect.center(), rect.height() / 2. - 0.5, Stroke::new(1.0_f32, pal().accent));
         } else {
             ui.painter().rect_stroke(
                 rect,
                 14.,
-                Stroke::new(1.0_f32, ACCENT),
+                Stroke::new(1.0_f32, pal().accent),
                 egui::StrokeKind::Inside,
             );
         }
@@ -3775,7 +3900,7 @@ fn island_text(
     // `width` suits the English label; a longer translation gets the room it needs.
     let needed = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(12.), Color32::WHITE)
+        .layout_no_wrap(text.to_owned(), FontId::proportional(12.), pal().text)
         .size()
         .x
         + 14.;
@@ -3786,9 +3911,9 @@ fn island_text(
         text,
         FontId::proportional(12.),
         if selected {
-            ACCENT
+            pal().accent
         } else {
-            Color32::from_rgb(220, 224, 231)
+            pal().text
         },
     );
     response
@@ -3804,255 +3929,85 @@ fn island_icon(
     let response = island_control(ui, key, 28., enabled, selected, tooltip);
     let center = response.rect.center();
     let color = if !enabled {
-        Color32::from_rgb(80, 85, 94)
+        pal().disabled
     } else if selected {
-        ACCENT
+        pal().accent
     } else {
-        Color32::from_rgb(220, 224, 231)
+        pal().text
     };
     paint_icon(ui.painter(), center, icon, color);
     response
         .on_hover_text(tooltip)
         .on_disabled_hover_text(tooltip)
 }
-/// The toolbar's line icons, about 14 points across, centred on `center`.
-fn paint_icon(p: &egui::Painter, center: Pos2, icon: IslandIcon, color: Color32) {
-    let stroke = Stroke::new(1.5_f32, color);
-    let line = |a: Vec2, b: Vec2| {
-        p.line_segment([center + a, center + b], stroke);
-    };
-    match icon {
-        IslandIcon::Folder => {
-            p.add(egui::Shape::closed_line(
-                vec![
-                    center + egui::vec2(-6.5, -4.5),
-                    center + egui::vec2(-2., -4.5),
-                    center + egui::vec2(-0.5, -3.),
-                    center + egui::vec2(6.5, -3.),
-                    center + egui::vec2(6.5, 5.),
-                    center + egui::vec2(-6.5, 5.),
-                ],
-                stroke,
-            ));
-            line(egui::vec2(-6.5, -0.5), egui::vec2(6.5, -0.5));
-        }
-        IslandIcon::Filter => {
-            p.add(egui::Shape::closed_line(
-                vec![
-                    center + egui::vec2(-6.5, -5.),
-                    center + egui::vec2(6.5, -5.),
-                    center + egui::vec2(1.5, 0.5),
-                    center + egui::vec2(1.5, 5.5),
-                    center + egui::vec2(-1.5, 4.),
-                    center + egui::vec2(-1.5, 0.5),
-                ],
-                stroke,
-            ));
-        }
-        IslandIcon::ChevronDown => {
-            let small = Stroke::new(1.3_f32, color);
-            p.line_segment([center + egui::vec2(-3.5, -1.5), center + egui::vec2(0., 2.)], small);
-            p.line_segment([center + egui::vec2(0., 2.), center + egui::vec2(3.5, -1.5)], small);
-        }
-        IslandIcon::Dots => {
-            for x in [-5., 0., 5.] {
-                p.circle_filled(center + egui::vec2(x, 0.), 1.5, color);
-            }
-        }
-        IslandIcon::Compare => {
-            for x in [-3.6_f32, 3.6] {
-                p.rect_stroke(
-                    Rect::from_center_size(center + egui::vec2(x, 0.), egui::vec2(5.6, 10.)),
-                    1.,
-                    stroke,
-                    egui::StrokeKind::Middle,
-                );
-            }
-        }
-        IslandIcon::Chart => {
-            for (x, height) in [(-4.5_f32, 5.), (0., 10.), (4.5, 7.)] {
-                p.rect_filled(
-                    Rect::from_min_max(center + egui::vec2(x - 1.4, 5.5 - height), center + egui::vec2(x + 1.4, 5.5)),
-                    0.5,
-                    color,
-                );
-            }
-        }
-        IslandIcon::MapPin => {
-            p.circle_stroke(center + egui::vec2(0., -2.), 4., stroke);
-            p.circle_filled(center + egui::vec2(0., -2.), 1.3, color);
-            line(egui::vec2(-3.2, 0.5), egui::vec2(0., 6.));
-            line(egui::vec2(3.2, 0.5), egui::vec2(0., 6.));
-        }
-        IslandIcon::Swap => {
-            line(egui::vec2(-6., -2.5), egui::vec2(6., -2.5));
-            line(egui::vec2(6., -2.5), egui::vec2(3., -5.5));
-            line(egui::vec2(6., 2.5), egui::vec2(-6., 2.5));
-            line(egui::vec2(-6., 2.5), egui::vec2(-3., 5.5));
-        }
-        IslandIcon::MakeSelect => {
-            p.rect_stroke(
-                Rect::from_center_size(center + egui::vec2(-3.5, 0.), egui::vec2(6., 11.)),
-                1.,
-                stroke,
-                egui::StrokeKind::Middle,
-            );
-            line(egui::vec2(6.5, 0.), egui::vec2(-2., 0.));
-            line(egui::vec2(-2., 0.), egui::vec2(1., -3.));
-            line(egui::vec2(-2., 0.), egui::vec2(1., 3.));
-        }
-        IslandIcon::Link(locked) => {
-            p.rect_stroke(
-                Rect::from_center_size(center + egui::vec2(0., 2.5), egui::vec2(10., 7.)),
-                1.5,
-                stroke,
-                egui::StrokeKind::Middle,
-            );
-            // The shackle: closed on both sides, or lifted and open on the right.
-            let lift = if locked { 0. } else { 2. };
-            let top = -6.5 - lift;
-            p.add(egui::Shape::line(
-                vec![
-                    center + egui::vec2(-3., -1.),
-                    center + egui::vec2(-3., top + 2.),
-                    center + egui::vec2(-1.5, top),
-                    center + egui::vec2(1.5, top),
-                    center + egui::vec2(3., top + 2.),
-                    center + egui::vec2(3., if locked { -1. } else { top + 3.5 }),
-                ],
-                stroke,
-            ));
-        }
-        IslandIcon::Check => {
-            line(egui::vec2(-5., 0.5), egui::vec2(-1.5, 4.));
-            line(egui::vec2(-1.5, 4.), egui::vec2(5., -3.5));
-        }
-        IslandIcon::Pencil => {
-            p.add(egui::Shape::closed_line(
-                vec![
-                    center + egui::vec2(-5.5, 5.5),
-                    center + egui::vec2(-4.5, 2.),
-                    center + egui::vec2(2.5, -5.),
-                    center + egui::vec2(5., -2.5),
-                    center + egui::vec2(-2., 4.5),
-                ],
-                stroke,
-            ));
-            line(egui::vec2(0.5, -3.), egui::vec2(3., -0.5));
-        }
-        IslandIcon::Trash => {
-            line(egui::vec2(-5.5, -3.5), egui::vec2(5.5, -3.5));
-            line(egui::vec2(-2., -3.5), egui::vec2(-2., -5.5));
-            line(egui::vec2(-2., -5.5), egui::vec2(2., -5.5));
-            line(egui::vec2(2., -5.5), egui::vec2(2., -3.5));
-            p.add(egui::Shape::line(
-                vec![
-                    center + egui::vec2(-4., -3.5),
-                    center + egui::vec2(-3.2, 5.5),
-                    center + egui::vec2(3.2, 5.5),
-                    center + egui::vec2(4., -3.5),
-                ],
-                stroke,
-            ));
-            line(egui::vec2(0., -1.), egui::vec2(0., 3.));
-        }
-        IslandIcon::Previous | IslandIcon::Next | IslandIcon::Back => {
-            let direction = if matches!(icon, IslandIcon::Next) {
-                -1.
-            } else {
-                1.
-            };
-            line(
-                egui::vec2(2., -5.) * direction,
-                egui::vec2(-3., 0.) * direction,
-            );
-            line(
-                egui::vec2(-3., 0.) * direction,
-                egui::vec2(2., 5.) * direction,
-            );
-            if matches!(icon, IslandIcon::Back) {
-                line(egui::vec2(-3., 0.), egui::vec2(6., 0.));
-            }
-        }
-        IslandIcon::Minus | IslandIcon::Plus => {
-            line(egui::vec2(-4., 0.), egui::vec2(4., 0.));
-            if matches!(icon, IslandIcon::Plus) {
-                line(egui::vec2(0., -4.), egui::vec2(0., 4.));
-            }
-        }
-        IslandIcon::Info => {
-            p.circle_stroke(center, 6.5, stroke);
-            p.circle_filled(center + egui::vec2(0., -3.), 0.8, color);
-            line(egui::vec2(0., -0.5), egui::vec2(0., 3.5));
-        }
-        IslandIcon::Fullscreen(active) => {
-            for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
-                let edge = if active { 3. } else { 6. };
-                let other = if active { 6. } else { 3. };
-                line(
-                    egui::vec2(x * other, y * edge),
-                    egui::vec2(x * edge, y * edge),
-                );
-                line(
-                    egui::vec2(x * edge, y * edge),
-                    egui::vec2(x * edge, y * other),
-                );
-            }
-        }
-        IslandIcon::Rotate => {
-            // Clockwise ↻: the arc runs from just above 3 o'clock round to
-            // 12 o'clock, leaving the top-right quadrant open. A filled head
-            // sits on the arc end and points along its clockwise tangent.
-            let (start, end) = (-15f32.to_radians(), 270f32.to_radians());
-            let o = center + egui::vec2(-0.5, 0.8);
-            let radius = 6.;
-            let points = (0..=32)
-                .map(|i| {
-                    let a = start + (end - start) * i as f32 / 32.;
-                    o + egui::vec2(a.cos(), a.sin()) * radius
-                })
-                .collect();
-            p.add(egui::Shape::line(points, stroke));
-            let tip = o + egui::vec2(0., -radius);
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    tip + egui::vec2(-1., -3.2),
-                    tip + egui::vec2(3.6, 0.),
-                    tip + egui::vec2(-1., 3.2),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        IslandIcon::Pin => {
-            line(egui::vec2(-4., -5.), egui::vec2(4., -5.));
-            line(egui::vec2(-2., -5.), egui::vec2(-2., 0.));
-            line(egui::vec2(2., -5.), egui::vec2(2., 0.));
-            line(egui::vec2(-2., 0.), egui::vec2(-5., 3.));
-            line(egui::vec2(2., 0.), egui::vec2(5., 3.));
-            line(egui::vec2(-5., 3.), egui::vec2(5., 3.));
-            line(egui::vec2(0., 3.), egui::vec2(0., 7.));
-        }
-        IslandIcon::Play(paused) => {
-            if paused {
-                p.add(egui::Shape::convex_polygon(
-                    vec![
-                        center + egui::vec2(-3., -5.),
-                        center + egui::vec2(5., 0.),
-                        center + egui::vec2(-3., 5.),
-                    ],
-                    color,
-                    Stroke::NONE,
-                ));
-            } else {
-                line(egui::vec2(-2.5, -5.), egui::vec2(-2.5, 5.));
-                line(egui::vec2(2.5, -5.), egui::vec2(2.5, 5.));
-            }
+impl IslandIcon {
+    /// The icon's place in the icon font.
+    fn glyph(self) -> char {
+        match self {
+            Self::Back => icons::ARROW_LEFT,
+            Self::Previous => icons::CHEVRON_LEFT,
+            Self::Next => icons::CHEVRON_RIGHT,
+            Self::Minus => icons::MINUS,
+            Self::Plus => icons::PLUS,
+            Self::Rotate => icons::ROTATE_CLOCKWISE,
+            Self::Info => icons::INFO_CIRCLE,
+            Self::Fullscreen(false) => icons::MAXIMIZE,
+            Self::Fullscreen(true) => icons::MINIMIZE,
+            Self::Pin => icons::PINNED,
+            Self::Play(true) => icons::PLAYER_PLAY,
+            Self::Play(false) => icons::PLAYER_PAUSE,
+            Self::Filter => icons::FILTER,
+            Self::ChevronDown => icons::CHEVRON_DOWN,
+            Self::Check => icons::CHECK,
+            Self::Trash => icons::TRASH,
+            Self::Pencil => icons::PENCIL,
+            Self::Compare => icons::COLUMNS_2,
+            Self::Swap => icons::ARROWS_EXCHANGE,
+            Self::MakeSelect => icons::ARROW_BAR_TO_LEFT,
+            Self::Link(true) => icons::LOCK,
+            Self::Link(false) => icons::LOCK_OPEN,
+            Self::Chart => icons::CHART_BAR,
+            Self::MapPin => icons::MAP_PIN,
+            Self::Photo => icons::PHOTO,
         }
     }
 }
-/// A toolbar button with an optional leading icon, a label, and an optional
-/// menu chevron, sized to its text (capped at `max_text` points).
+/// A toolbar icon, about 14 points across, centred on `center`.
+fn paint_icon(p: &egui::Painter, center: Pos2, icon: IslandIcon, color: Color32) {
+    icons::paint(p, center, icon.glyph(), icons::SIZE, color);
+}
+/// A value with a small arrow that opens a menu. Its width is fixed, so the
+/// controls beside it stay where they are while the value changes.
+fn island_dropdown(ui: &mut egui::Ui, key: &str, text: &str, width: f32, selected: bool) -> egui::Response {
+    let response = island_control(ui, key, width, true, selected, text);
+    let color = if selected { pal().accent } else { pal().text };
+    let rect = response.rect;
+    ui.painter().text(
+        egui::pos2(rect.left() + 6. + (width - 24.) / 2., rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(12.),
+        color,
+    );
+    icons::paint(
+        ui.painter(),
+        egui::pos2(rect.right() - 13., rect.center().y),
+        icons::CHEVRON_DOWN,
+        12.,
+        if selected { pal().accent } else { pal().muted },
+    );
+    response
+}
+/// How wide `bar_chip` draws a chip with this text.
+fn chip_width(ui: &egui::Ui, text: &str, icon: bool, chevron: bool, max_text: f32) -> f32 {
+    let text_width = ui
+        .painter()
+        .layout(text.to_owned(), FontId::proportional(12.), pal().text, max_text)
+        .size()
+        .x
+        .min(max_text);
+    10. + if icon { 20. } else { 0. } + text_width + if chevron { 16. } else { 0. } + 10.
+}
 fn bar_chip(
     ui: &mut egui::Ui,
     key: &str,
@@ -4063,9 +4018,9 @@ fn bar_chip(
     max_text: f32,
 ) -> egui::Response {
     let color = if selected {
-        ACCENT
+        pal().accent
     } else {
-        Color32::from_rgb(220, 224, 231)
+        pal().text
     };
     let galley = ui.painter().layout(
         text.to_owned(),
@@ -4073,12 +4028,7 @@ fn bar_chip(
         color,
         max_text,
     );
-    let text_width = galley.size().x.min(max_text);
-    let width = 10.
-        + if icon.is_some() { 20. } else { 0. }
-        + text_width
-        + if chevron { 16. } else { 0. }
-        + 10.;
+    let width = chip_width(ui, text, icon.is_some(), chevron, max_text);
     let response = island_control(ui, key, width, true, selected, text);
     let rect = response.rect;
     let mut x = rect.left() + 10.;
@@ -4157,9 +4107,9 @@ fn popup_below<R>(
         })
         .map(|shown| shown.inner)
 }
-/// Menu look for the top bar's popups: frameless entries and menu spacing.
-fn popup_style(ui: &mut egui::Ui) {
-    ui.set_min_width(250.);
+/// Menu look for the toolbars' popups: frameless entries and menu spacing.
+fn popup_style(ui: &mut egui::Ui, min_width: f32) {
+    ui.set_min_width(min_width);
     ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
     ui.spacing_mut().button_padding = egui::vec2(10., 6.);
     ui.style_mut().visuals.button_frame = false;
@@ -4171,8 +4121,16 @@ fn island_separator(ui: &mut egui::Ui) {
             rect.center() - egui::vec2(0., 8.),
             rect.center() + egui::vec2(0., 8.),
         ],
-        Stroke::new(1.0_f32, white_alpha(25)),
+        Stroke::new(1.0_f32, pal().tint(25)),
     );
+}
+/// "IMG_0412.jpg · 2026 Iceland · Photo viewer": the photo and its folder.
+fn window_title(path: &Path) -> String {
+    let folder = path.parent().map(file_name).filter(|name| !name.is_empty());
+    match folder {
+        Some(folder) => format!("{} · {folder} · Photo viewer", file_name(path)),
+        None => format!("{} · Photo viewer", file_name(path)),
+    }
 }
 fn color_image(pixels: &[u8], width: u32, height: u32) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], pixels)
@@ -4180,7 +4138,7 @@ fn color_image(pixels: &[u8], width: u32, height: u32) -> egui::ColorImage {
 fn parse_color(value: &str) -> Color32 {
     u32::from_str_radix(value.trim_start_matches('#'), 16)
         .map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
-        .unwrap_or(Color32::from_rgb(18, 20, 22))
+        .unwrap_or(theme::PHOTO_BACKGROUND)
 }
 /// A five-pointed star. It is concave, so it is filled as a triangle fan from
 /// its centre (a convex-polygon fill would bulge its inner corners outward),
@@ -4210,7 +4168,7 @@ fn paint_star(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32
 /// same height: a flag for picks, a cross for rejects.
 /// A solid map pin on a dark rounded square, readable on bright and dark photos.
 fn paint_gps_badge(painter: &egui::Painter, rect: Rect) {
-    painter.rect_filled(rect, 4., Color32::from_black_alpha(170));
+    painter.rect_filled(rect, 4., theme::BADGE_SCRIM);
     // A teardrop: the head's circle and the two tangents that meet at the tip.
     let scale = rect.height() / 16.;
     let head = rect.center() + egui::vec2(0., -1.6 * scale);
@@ -4224,8 +4182,8 @@ fn paint_gps_badge(painter: &egui::Painter, rect: Rect) {
         let angle = down + spread + (std::f32::consts::TAU - 2. * spread) * step as f32 / steps as f32;
         points.push(head + radius * egui::vec2(angle.cos(), angle.sin()));
     }
-    painter.add(egui::Shape::convex_polygon(points, Color32::from_rgb(236, 230, 222), Stroke::NONE));
-    painter.circle_filled(head, 1.45 * scale, Color32::from_rgb(40, 40, 42));
+    painter.add(egui::Shape::convex_polygon(points, theme::BADGE_PIN, Stroke::NONE));
+    painter.circle_filled(head, 1.45 * scale, theme::BADGE_HOLE);
 }
 fn paint_flag(painter: &egui::Painter, center: Pos2, flag: &str, height: f32, color: Color32) {
     let h = height / 2.;
@@ -4284,9 +4242,9 @@ fn chip_with_close(
     selected: bool,
 ) -> (egui::Response, egui::Response) {
     let color = if selected {
-        ACCENT
+        pal().accent
     } else {
-        Color32::from_rgb(220, 224, 231)
+        pal().text
     };
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(12.), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_text);
@@ -4299,11 +4257,11 @@ fn chip_with_close(
     let body = ui.interact(body_rect, ui.make_persistent_id((key, "body")), Sense::click());
     let close = ui.interact(close_rect, ui.make_persistent_id((key, "close")), Sense::click());
     let fill = if selected {
-        translucent(213, 160, 121, if body.hovered() { 60 } else { 40 })
+        pal().accent_tint(if body.hovered() { 60 } else { 40 })
     } else if body.hovered() {
-        white_alpha(26)
+        pal().tint(26)
     } else {
-        white_alpha(14)
+        pal().tint(14)
     };
     let radius = height / 2.;
     ui.painter().rect_filled(rect, radius, fill);
@@ -4314,7 +4272,7 @@ fn chip_with_close(
     );
     let mark = egui::pos2(close_rect.center().x - 2., close_rect.center().y);
     if close.hovered() {
-        ui.painter().circle_filled(mark, 8., white_alpha(28));
+        ui.painter().circle_filled(mark, 8., pal().tint(28));
     }
     let stroke = Stroke::new(1.3_f32, color);
     for (a, b) in [((-3., -3.), (3., 3.)), ((-3., 3.), (3., -3.))] {
@@ -4346,17 +4304,19 @@ fn paint_photo(painter: &egui::Painter, texture: egui::TextureId, area: Rect, vi
         mesh.vertices.push(egui::epaint::Vertex {
             pos: center + offset,
             uv,
-            color: Color32::WHITE,
+            color: theme::NO_TINT,
         });
     }
     mesh.indices.extend([0, 1, 2, 0, 2, 3]);
     painter.with_clip_rect(area).add(egui::Shape::mesh(mesh));
 }
-/// The sizes and widget colours this app was laid out with. They were egui's
-/// defaults up to 0.31; later versions ship larger, rounder ones.
+/// The sizes this app was laid out with. They were egui's defaults up to
+/// 0.31; later versions ship larger ones. Colours are in `theme.rs`.
 fn classic_metrics(style: &mut egui::Style) {
     use egui::{FontFamily::{Monospace, Proportional}, FontId, TextStyle};
     style.spacing.interact_size = egui::vec2(40., 18.);
+    style.spacing.button_padding = egui::vec2(10., 7.);
+    style.spacing.item_spacing = egui::vec2(8., 7.);
     style.text_styles.insert(TextStyle::Body, FontId::new(12.5, Proportional));
     style.text_styles.insert(TextStyle::Button, FontId::new(12.5, Proportional));
     style.text_styles.insert(TextStyle::Monospace, FontId::new(12., Monospace));
@@ -4365,38 +4325,19 @@ fn classic_metrics(style: &mut egui::Style) {
     // Later versions shade the edges of a scroll area where more follows, which
     // would dim the thumbnails along the edge of the grid and the filmstrip.
     style.spacing.scroll.fade.strength = 0.;
-    style.visuals.handle_shape = egui::style::HandleShape::Circle;
-    style.visuals.weak_text_color = Some(Color32::from_gray(83));
-    let widgets = &mut style.visuals.widgets;
-    widgets.noninteractive.corner_radius = 2.into();
-    widgets.inactive.corner_radius = 2.into();
-    widgets.inactive.weak_bg_fill = Color32::from_gray(60);
-    widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_gray(180));
-    widgets.hovered.corner_radius = 3.into();
-    widgets.hovered.weak_bg_fill = Color32::from_gray(70);
-    widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::from_gray(240));
-    widgets.hovered.expansion = 1.;
-    widgets.active.corner_radius = 2.into();
-    widgets.active.weak_bg_fill = Color32::from_gray(55);
-    widgets.active.expansion = 1.;
-    widgets.open.corner_radius = 2.into();
 }
-fn configure(ctx: &Context) {
-    let mut style = (*ctx.global_style()).clone();
-    style.visuals = egui::Visuals::dark();
-    classic_metrics(&mut style);
-    style.visuals.panel_fill = Color32::from_rgb(27, 29, 33);
-    style.visuals.window_fill = Color32::from_rgb(30, 32, 36);
-    style.visuals.selection.bg_fill = Color32::from_rgb(67, 50, 38);
-    style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    style.visuals.widgets.active.bg_fill = Color32::from_rgb(70, 54, 42);
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 52, 59);
-    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(38, 41, 47);
-    style.spacing.button_padding = egui::vec2(10., 7.);
-    style.spacing.item_spacing = egui::vec2(8., 7.);
-    style.visuals.window_corner_radius = 6.into();
-    ctx.set_global_style(style);
+/// Sizes, both appearances' colours, the appearance to use, and the fonts.
+fn configure(ctx: &Context, appearance: &str) {
+    for palette in [&theme::DARK, &theme::LIGHT] {
+        let of = if palette.dark { egui::Theme::Dark } else { egui::Theme::Light };
+        ctx.style_mut_of(of, |style| {
+            classic_metrics(style);
+            style.visuals = theme::visuals(palette);
+        });
+    }
+    ctx.set_theme(theme::preference(appearance));
     let mut fonts = egui::FontDefinitions::default();
+    icons::install(&mut fonts);
     if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") {
         fonts.font_data.insert(
             "Segoe UI".into(),
@@ -4407,8 +4348,8 @@ fn configure(ctx: &Context) {
             .entry(egui::FontFamily::Proportional)
             .or_default()
             .insert(0, "Segoe UI".into());
-        ctx.set_fonts(fonts);
     }
+    ctx.set_fonts(fonts);
 }
 
 // Automated real-window capture and codec checks use isolated review/settings
@@ -4589,7 +4530,7 @@ impl PhotoApp {
                     }
                     18 => {
                         self.clear_filter();
-                        egui::Popup::open_id(ctx, Id::unique(MORE_POPUP));
+                        egui::Popup::open_id(ctx, Id::unique(VIEW_POPUP));
                     }
                     19 => {
                         // The filter search with rules as tokens and typed text.
@@ -4710,7 +4651,26 @@ impl PhotoApp {
                             self.select(active);
                         }
                     }
+                    34..=36 => {
+                        // The File menu, and the zoom menu in the folder view
+                        // and on the photo view's toolbar.
+                        egui::Popup::close_all(ctx);
+                        self.selection.clear();
+                        self.settings.preferences.gps_markers = false;
+                        self.browser();
+                        let popup = match mode {
+                            34 => FILE_POPUP,
+                            35 => BAR_ZOOM_POPUP,
+                            _ => {
+                                self.focus();
+                                self.settings.preferences.show_ribbon = true;
+                                ISLAND_ZOOM_POPUP
+                            }
+                        };
+                        egui::Popup::open_id(ctx, Id::unique(popup));
+                    }
                     _ => {
+                        egui::Popup::close_all(ctx);
                         let _ = std::fs::write(
                             cap.output.join("verification.json"),
                             serde_json::to_vec_pretty(&cap.records).unwrap(),
@@ -4771,7 +4731,7 @@ impl PhotoApp {
             let settle_ms = match cap.step - photos {
                 2 | 3 | 10 => 1700,
                 // The metadata index feeds the search, the slider and the calendar.
-                17 | 19 | 21 | 24 | 25 | 26 => 1200,
+                17 | 19 | 21 | 24 | 25 | 26 | 36 => 1200,
                 27..=30 | 33 => 1500,
                 // Street tiles come over the internet.
                 31 => 6000,
@@ -4811,7 +4771,7 @@ impl PhotoApp {
                     "shortcut-editor",
                     "browser-rated",
                     "filter-editor-number",
-                    "bar-more-menu",
+                    "bar-view-menu",
                     "filter-search",
                     "filter-presets",
                     "filter-editor-date",
@@ -4827,6 +4787,9 @@ impl PhotoApp {
                     "map-streets",
                     "filmstrip-large",
                     "filmstrip-selection",
+                    "bar-file-menu",
+                    "bar-zoom-menu",
+                    "viewer-zoom-menu",
                 ];
                 let mode = modes[cap.step - photos];
                 cap.records.push(serde_json::json!({"mode":mode,"ok":true,"focused":self.focused,"fullscreen":self.fullscreen,"show_ribbon":self.settings.preferences.show_ribbon,"island":self.chrome_rect.map(|r|[r.left(),r.top(),r.width(),r.height()]),"canvas":[self.canvas_rect.left(),self.canvas_rect.top(),self.canvas_rect.width(),self.canvas_rect.height()]}));

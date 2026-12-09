@@ -8,7 +8,7 @@
 //! (Backspace/Delete), paused (Space) or edited (Enter) without touching the
 //! others. Backspace in the empty box removes the last rule.
 
-use super::filter_bar::{Outcome, TEXT, rule_chip};
+use super::filter_bar::{Outcome, rule_chip};
 use super::*;
 use crate::filters::{Kind, Rule, Suggestion, field_kind, field_label, suggest, suggest_in_field};
 use crate::lang::t;
@@ -29,27 +29,27 @@ enum Item {
 fn row(ui: &mut egui::Ui, label: &str, detail: &str, highlighted: bool, accent: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.), Sense::click());
     if highlighted {
-        ui.painter().rect_filled(rect, 6., translucent(213, 160, 121, 34));
+        ui.painter().rect_filled(rect, 6., pal().accent_tint(34));
     } else if response.hovered() {
-        ui.painter().rect_filled(rect, 6., white_alpha(12));
+        ui.painter().rect_filled(rect, 6., pal().tint(12));
     }
-    let detail_galley = ui.painter().layout_no_wrap(detail.to_owned(), FontId::proportional(11.), MUTED);
+    let detail_galley = ui.painter().layout_no_wrap(detail.to_owned(), FontId::proportional(11.), pal().muted);
     let mut job = egui::text::LayoutJob::simple_singleline(
         label.to_owned(),
         FontId::proportional(13.),
-        if accent { ACCENT } else { TEXT },
+        if accent { pal().accent } else { pal().text },
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - detail_galley.size().x - 34.);
     let label_galley = ui.painter().layout_job(job);
     ui.painter().galley(
         egui::pos2(rect.left() + 10., rect.center().y - label_galley.size().y / 2.),
         label_galley,
-        TEXT,
+        pal().text,
     );
     ui.painter().galley(
         egui::pos2(rect.right() - 10. - detail_galley.size().x, rect.center().y - detail_galley.size().y / 2.),
         detail_galley,
-        MUTED,
+        pal().muted,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     response
@@ -384,7 +384,7 @@ impl PhotoApp {
                         self.fui.focus_query = true;
                     }
                 }
-                let count_galley = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(11.), MUTED);
+                let count_galley = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(11.), pal().muted);
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.fui.query)
                         .id(Id::unique(QUERY_ID))
@@ -394,7 +394,7 @@ impl PhotoApp {
                         .desired_width(ui.available_width() - count_galley.size().x - 16.),
                 );
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(count).size(11.).color(MUTED));
+                    ui.label(RichText::new(count).size(11.).color(pal().muted));
                 });
                 response
             })
@@ -427,7 +427,7 @@ impl PhotoApp {
             return;
         }
         if items.is_empty() {
-            ui.label(RichText::new(t("palette.nothing")).size(11.).color(MUTED));
+            ui.label(RichText::new(t("palette.nothing")).size(11.).color(pal().muted));
             return;
         }
         let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);

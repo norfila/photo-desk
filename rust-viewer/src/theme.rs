@@ -1,22 +1,319 @@
-//! Colours shared by the whole app.
+//! Every colour of the app: one palette with a dark and a light set.
 //!
-//! The app's see-through colours were chosen with egui 0.31, which mixed them
-//! in linear light. egui now mixes in gamma space, where the same numbers come
-//! out far dimmer over a dark surface. `white_alpha` and `translucent` keep the
-//! chosen look: they give the colour the old mixing produced.
+//! Code that draws asks `pal()` for a colour by what it is for (`text`,
+//! `muted`, `accent`, ...), never for a number. Which set is in use follows
+//! Windows or the preference; `follow` picks it at the start of each frame.
+//! Whatever lies on a photo (the floating toolbar, labels, the photo area
+//! itself) always uses the dark set: see `on_photo`.
+use std::cell::Cell;
+
 use eframe::egui::{
-    Color32,
+    self, Color32, Stroke,
     ecolor::{gamma_u8_from_linear_f32, linear_f32_from_gamma_u8},
 };
 
-/// White at this opacity (0 to 255).
-pub fn white_alpha(alpha: u8) -> Color32 {
+/// The colours of one appearance.
+pub struct Palette {
+    pub dark: bool,
+    /// The window behind everything: filmstrip, filter bar.
+    pub window: Color32,
+    /// Surfaces that sit on the window: top bar, information panel, cards, dialogs.
+    pub raised: Color32,
+    /// Recessed areas: the frame a thumbnail sits in, the histogram.
+    pub well: Color32,
+    /// Fields, dropdowns and checkboxes, and the same hovered and pressed.
+    pub control: Color32,
+    pub control_hover: Color32,
+    pub control_active: Color32,
+    /// Buttons, and the same hovered and pressed.
+    pub button: Color32,
+    pub button_hover: Color32,
+    pub button_active: Color32,
+    /// Selected text and selected rows in lists.
+    pub selection: Color32,
+    /// A thumbnail's cell: the photo shown, one of several selected, hovered.
+    pub thumb_selected: Color32,
+    pub thumb_marked: Color32,
+    pub thumb_hover: Color32,
+    /// The name under those thumbnails.
+    pub thumb_text_selected: Color32,
+    pub thumb_text_marked: Color32,
+    /// Text, from the strongest to the weakest.
+    pub text_strong: Color32,
+    pub text: Color32,
+    pub text_soft: Color32,
+    pub muted: Color32,
+    pub dim: Color32,
+    /// Icons and text of controls that cannot be used right now.
+    pub disabled: Color32,
+    /// Marks that are there but not set: an unlit star, a slider's track.
+    pub faint: Color32,
+    /// The app's one accent: the selected state, links between a control and its value.
+    pub accent: Color32,
+    /// A button filled with the accent, and the text on it.
+    pub accent_fill: Color32,
+    pub on_accent: Color32,
+    /// Flags.
+    pub pick: Color32,
+    pub reject: Color32,
+    /// The built-in map.
+    pub map_ocean: Color32,
+    pub map_land: Color32,
+    pub map_border: Color32,
+    /// Bars and columns in Statistics.
+    pub chart_bar: Color32,
+    /// Red, green and blue curves of the histogram.
+    pub histogram: [Color32; 3],
+    /// What a see-through accent is mixed from (see `accent_tint`).
+    accent_wash: [u8; 3],
+}
+
+pub static DARK: Palette = Palette {
+    dark: true,
+    window: Color32::from_rgb(27, 29, 33),
+    raised: Color32::from_rgb(30, 32, 36),
+    well: Color32::from_rgb(17, 19, 21),
+    control: Color32::from_rgb(38, 41, 47),
+    control_hover: Color32::from_rgb(48, 52, 59),
+    control_active: Color32::from_rgb(70, 54, 42),
+    button: Color32::from_rgb(60, 60, 60),
+    button_hover: Color32::from_rgb(70, 70, 70),
+    button_active: Color32::from_rgb(55, 55, 55),
+    selection: Color32::from_rgb(67, 50, 38),
+    thumb_selected: Color32::from_rgb(48, 43, 39),
+    thumb_marked: Color32::from_rgb(42, 39, 36),
+    thumb_hover: Color32::from_rgb(40, 45, 51),
+    thumb_text_selected: Color32::from_rgb(239, 219, 202),
+    thumb_text_marked: Color32::from_rgb(214, 200, 188),
+    text_strong: Color32::from_rgb(235, 237, 241),
+    text: Color32::from_rgb(220, 224, 231),
+    text_soft: Color32::from_rgb(170, 177, 188),
+    muted: Color32::from_rgb(143, 150, 161),
+    dim: Color32::from_rgb(112, 120, 133),
+    disabled: Color32::from_rgb(80, 85, 94),
+    faint: Color32::from_rgb(70, 76, 87),
+    accent: Color32::from_rgb(213, 160, 121),
+    accent_fill: Color32::from_rgb(213, 160, 121),
+    on_accent: Color32::from_rgb(32, 25, 20),
+    pick: Color32::from_rgb(146, 200, 161),
+    reject: Color32::from_rgb(219, 150, 147),
+    map_ocean: Color32::from_rgb(22, 27, 34),
+    map_land: Color32::from_rgb(47, 53, 61),
+    map_border: Color32::from_rgb(76, 84, 96),
+    chart_bar: Color32::from_rgb(120, 128, 140),
+    histogram: [
+        Color32::from_rgb(220, 121, 121),
+        Color32::from_rgb(130, 189, 146),
+        Color32::from_rgb(128, 159, 214),
+    ],
+    accent_wash: [213, 160, 121],
+};
+
+pub static LIGHT: Palette = Palette {
+    dark: false,
+    window: Color32::from_rgb(243, 244, 246),
+    raised: Color32::from_rgb(251, 251, 252),
+    well: Color32::from_rgb(226, 228, 232),
+    control: Color32::from_rgb(234, 236, 240),
+    control_hover: Color32::from_rgb(224, 227, 232),
+    control_active: Color32::from_rgb(241, 223, 208),
+    button: Color32::from_rgb(230, 232, 237),
+    button_hover: Color32::from_rgb(219, 222, 228),
+    button_active: Color32::from_rgb(207, 211, 218),
+    selection: Color32::from_rgb(246, 226, 209),
+    thumb_selected: Color32::from_rgb(245, 229, 216),
+    thumb_marked: Color32::from_rgb(246, 238, 231),
+    thumb_hover: Color32::from_rgb(231, 234, 239),
+    thumb_text_selected: Color32::from_rgb(110, 60, 22),
+    thumb_text_marked: Color32::from_rgb(126, 82, 48),
+    text_strong: Color32::from_rgb(17, 19, 23),
+    text: Color32::from_rgb(31, 35, 41),
+    text_soft: Color32::from_rgb(70, 77, 88),
+    muted: Color32::from_rgb(94, 101, 113),
+    dim: Color32::from_rgb(118, 125, 137),
+    disabled: Color32::from_rgb(174, 179, 188),
+    faint: Color32::from_rgb(198, 202, 209),
+    accent: Color32::from_rgb(150, 88, 40),
+    accent_fill: Color32::from_rgb(166, 100, 50),
+    on_accent: Color32::from_rgb(255, 255, 255),
+    pick: Color32::from_rgb(40, 122, 70),
+    reject: Color32::from_rgb(186, 58, 54),
+    map_ocean: Color32::from_rgb(205, 219, 232),
+    map_land: Color32::from_rgb(242, 241, 236),
+    map_border: Color32::from_rgb(160, 170, 182),
+    chart_bar: Color32::from_rgb(150, 157, 168),
+    histogram: [
+        Color32::from_rgb(200, 80, 80),
+        Color32::from_rgb(66, 148, 92),
+        Color32::from_rgb(70, 110, 190),
+    ],
+    accent_wash: [196, 120, 60],
+};
+
+impl Palette {
+    /// A see-through layer that sets a surface apart: hover, pressed, a row's
+    /// background, a hairline. `strength` (0 to 255) is the scale the dark set
+    /// was tuned on; it lightens a dark surface and darkens a light one.
+    pub fn tint(&self, strength: u8) -> Color32 {
+        if self.dark {
+            white_alpha(strength)
+        } else {
+            Color32::from_black_alpha((f32::from(strength) * 1.6).min(255.) as u8)
+        }
+    }
+    /// The accent as a see-through layer, for selected and lit backgrounds.
+    pub fn accent_tint(&self, strength: u8) -> Color32 {
+        let [r, g, b] = self.accent_wash;
+        self.wash(Color32::from_rgb(r, g, b), strength)
+    }
+    /// Any colour as a see-through layer of this strength (0 to 255).
+    pub fn wash(&self, color: Color32, strength: u8) -> Color32 {
+        if self.dark {
+            translucent(color.r(), color.g(), color.b(), strength)
+        } else {
+            let opacity = (f32::from(strength) * 1.3).min(255.) as u8;
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), opacity)
+        }
+    }
+}
+
+thread_local! {
+    static CURRENT: Cell<&'static Palette> = const { Cell::new(&DARK) };
+}
+
+/// The palette in use where this is called.
+pub fn pal() -> &'static Palette {
+    CURRENT.with(Cell::get)
+}
+
+/// Use the palette of the appearance the window has this frame.
+pub fn follow(ctx: &egui::Context) {
+    let palette = match ctx.theme() {
+        egui::Theme::Dark => &DARK,
+        egui::Theme::Light => &LIGHT,
+    };
+    CURRENT.with(|current| current.set(palette));
+}
+
+/// Draw with the dark set, whatever the window's appearance: for everything
+/// that lies on a photo. `ui`'s own widgets (labels, buttons, menus' buttons)
+/// become dark with it.
+pub fn on_photo<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let outer = CURRENT.with(|current| current.replace(&DARK));
+    let result = if outer.dark {
+        draw(ui)
+    } else {
+        ui.scope(|ui| {
+            ui.style_mut().visuals = visuals(&DARK);
+            draw(ui)
+        })
+        .inner
+    };
+    CURRENT.with(|current| current.set(outer));
+    result
+}
+
+/// The appearance named in the preferences: "light", "dark", anything else follows Windows.
+pub fn preference(name: &str) -> egui::ThemePreference {
+    match name {
+        "light" => egui::ThemePreference::Light,
+        "dark" => egui::ThemePreference::Dark,
+        _ => egui::ThemePreference::System,
+    }
+}
+
+/// egui's own widget colours for a palette.
+pub fn visuals(palette: &Palette) -> egui::Visuals {
+    let mut visuals = if palette.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    visuals.panel_fill = palette.window;
+    visuals.window_fill = palette.raised;
+    visuals.window_corner_radius = 6.into();
+    visuals.selection.bg_fill = palette.selection;
+    visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
+    visuals.weak_text_color = Some(if palette.dark { Color32::from_gray(83) } else { palette.disabled });
+    visuals.handle_shape = egui::style::HandleShape::Circle;
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.corner_radius = 2.into();
+    widgets.inactive.corner_radius = 2.into();
+    widgets.inactive.bg_fill = palette.control;
+    widgets.inactive.weak_bg_fill = palette.button;
+    widgets.hovered.corner_radius = 3.into();
+    widgets.hovered.bg_fill = palette.control_hover;
+    widgets.hovered.weak_bg_fill = palette.button_hover;
+    widgets.hovered.expansion = 1.;
+    widgets.active.corner_radius = 2.into();
+    widgets.active.bg_fill = palette.control_active;
+    widgets.active.weak_bg_fill = palette.button_active;
+    widgets.active.expansion = 1.;
+    widgets.open.corner_radius = 2.into();
+    if palette.dark {
+        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_gray(180));
+        widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::from_gray(240));
+    } else {
+        widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, palette.text_soft);
+        widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, palette.faint);
+        // On a light surface a field or a box is only seen by its outline.
+        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette.faint);
+        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, palette.disabled);
+        widgets.active.bg_stroke = Stroke::new(1.0_f32, palette.accent);
+        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, palette.text);
+        widgets.hovered.fg_stroke = Stroke::new(1.5_f32, palette.text_strong);
+        widgets.active.fg_stroke = Stroke::new(1.5_f32, palette.text_strong);
+    }
+    visuals
+}
+
+// Fixed colours: what lies on a photo or on map tiles has to read on any
+// picture, so it does not change with the appearance.
+
+/// Tint for drawing a picture as it is.
+pub const NO_TINT: Color32 = Color32::WHITE;
+/// The photo area when the saved background colour cannot be read.
+pub const PHOTO_BACKGROUND: Color32 = Color32::from_rgb(18, 20, 22);
+/// The floating toolbar over a photo.
+pub fn island_fill() -> Color32 {
+    translucent(24, 26, 30, 244)
+}
+/// Shadow under the floating toolbar.
+pub const ISLAND_SHADOW: Color32 = Color32::from_black_alpha(100);
+/// Backing of a label on a photo or on the map, and its text.
+pub const LABEL_SCRIM: Color32 = Color32::from_black_alpha(180);
+pub const LABEL_SCRIM_SOFT: Color32 = Color32::from_black_alpha(150);
+pub const LABEL_TEXT: Color32 = Color32::from_rgb(211, 211, 211);
+pub const LABEL_TEXT_STRONG: Color32 = Color32::WHITE;
+/// A thumbnail held back from the filter is dimmed with this.
+pub fn held_veil() -> Color32 {
+    let window = pal().window;
+    if pal().dark {
+        translucent(window.r(), window.g(), window.b(), 150)
+    } else {
+        Color32::from_rgba_unmultiplied(window.r(), window.g(), window.b(), 150)
+    }
+}
+/// The "has a position" badge on a thumbnail: backing, pin, the pin's hole.
+pub const BADGE_SCRIM: Color32 = Color32::from_black_alpha(170);
+pub const BADGE_PIN: Color32 = Color32::from_rgb(236, 230, 222);
+pub const BADGE_HOLE: Color32 = Color32::from_rgb(40, 40, 42);
+/// Markers on the map: fill, the same hovered, outline and count, the ring
+/// around the shown photo's marker, the route between them.
+pub const MARKER: Color32 = Color32::from_rgb(213, 160, 121);
+pub const MARKER_HOVER: Color32 = Color32::from_rgb(236, 190, 156);
+pub const MARKER_OUTLINE: Color32 = Color32::from_rgb(20, 22, 26);
+pub const MARKER_RING: Color32 = Color32::WHITE;
+pub fn route() -> Color32 {
+    translucent(213, 160, 121, 170)
+}
+
+/// White at this opacity (0 to 255), as egui 0.31 mixed it: the dark set's
+/// see-through layers were chosen with that mixing, which comes out far
+/// brighter over a dark surface than today's.
+fn white_alpha(alpha: u8) -> Color32 {
     let value = gamma_u8_from_linear_f32(f32::from(alpha) / 255.);
     Color32::from_rgba_premultiplied(value, value, value, alpha)
 }
 
-/// The colour `r`, `g`, `b` at this opacity (0 to 255).
-pub fn translucent(r: u8, g: u8, b: u8, alpha: u8) -> Color32 {
+/// The colour `r`, `g`, `b` at this opacity (0 to 255), mixed the same way.
+fn translucent(r: u8, g: u8, b: u8, alpha: u8) -> Color32 {
     match alpha {
         0 => Color32::TRANSPARENT,
         255 => Color32::from_rgb(r, g, b),
@@ -38,14 +335,77 @@ mod tests {
     fn see_through_colours_match_the_look_they_were_chosen_with() {
         for (alpha, value) in [(10, 56), (22, 83), (34, 102), (128, 188)] {
             assert_eq!(white_alpha(alpha).to_array(), [value, value, value, alpha]);
+            assert_eq!(DARK.tint(alpha), white_alpha(alpha));
         }
         assert_eq!(white_alpha(255), Color32::WHITE);
         assert_eq!(white_alpha(0), Color32::TRANSPARENT);
-        assert_eq!(translucent(213, 160, 121, 40).to_array(), [91, 66, 48, 40]);
-        assert_eq!(translucent(213, 160, 121, 170).to_array(), [178, 133, 100, 170]);
+        assert_eq!(DARK.accent_tint(40).to_array(), [91, 66, 48, 40]);
+        assert_eq!(route().to_array(), [178, 133, 100, 170]);
         assert_eq!(translucent(27, 29, 33, 150).to_array(), [19, 20, 24, 150]);
-        assert_eq!(translucent(24, 26, 30, 244).to_array(), [23, 25, 29, 244]);
+        assert_eq!(island_fill().to_array(), [23, 25, 29, 244]);
         assert_eq!(translucent(1, 2, 3, 255), Color32::from_rgb(1, 2, 3));
         assert_eq!(translucent(1, 2, 3, 0), Color32::TRANSPARENT);
+    }
+
+    /// WCAG contrast ratio between two opaque colours.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let luminance = |c: Color32| {
+            0.2126 * linear_f32_from_gamma_u8(c.r())
+                + 0.7152 * linear_f32_from_gamma_u8(c.g())
+                + 0.0722 * linear_f32_from_gamma_u8(c.b())
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Text has to be readable on every surface it is written on, in both sets.
+    #[test]
+    fn text_is_readable_on_its_surfaces_in_both_appearances() {
+        for palette in [&DARK, &LIGHT] {
+            let name = if palette.dark { "dark" } else { "light" };
+            for (surface_name, surface) in [("window", palette.window), ("raised", palette.raised)] {
+                for (text_name, text, least) in [
+                    ("text_strong", palette.text_strong, 7.),
+                    ("text", palette.text, 7.),
+                    ("text_soft", palette.text_soft, 4.5),
+                    ("muted", palette.muted, 4.5),
+                    ("accent", palette.accent, 4.5),
+                    ("pick", palette.pick, 4.5),
+                    ("reject", palette.reject, 4.5),
+                    // Secondary marks, not body text: the 3:1 of large text and graphics.
+                    ("dim", palette.dim, 3.),
+                ] {
+                    let ratio = contrast(text, surface);
+                    assert!(ratio >= least, "{name}: {text_name} on {surface_name} is {ratio:.2}, needs {least}");
+                }
+            }
+            let ratio = contrast(palette.on_accent, palette.accent_fill);
+            assert!(ratio >= 4.5, "{name}: text on an accent button is {ratio:.2}");
+            for (cell_name, cell, text) in [
+                ("selected", palette.thumb_selected, palette.thumb_text_selected),
+                ("marked", palette.thumb_marked, palette.thumb_text_marked),
+            ] {
+                let ratio = contrast(text, cell);
+                assert!(ratio >= 4.5, "{name}: name under a {cell_name} thumbnail is {ratio:.2}");
+            }
+        }
+    }
+
+    /// Hover and selection layers must stay see-through and must not wash a
+    /// light surface out to white or a dark one to black.
+    #[test]
+    fn see_through_layers_move_a_surface_the_right_way() {
+        let over = |layer: Color32, surface: Color32| {
+            let keep = 1. - f32::from(layer.a()) / 255.;
+            let mix = |top: u8, under: u8| (f32::from(top) + f32::from(under) * keep).round().min(255.) as u8;
+            Color32::from_rgb(mix(layer.r(), surface.r()), mix(layer.g(), surface.g()), mix(layer.b(), surface.b()))
+        };
+        for strength in [6, 14, 18, 30] {
+            assert!(over(DARK.tint(strength), DARK.raised).g() > DARK.raised.g());
+            let light = over(LIGHT.tint(strength), LIGHT.raised);
+            assert!(light.g() < LIGHT.raised.g() && light.g() > 180, "{strength}: {light:?}");
+        }
+        let selected = over(LIGHT.accent_tint(40), LIGHT.raised);
+        assert!(selected.r() > selected.b() + 10 && selected.r() < 250, "a warm, visible wash: {selected:?}");
     }
 }

@@ -72,6 +72,10 @@ $licenses = Join-Path $output 'licenses'
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $codecAssets 'licenses') -Directory |
     Copy-Item -Destination $licenses -Recurse -Force
+# The icon font is compiled into the program; its licence text travels with it.
+$iconLicenses = Join-Path $licenses 'tabler-icons'
+New-Item -ItemType Directory -Path $iconLicenses -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $rustProject 'assets\icons\LICENSE') -Destination $iconLicenses -Force
 # Include applicable upstream texts for every locked Cargo dependency of the Windows build.
 $metadata = (& $cargo metadata --format-version 1 --locked --offline --filter-platform $rustHost --manifest-path $manifest | ConvertFrom-Json)
 if ($LASTEXITCODE -ne 0) { throw 'Could not collect Cargo dependency licenses.' }

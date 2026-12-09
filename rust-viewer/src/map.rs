@@ -11,9 +11,6 @@ use crate::filters::{Area, Rule, coordinates};
 use crate::tiles::{TileKey, TileLoader, TileSource};
 use crate::world::{self, MapView};
 
-const OCEAN: Color32 = Color32::from_rgb(22, 27, 34);
-const LAND: Color32 = Color32::from_rgb(47, 53, 61);
-const BORDER: Color32 = Color32::from_rgb(76, 84, 96);
 const MARKER_CELL: f32 = 38.;
 /// Online map tiles kept on the graphics card.
 const TILE_TEXTURES: usize = 256;
@@ -193,7 +190,7 @@ impl PhotoApp {
         }
 
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 0., OCEAN);
+        painter.rect_filled(area, 0., pal().map_ocean);
         self.paint_land(&painter, area, &ctx);
         let online = match self.settings.preferences.map_layer.as_str() {
             "streets" => Some(TileSource::Streets),
@@ -203,7 +200,7 @@ impl PhotoApp {
         let online_down = online.is_some_and(|source| self.paint_tiles(&painter, area, &ctx, source));
         if online.is_none() {
             for line in world::outlines(&self.map.view, area, 1.5) {
-                painter.add(egui::Shape::closed_line(line, Stroke::new(0.8_f32, BORDER)));
+                painter.add(egui::Shape::closed_line(line, Stroke::new(0.8_f32, pal().map_border)));
             }
         }
 
@@ -217,7 +214,7 @@ impl PhotoApp {
             order.sort_by_key(|&i| taken(i));
             painter.add(egui::Shape::line(
                 order.iter().map(|&i| screen[i]).collect(),
-                Stroke::new(1.6_f32, translucent(213, 160, 121, 170)),
+                Stroke::new(1.6_f32, theme::route()),
             ));
         }
 
@@ -232,17 +229,17 @@ impl PhotoApp {
             let current = cluster.members.iter().any(|&i| Some(&located[i].path) == self.current.as_ref());
             let is_hovered = hovered.is_some_and(|h| h.at == cluster.at);
             if current {
-                painter.circle_stroke(cluster.at, r + 3.5, Stroke::new(2.0_f32, Color32::WHITE));
+                painter.circle_stroke(cluster.at, r + 3.5, Stroke::new(2.0_f32, theme::MARKER_RING));
             }
-            let fill = if is_hovered { Color32::from_rgb(236, 190, 156) } else { ACCENT };
-            painter.circle(cluster.at, r, fill, Stroke::new(1.5_f32, Color32::from_rgb(20, 22, 26)));
+            let fill = if is_hovered { theme::MARKER_HOVER } else { theme::MARKER };
+            painter.circle(cluster.at, r, fill, Stroke::new(1.5_f32, theme::MARKER_OUTLINE));
             if cluster.members.len() > 1 {
                 painter.text(
                     cluster.at,
                     egui::Align2::CENTER_CENTER,
                     lang::count(cluster.members.len()),
                     FontId::proportional(11.),
-                    Color32::from_rgb(20, 22, 26),
+                    theme::MARKER_OUTLINE,
                 );
             }
         }
@@ -259,11 +256,11 @@ impl PhotoApp {
                 if members.len() == 1 {
                     ui.label(RichText::new(file_name(&members[0])).strong());
                     if let Some(date) = self.metadata.get(&members[0]).and_then(|m| m.get("captured_at")) {
-                        ui.label(RichText::new(crate::filters::value_label("captured_at", date)).color(MUTED));
+                        ui.label(RichText::new(crate::filters::value_label("captured_at", date)).color(pal().muted));
                     }
                 } else {
                     ui.label(RichText::new(tn("filter.photos", members.len())).strong());
-                    ui.label(RichText::new(t("map.zoom_in")).color(MUTED));
+                    ui.label(RichText::new(t("map.zoom_in")).color(pal().muted));
                 }
             });
         }
@@ -304,16 +301,16 @@ impl PhotoApp {
         // The box being drawn.
         if let (Some(start), Some(now)) = (self.map.box_start, pointer.or(ctx.input(|i| i.pointer.hover_pos()))) {
             let rect = Rect::from_two_pos(start, now);
-            painter.rect_filled(rect, 0., translucent(213, 160, 121, 30));
-            painter.rect_stroke(rect, 0., Stroke::new(1.2_f32, ACCENT), egui::StrokeKind::Inside);
+            painter.rect_filled(rect, 0., pal().accent_tint(30));
+            painter.rect_stroke(rect, 0., Stroke::new(1.2_f32, pal().accent), egui::StrokeKind::Inside);
         }
 
         if located.is_empty() {
             let message = if self.meta_done < self.meta_total { t("map.reading") } else { t("map.none") };
-            let galley = painter.layout_no_wrap(message.to_owned(), FontId::proportional(14.), Color32::from_rgb(210, 214, 221));
+            let galley = painter.layout_no_wrap(message.to_owned(), FontId::proportional(14.), theme::LABEL_TEXT);
             let bubble = Rect::from_center_size(area.center(), galley.size() + egui::vec2(28., 18.));
-            painter.rect_filled(bubble, 8., Color32::from_black_alpha(170));
-            painter.galley(bubble.center() - galley.size() / 2., galley, Color32::WHITE);
+            painter.rect_filled(bubble, 8., theme::LABEL_SCRIM);
+            painter.galley(bubble.center() - galley.size() / 2., galley, theme::LABEL_TEXT_STRONG);
         }
 
         // Controls in the top-left corner, credits in the bottom-right.
@@ -333,7 +330,7 @@ impl PhotoApp {
                                 &[("located", &lang::count(located.len())), ("total", &lang::count(self.visible.len()))],
                             ))
                             .size(11.)
-                            .color(MUTED),
+                            .color(pal().muted),
                         );
                         island_separator(ui);
                         if island_text(ui, "map-fit", t("map.fit"), 80., false).on_hover_text(t("map.fit_hint")).clicked() {
@@ -364,15 +361,15 @@ impl PhotoApp {
                         }
                     });
                     if online_down {
-                        ui.label(RichText::new(t("map.online_unavailable")).size(11.).color(MUTED));
+                        ui.label(RichText::new(t("map.online_unavailable")).size(11.).color(pal().muted));
                     }
                 });
             });
         let credit = online.map_or("Natural Earth", TileSource::attribution);
-        let galley = painter.layout_no_wrap(credit.to_owned(), FontId::proportional(10.), Color32::from_rgb(200, 204, 210));
+        let galley = painter.layout_no_wrap(credit.to_owned(), FontId::proportional(10.), theme::LABEL_TEXT);
         let credit_rect = Rect::from_min_size(area.max - galley.size() - egui::vec2(14., 8.), galley.size() + egui::vec2(10., 4.));
-        painter.rect_filled(credit_rect, 3., Color32::from_black_alpha(150));
-        painter.galley(credit_rect.min + egui::vec2(5., 2.), galley, Color32::WHITE);
+        painter.rect_filled(credit_rect, 3., theme::LABEL_SCRIM_SOFT);
+        painter.galley(credit_rect.min + egui::vec2(5., 2.), galley, theme::LABEL_TEXT_STRONG);
         if let Some(source) = online {
             let link = ui.interact(credit_rect, Id::unique("map-credit"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if link.clicked() {
@@ -429,7 +426,7 @@ impl PhotoApp {
         };
         let size_changed = self.map.land.as_ref().is_some_and(|(_, rect, _)| rect.size() != area.size());
         if stale && (!moving || self.map.land.is_none() || size_changed) {
-            let image = world::rasterize_land(&self.map.view, area, ctx.pixels_per_point(), LAND);
+            let image = world::rasterize_land(&self.map.view, area, ctx.pixels_per_point(), theme::NO_TINT);
             let texture = ctx.load_texture("map-land", image, TextureOptions::LINEAR);
             self.map.land = Some((self.map.view, area, texture));
         } else if stale {
@@ -442,7 +439,7 @@ impl PhotoApp {
                 texture.id(),
                 Rect::from_min_max(top_left, bottom_right),
                 Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
-                Color32::WHITE,
+                pal().map_land,
             );
         }
     }
@@ -494,7 +491,7 @@ impl PhotoApp {
             shown += 1;
             let rect = world::tile_rect(&map.view, area, level, x, y);
             if let Some(texture) = map.tile_textures.get(&key) {
-                painter.image(texture.id(), rect, full, Color32::WHITE);
+                painter.image(texture.id(), rect, full, theme::NO_TINT);
                 continue;
             }
             // A coarser tile, cut to this tile's part of it.
@@ -507,7 +504,7 @@ impl PhotoApp {
                     let n = f32::from(1u16 << up);
                     let (dx, dy) = ((x & ((1 << up) - 1)) as f32, (y & ((1 << up) - 1)) as f32);
                     let uv = Rect::from_min_size(egui::pos2(dx / n, dy / n), egui::vec2(1. / n, 1. / n));
-                    painter.image(texture.id(), rect, uv, Color32::WHITE);
+                    painter.image(texture.id(), rect, uv, theme::NO_TINT);
                     break;
                 }
             }

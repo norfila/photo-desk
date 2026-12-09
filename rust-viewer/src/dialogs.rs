@@ -3,7 +3,7 @@
 use crate::lang::t;
 use crate::persistence::ViewPreferences;
 use eframe::egui::{
-    self, Align, Button, Color32, DragValue, Grid, Layout, RichText, Vec2, Window,
+    self, Align, Button, DragValue, Grid, Layout, RichText, Vec2, Window,
 };
 
 pub enum Action {
@@ -63,7 +63,7 @@ impl Dialogs {
                     ui.label(
                         RichText::new(t("preferences.opening_hint"))
                             .small()
-                            .color(Color32::from_rgb(156, 163, 175)),
+                            .color(crate::theme::pal().muted),
                     );
                     ui.add_space(13.0);
                     ui.checkbox(
@@ -104,6 +104,30 @@ impl Dialogs {
                                         "fill".into(),
                                         t("preferences.sizing_fill"),
                                     );
+                                });
+                            ui.end_row();
+                            ui.label(t("preferences.appearance"));
+                            let appearances = [
+                                ("system", t("preferences.appearance_system")),
+                                ("light", t("preferences.appearance_light")),
+                                ("dark", t("preferences.appearance_dark")),
+                            ];
+                            egui::ComboBox::from_id_salt("appearance")
+                                .selected_text(
+                                    appearances
+                                        .iter()
+                                        .find(|(value, _)| *value == self.draft_preferences.appearance)
+                                        .map_or(appearances[0].1, |(_, label)| *label),
+                                )
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    for (value, label) in appearances {
+                                        ui.selectable_value(
+                                            &mut self.draft_preferences.appearance,
+                                            value.into(),
+                                            label,
+                                        );
+                                    }
                                 });
                             ui.end_row();
                             ui.label(t("preferences.background"));
@@ -203,7 +227,7 @@ impl Dialogs {
                             t("preferences.write_xmp_hint"),
                         )
                         .small()
-                        .color(Color32::from_rgb(156, 163, 175)),
+                        .color(crate::theme::pal().muted),
                     );
                     ui.add_space(6.0);
                     ui.checkbox(
@@ -215,7 +239,7 @@ impl Dialogs {
                             t("preferences.raw_develop_hint"),
                         )
                         .small()
-                        .color(Color32::from_rgb(156, 163, 175)),
+                        .color(crate::theme::pal().muted),
                     );
                     ui.add_space(10.0);
                     if ui.add(button(t("preferences.shortcuts"))).clicked() {
@@ -228,7 +252,7 @@ impl Dialogs {
                     ui.label(
                         RichText::new(t("preferences.windows_hint"))
                             .small()
-                            .color(Color32::from_rgb(156, 163, 175)),
+                            .color(crate::theme::pal().muted),
                     );
                     if ui.add(button(t("preferences.windows_setup"))).clicked() {
                         actions.push(Action::SetupDefaults);
@@ -240,7 +264,7 @@ impl Dialogs {
                     ui.label(
                         RichText::new(t("settings.transfer_hint"))
                             .small()
-                            .color(Color32::from_rgb(156, 163, 175)),
+                            .color(crate::theme::pal().muted),
                     );
                     ui.horizontal(|ui| {
                         if ui.add(button(t("settings.export"))).clicked() {
@@ -268,7 +292,7 @@ impl Dialogs {
                         ui.label(
                             RichText::new(concat!("Photo viewer ", env!("CARGO_PKG_VERSION")))
                                 .small()
-                                .color(Color32::from_rgb(156, 163, 175)),
+                                .color(crate::theme::pal().muted),
                         );
                         if ui
                             .link(RichText::new(t("preferences.licenses")).small())

@@ -417,7 +417,7 @@ impl PhotoApp {
             Rect::from_min_max(egui::pos2(middle + GAP / 2., area.min.y), area.max),
         ];
         ui.painter()
-            .rect_filled(Rect::from_x_y_ranges(middle - GAP / 2.0..=middle + GAP / 2., area.y_range()), 0., Color32::from_rgb(17, 19, 21));
+            .rect_filled(Rect::from_x_y_ranges(middle - GAP / 2.0..=middle + GAP / 2., area.y_range()), 0., pal().well);
         let photo_rects = panes.map(|pane| {
             Rect::from_min_max(pane.min, egui::pos2(pane.max.x, pane.max.y - LABEL_HEIGHT))
         });
@@ -477,13 +477,13 @@ impl PhotoApp {
                     paint_photo(ui.painter(), texture, rect, view);
                     if waiting {
                         let label = Rect::from_min_size(rect.min + egui::vec2(12., 12.), egui::vec2(114., 26.));
-                        ui.painter().rect_filled(label, 4., Color32::from_black_alpha(180));
+                        ui.painter().rect_filled(label, 4., theme::LABEL_SCRIM);
                         ui.painter().text(
                             label.center(),
                             egui::Align2::CENTER_CENTER,
                             t("canvas.loading_detail"),
                             FontId::proportional(11.),
-                            Color32::LIGHT_GRAY,
+                            theme::LABEL_TEXT,
                         );
                     }
                 }
@@ -493,7 +493,7 @@ impl PhotoApp {
                         egui::Align2::CENTER_CENTER,
                         if error.is_empty() { t("canvas.loading") } else { error.as_str() },
                         FontId::proportional(14.),
-                        MUTED,
+                        pal().muted,
                     );
                 }
             }
@@ -528,7 +528,7 @@ impl PhotoApp {
         ui.painter().rect_stroke(
             panes[index].shrink(1.),
             0.,
-            Stroke::new(1.5_f32, ACCENT),
+            Stroke::new(1.5_f32, pal().accent),
             egui::StrokeKind::Inside,
         );
     }
@@ -536,7 +536,7 @@ impl PhotoApp {
     fn compare_label(&self, ui: &egui::Ui, pane: Rect, side: Side, path: Option<&Path>, active: bool) {
         let strip = Rect::from_min_max(egui::pos2(pane.min.x, pane.max.y - LABEL_HEIGHT), pane.max);
         let painter = ui.painter();
-        painter.rect_filled(strip, 0., Color32::from_rgb(27, 29, 33));
+        painter.rect_filled(strip, 0., pal().window);
         let role = match side {
             Side::Select => t("compare.select"),
             Side::Candidate => t("compare.candidate"),
@@ -547,7 +547,7 @@ impl PhotoApp {
             egui::Align2::LEFT_CENTER,
             role,
             FontId::proportional(12.),
-            if active { ACCENT } else { Color32::from_rgb(220, 224, 231) },
+            if active { pal().accent } else { pal().text },
         );
         let Some(path) = path else {
             return;
@@ -562,25 +562,25 @@ impl PhotoApp {
                 egui::pos2(x - 4., y),
                 flag,
                 11.,
-                if flag == "pick" { PICK_COLOR } else { REJECT_COLOR },
+                if flag == "pick" { pal().pick } else { pal().reject },
             );
             x -= 22.;
         }
         for star in (0..5).rev() {
             let center = egui::pos2(x - 5., y);
             if star < rating {
-                paint_star(painter, center, 5., ACCENT);
+                paint_star(painter, center, 5., pal().accent);
             } else {
-                painter.circle_filled(center, 1.2, Color32::from_rgb(77, 85, 97));
+                painter.circle_filled(center, 1.2, pal().faint);
             }
             x -= 13.;
         }
         let name_left = role_rect.right() + 10.;
         let room = (x - 12. - name_left).max(0.);
-        let mut job = egui::text::LayoutJob::simple_singleline(file_name(path), FontId::proportional(11.), MUTED);
+        let mut job = egui::text::LayoutJob::simple_singleline(file_name(path), FontId::proportional(11.), pal().muted);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         let galley = painter.layout_job(job);
-        painter.galley(egui::pos2(name_left, y - galley.size().y / 2.), galley, MUTED);
+        painter.galley(egui::pos2(name_left, y - galley.size().y / 2.), galley, pal().muted);
     }
 
     /// Compare's controls in the folder toolbar, after the Compare button:

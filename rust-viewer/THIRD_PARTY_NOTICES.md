@@ -17,6 +17,14 @@ Applicable license texts and the exact Cargo dependency inventory are in `licens
 | GCC runtime / winpthreads | Native libheif dependency support | https://gcc.gnu.org/ and https://www.mingw-w64.org/ |
 | Microsoft Visual C++ runtime | Native LibRaw binary support | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 
+## Icons
+
+The interface icons are Tabler Icons 3.56.0 (https://tabler.io/icons, MIT License,
+Copyright (c) 2020-2026 Paweł Kuna). Only the icons the viewer shows are built in:
+`scripts/subset-icons.py` cuts the ones named in `assets/icons/icons.txt` out of the
+Tabler icon font. The licence text is in `assets/icons/LICENSE` and ships under
+`licenses/tabler-icons`.
+
 ## Map data
 
 The built-in world map is made with Natural Earth country outlines

@@ -1,0 +1,28 @@
+# The Tabler icons the app uses, by their Tabler name, one per line.
+# After changing this list, run scripts/subset-icons.py (see its header) and
+# give the new icon its code point in rust-viewer/src/icons.rs.
+arrow-left
+chevron-left
+chevron-right
+chevron-down
+minus
+plus
+rotate-clockwise
+info-circle
+maximize
+minimize
+pinned
+player-play
+player-pause
+filter
+check
+trash
+pencil
+columns-2
+arrows-exchange
+arrow-bar-to-left
+lock
+lock-open
+chart-bar
+map-pin
+photo

@@ -12,8 +12,6 @@ use crate::filters::{
 use crate::lang::{self, t, tf, tn};
 use crate::presets::{Entry, ImportPlan};
 
-pub(super) const TEXT: Color32 = Color32::from_rgb(220, 224, 231);
-const DIM: Color32 = Color32::from_rgb(112, 120, 133);
 const EDITOR_WIDTH: f32 = 348.;
 
 /// Everything the filter's interface remembers between frames.
@@ -79,15 +77,15 @@ fn icon_toggle(ui: &mut egui::Ui, selected: bool, tint: Color32, paint: impl FnO
         ui.painter().rect_filled(
             rect.shrink(1.),
             6.,
-            if selected { tint.gamma_multiply(0.16) } else { white_alpha(14) },
+            if selected { tint.gamma_multiply(0.16) } else { pal().tint(14) },
         );
     }
     let color = if selected {
         tint
     } else if response.hovered() {
-        Color32::from_rgb(170, 177, 188)
+        pal().text_soft
     } else {
-        DIM
+        pal().dim
     };
     paint(ui.painter(), rect.center(), color);
     response
@@ -110,11 +108,11 @@ pub(super) fn rule_chip(ui: &mut egui::Ui, key: &str, parts: &Parts, selected: b
         ui.painter().layout_job(job)
     };
     let (field_color, op_color, value_color) = if dim {
-        (DIM, DIM, DIM)
+        (pal().dim, pal().dim, pal().dim)
     } else if selected {
-        (ACCENT, ACCENT, ACCENT)
+        (pal().accent, pal().accent, pal().accent)
     } else {
-        (Color32::from_rgb(170, 177, 188), ACCENT, TEXT)
+        (pal().text_soft, pal().accent, pal().text)
     };
     let field = layout(ui, &parts.field, field_color, 170.);
     let op = layout(ui, &parts.op, op_color, 120.);
@@ -134,16 +132,16 @@ pub(super) fn rule_chip(ui: &mut egui::Ui, key: &str, parts: &Parts, selected: b
     let close = ui.interact(close_rect, ui.make_persistent_id((key, "close")), Sense::click());
     let hovered = body.hovered() || op_response.hovered();
     let fill = if selected {
-        translucent(213, 160, 121, if hovered { 60 } else { 40 })
+        pal().accent_tint(if hovered { 60 } else { 40 })
     } else if hovered {
-        white_alpha(26)
+        pal().tint(26)
     } else {
-        white_alpha(14)
+        pal().tint(14)
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 13., fill);
     if op_response.hovered() {
-        painter.rect_filled(op_rect.shrink2(egui::vec2(0., 4.)), 4., white_alpha(26));
+        painter.rect_filled(op_rect.shrink2(egui::vec2(0., 4.)), 4., pal().tint(26));
     }
     let mut x = rect.left() + 11.;
     let baseline = |height: f32| rect.center().y - height / 2.;
@@ -161,14 +159,14 @@ pub(super) fn rule_chip(ui: &mut egui::Ui, key: &str, parts: &Parts, selected: b
         // A paused rule is struck through.
         painter.line_segment(
             [egui::pos2(rect.left() + 10., rect.center().y), egui::pos2(x + 1., rect.center().y)],
-            Stroke::new(1.0_f32, DIM),
+            Stroke::new(1.0_f32, pal().dim),
         );
     }
     let mark = egui::pos2(close_rect.center().x - 2., close_rect.center().y);
     if close.hovered() {
-        painter.circle_filled(mark, 8., white_alpha(28));
+        painter.circle_filled(mark, 8., pal().tint(28));
     }
-    let stroke = Stroke::new(1.3_f32, if dim { DIM } else { value_color });
+    let stroke = Stroke::new(1.3_f32, if dim { pal().dim } else { value_color });
     for (a, b) in [((-3., -3.), (3., 3.)), ((-3., 3.), (3., -3.))] {
         painter.line_segment([mark + egui::vec2(a.0, a.1), mark + egui::vec2(b.0, b.1)], stroke);
     }
@@ -185,11 +183,11 @@ fn switch(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(36., 28.), if enabled { Sense::click() } else { Sense::hover() });
     let track = Rect::from_center_size(rect.center(), egui::vec2(28., 15.));
     let (fill, knob) = if !enabled {
-        (white_alpha(10), Color32::from_rgb(80, 85, 94))
+        (pal().tint(10), pal().disabled)
     } else if on {
-        (translucent(213, 160, 121, 90), ACCENT)
+        (pal().accent_tint(90), pal().accent)
     } else {
-        (white_alpha(if response.hovered() { 34 } else { 22 }), Color32::from_rgb(170, 177, 188))
+        (pal().tint(if response.hovered() { 34 } else { 22 }), pal().text_soft)
     };
     ui.painter().rect_filled(track, 7.5, fill);
     let x = if on && enabled { track.right() - 7.5 } else { track.left() + 7.5 };
@@ -354,7 +352,7 @@ impl PhotoApp {
         egui::Panel::top("filter-bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(27, 29, 33))
+                    .fill(pal().window)
                     .inner_margin(panel_padding(10, 6, PanelEdge::Bottom)),
             )
             .show(root, |ui| {
@@ -438,7 +436,7 @@ impl PhotoApp {
         let mut chosen: Option<&str> = None;
         let mut choose_unrated = false;
         popup_below(id, &response, |ui| {
-            popup_style(ui);
+            popup_style(ui, 250.);
             ui.set_min_width(170.);
             for choice in operators("rating") {
                 let words = t(&format!("rating.op.{choice}"));
@@ -477,11 +475,11 @@ impl PhotoApp {
         for (i, center) in centers.into_iter().enumerate() {
             let star = i as u8 + 1;
             let color = match hovered {
-                Some(hover) if star <= hover => ACCENT.gamma_multiply(0.75),
+                Some(hover) if star <= hover => pal().accent.gamma_multiply(0.75),
                 _ if shown.is_some_and(|s| star <= s) => {
-                    if lit { ACCENT } else { ACCENT.gamma_multiply(0.4) }
+                    if lit { pal().accent } else { pal().accent.gamma_multiply(0.4) }
                 }
-                _ => Color32::from_rgb(70, 76, 87),
+                _ => pal().faint,
             };
             paint_star(ui.painter(), center, 7.5, color);
         }
@@ -517,9 +515,9 @@ impl PhotoApp {
         let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 1.);
         for flag in FLAGS {
             let tint = match *flag {
-                "pick" => PICK_COLOR,
-                "reject" => REJECT_COLOR,
-                _ => TEXT,
+                "pick" => pal().pick,
+                "reject" => pal().reject,
+                _ => pal().text,
             };
             let chosen = index.is_some_and(|i| self.filter.rules[i].values.iter().any(|v| v == flag));
             let tint = if lit { tint } else { tint.gamma_multiply(0.45) };
@@ -587,7 +585,7 @@ impl PhotoApp {
             }
             let mut chosen = None;
             popup_below(menu, &chip.op, |ui| {
-                popup_style(ui);
+                popup_style(ui, 250.);
                 ui.set_min_width(150.);
                 let (field, current) = (&self.filter.rules[index].field, &self.filter.rules[index].op);
                 for op in operators(field) {
@@ -815,7 +813,7 @@ impl PhotoApp {
         match (kind, rule.op.as_str()) {
             (Kind::Rating, _) => self.rating_values(ui, &mut rule),
             (Kind::Location, "within") => {
-                ui.label(RichText::new(t("map.rule_hint")).size(11.).color(MUTED));
+                ui.label(RichText::new(t("map.rule_hint")).size(11.).color(pal().muted));
                 if ui.button(t("map.show_area")).clicked() {
                     let area = crate::filters::Area::from_values(&rule.values);
                     self.open_map(area);
@@ -860,7 +858,7 @@ impl PhotoApp {
                         self.fui.slider_rect = Some(_slider);
                     }
                 } else if self.meta_done < self.meta_total {
-                    ui.label(RichText::new(t("filter.reading_short")).size(11.).color(MUTED));
+                    ui.label(RichText::new(t("filter.reading_short")).size(11.).color(pal().muted));
                 }
             }
             (Kind::Date, "last_days") => {
@@ -891,7 +889,7 @@ impl PhotoApp {
                 if !days.is_empty() {
                     calendar(ui, &days, &mut rule);
                 } else if self.meta_done < self.meta_total {
-                    ui.label(RichText::new(t("filter.reading_short")).size(11.).color(MUTED));
+                    ui.label(RichText::new(t("filter.reading_short")).size(11.).color(pal().muted));
                 }
             }
         }
@@ -928,7 +926,7 @@ impl PhotoApp {
             ui.spacing_mut().item_spacing.x = spacing;
             for (i, center) in centers.into_iter().enumerate() {
                 let lit = stars.is_some_and(|s| i as u8 + 1 <= s);
-                paint_star(ui.painter(), center, 8., if lit { ACCENT } else { Color32::from_rgb(70, 76, 87) });
+                paint_star(ui.painter(), center, 8., if lit { pal().accent } else { pal().faint });
             }
             if let Some(star) = clicked {
                 rule.values = vec![star.to_string()];
@@ -1082,7 +1080,7 @@ impl PhotoApp {
             .constrain(true)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    popup_style(ui);
+                    popup_style(ui, 250.);
                     ui.set_width(300.);
                     action = self.presets_contents(ui, &entries, current.as_ref());
                 });
@@ -1120,7 +1118,7 @@ impl PhotoApp {
             response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
         };
         if entries.is_empty() {
-            ui.label(RichText::new(t("preset.none")).size(11.).color(MUTED));
+            ui.label(RichText::new(t("preset.none")).size(11.).color(pal().muted));
         }
         for entry in entries {
             if let Some((key, text)) = self.fui.renaming.as_mut().filter(|(key, _)| *key == entry.key) {
@@ -1143,13 +1141,13 @@ impl PhotoApp {
             let name_rect = Rect::from_min_max(rect.min, egui::pos2(rename_rect.left() - 4., rect.bottom()));
             let row = ui.interact(name_rect, Id::unique(("preset-row", &entry.key)), Sense::click());
             if row.hovered() {
-                ui.painter().rect_filled(name_rect, 6., white_alpha(14));
+                ui.painter().rect_filled(name_rect, 6., pal().tint(14));
             }
             let label = match active {
                 Some((_, true)) => format!("{}  ·  {}", entry.name, t("preset.modified")),
                 _ => entry.name.clone(),
             };
-            let color = if active.is_some() { ACCENT } else { TEXT };
+            let color = if active.is_some() { pal().accent } else { pal().text };
             let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::proportional(13.), color);
             job.wrap = egui::text::TextWrapping::truncate_at_width(name_rect.width() - 16.);
             let galley = ui.painter().layout_job(job);
@@ -1165,13 +1163,13 @@ impl PhotoApp {
             let icon = |ui: &mut egui::Ui, rect: Rect, name: &str, icon: IslandIcon, tooltip: &str| {
                 let response = ui.interact(rect, Id::unique((name, &entry.key)), Sense::click());
                 if response.hovered() {
-                    round_fill(ui.painter(), rect, white_alpha(18));
+                    round_fill(ui.painter(), rect, pal().tint(18));
                 }
                 paint_icon(
                     ui.painter(),
                     rect.center(),
                     icon,
-                    if response.hovered() { TEXT } else { Color32::from_rgb(143, 150, 161) },
+                    if response.hovered() { pal().text } else { pal().muted },
                 );
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
                 response.on_hover_text(tooltip).clicked()
@@ -1359,7 +1357,7 @@ impl PhotoApp {
                 ui.label(tn("preset.import_conflict", plan.conflicts.len()));
                 ui.add_space(4.);
                 let names: Vec<&str> = plan.conflicts.iter().map(|(name, _)| name.as_str()).collect();
-                ui.label(RichText::new(names.join(", ")).color(MUTED));
+                ui.label(RichText::new(names.join(", ")).color(pal().muted));
                 ui.add_space(10.);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 32.),
@@ -1547,9 +1545,9 @@ fn calendar(ui: &mut egui::Ui, days: &[(String, usize)], rule: &mut Rule) {
         let response = ui.interact(cell, Id::unique(("calendar-month", &prefix)), if photos > 0 { Sense::click() } else { Sense::hover() });
         let chosen = photos > 0 && (inside(&first, &last) || around(&first, &last));
         if chosen {
-            ui.painter().rect_filled(cell, 4., translucent(213, 160, 121, 70));
+            ui.painter().rect_filled(cell, 4., pal().accent_tint(70));
         } else if response.hovered() && photos > 0 {
-            ui.painter().rect_filled(cell, 4., white_alpha(22));
+            ui.painter().rect_filled(cell, 4., pal().tint(22));
         }
         ui.painter().text(
             cell.center(),
@@ -1557,11 +1555,11 @@ fn calendar(ui: &mut egui::Ui, days: &[(String, usize)], rule: &mut Rule) {
             name,
             FontId::proportional(11.5),
             if photos == 0 {
-                Color32::from_rgb(78, 84, 95)
+                pal().disabled
             } else if chosen {
-                ACCENT
+                pal().accent
             } else {
-                TEXT
+                pal().text
             },
         );
         if photos > 0 && response.on_hover_text(tn("filter.photos", photos)).clicked() {
@@ -1585,7 +1583,7 @@ fn calendar(ui: &mut egui::Ui, days: &[(String, usize)], rule: &mut Rule) {
                 egui::Align2::CENTER_CENTER,
                 name,
                 FontId::proportional(10.),
-                DIM,
+                pal().dim,
             );
         }
         for day in 1..=days_in_month(year_number, month_number) {
@@ -1600,9 +1598,9 @@ fn calendar(ui: &mut egui::Ui, days: &[(String, usize)], rule: &mut Rule) {
             let response = ui.interact(cell_rect, Id::unique(("calendar-day", &date)), if photos > 0 { Sense::click() } else { Sense::hover() });
             let chosen = inside(&date, &date);
             if chosen {
-                ui.painter().rect_filled(cell_rect, 4., translucent(213, 160, 121, if photos > 0 { 70 } else { 24 }));
+                ui.painter().rect_filled(cell_rect, 4., pal().accent_tint(if photos > 0 { 70 } else { 24 }));
             } else if response.hovered() && photos > 0 {
-                ui.painter().rect_filled(cell_rect, 4., white_alpha(22));
+                ui.painter().rect_filled(cell_rect, 4., pal().tint(22));
             }
             ui.painter().text(
                 cell_rect.center(),
@@ -1610,11 +1608,11 @@ fn calendar(ui: &mut egui::Ui, days: &[(String, usize)], rule: &mut Rule) {
                 day.to_string(),
                 FontId::proportional(11.5),
                 if photos == 0 {
-                    Color32::from_rgb(78, 84, 95)
+                    pal().disabled
                 } else if chosen {
-                    ACCENT
+                    pal().accent
                 } else {
-                    TEXT
+                    pal().text
                 },
             );
             if photos > 0 && response.on_hover_text(tn("filter.photos", photos)).clicked() {
@@ -1732,16 +1730,16 @@ fn range_slider(ui: &mut egui::Ui, numbers: &[(f64, String, usize)], rule: &mut 
         painter.rect_filled(
             Rect::from_min_max(egui::pos2(x - bar_width / 2., bars_bottom - height), egui::pos2(x + bar_width / 2., bars_bottom)),
             1.,
-            if selected { ACCENT.gamma_multiply(0.85) } else { Color32::from_rgb(64, 69, 79) },
+            if selected { pal().accent.gamma_multiply(0.85) } else { pal().faint },
         );
     }
     let line_y = bars_bottom + 8.;
     painter.line_segment(
         [egui::pos2(track.left(), line_y), egui::pos2(track.right(), line_y)],
-        Stroke::new(2.0_f32, Color32::from_rgb(64, 69, 79)),
+        Stroke::new(2.0_f32, pal().faint),
     );
     if !excluded {
-        painter.line_segment([egui::pos2(x_of(low), line_y), egui::pos2(x_of(high), line_y)], Stroke::new(2.0_f32, ACCENT));
+        painter.line_segment([egui::pos2(x_of(low), line_y), egui::pos2(x_of(high), line_y)], Stroke::new(2.0_f32, pal().accent));
     }
     let handles: &[usize] = match rule.op.as_str() {
         "between" => &[low, high],
@@ -1749,11 +1747,11 @@ fn range_slider(ui: &mut egui::Ui, numbers: &[(f64, String, usize)], rule: &mut 
         _ => &[low],
     };
     for index in handles {
-        painter.circle_filled(egui::pos2(x_of(*index), line_y), 6., ACCENT);
-        painter.circle_stroke(egui::pos2(x_of(*index), line_y), 6., Stroke::new(1.5_f32, Color32::from_rgb(27, 29, 33)));
+        painter.circle_filled(egui::pos2(x_of(*index), line_y), 6., pal().accent);
+        painter.circle_stroke(egui::pos2(x_of(*index), line_y), 6., Stroke::new(1.5_f32, pal().window));
     }
     let label = |index: usize, align: egui::Align2, x: f32| {
-        painter.text(egui::pos2(x, rect.bottom() - 6.), align, lang::decimal(&numbers[index].1), FontId::proportional(10.5), DIM);
+        painter.text(egui::pos2(x, rect.bottom() - 6.), align, lang::decimal(&numbers[index].1), FontId::proportional(10.5), pal().dim);
     };
     label(0, egui::Align2::LEFT_CENTER, rect.left() + 2.);
     label(last, egui::Align2::RIGHT_CENTER, rect.right() - 2.);

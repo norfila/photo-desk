@@ -37,7 +37,7 @@ when you move it.
 
 Runs on 64-bit Windows 10 and 11. The build is unsigned, so Windows may warn the
 first time, and it has no automatic updater. To open photos by double-click in
-Explorer, use **⋯ → Preferences… → Set up double-click opening…**.
+Explorer, use **Tools → Preferences… → Set up double-click opening…**.
 
 ## Build from source
 
