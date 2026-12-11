@@ -10,7 +10,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-const RECENT_FOLDERS: usize = 8;
+const RECENT_FOLDERS: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -18,6 +18,8 @@ pub struct ViewPreferences {
     pub show_ribbon: bool,
     pub show_empty_metadata: bool,
     pub start_fullscreen: bool,
+    /// Trial: the top row in the place of the window's title bar.
+    pub merge_title_bar: bool,
     pub external_focused: bool,
     pub background: String,
     /// Light or dark: `system` (as Windows), `light` or `dark`.
@@ -51,6 +53,60 @@ pub struct ViewPreferences {
     pub filmstrip_height: f32,
     /// A pin on the filmstrip's photos that have a GPS position.
     pub gps_markers: bool,
+    /// The keywords of each photo under its thumbnail.
+    pub tile_keywords: bool,
+    /// The filmstrip keeps the shown photo in its middle. Off, it only
+    /// scrolls when the photo would leave it, and then just far enough.
+    pub filmstrip_centred: bool,
+    /// The lines of information over the photo.
+    pub overlay: Overlay,
+    /// What the information panel draws of the photo's colours: `histogram`
+    /// or `wheel`.
+    pub tones: String,
+}
+/// What a line of the info overlay can show.
+pub const OVERLAY_ITEMS: [&str; 18] = [
+    "none", "file_name", "folder", "captured_at", "dimensions", "file_size", "exposure_line", "exposure", "aperture",
+    "iso", "focal_lens", "focal_length", "lens", "camera", "keywords", "position", "title", "description",
+];
+/// The info overlay: lines about the photo over one of its top corners.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overlay {
+    /// The set that shows, 1 or 2; 0 for none.
+    pub shown: u8,
+    /// In the top right corner instead of the top left.
+    pub right: bool,
+    /// Two sets of three lines, each one of `OVERLAY_ITEMS`.
+    pub sets: [[String; 3]; 2],
+}
+impl Default for Overlay {
+    fn default() -> Self {
+        let set = |items: [&str; 3]| items.map(str::to_owned);
+        Self {
+            shown: 0,
+            right: false,
+            sets: [set(["file_name", "captured_at", "dimensions"]), set(["exposure_line", "focal_lens", "camera"])],
+        }
+    }
+}
+impl Overlay {
+    /// Each value on its own: one that is wrong does not cost the others.
+    fn from_value(value: &Value) -> Self {
+        let mut overlay = Self::default();
+        if let Some(shown) = value["shown"].as_u64().filter(|shown| *shown <= 2) {
+            overlay.shown = shown as u8;
+        }
+        overlay.right = value["right"].as_bool().unwrap_or(false);
+        for (set, lines) in overlay.sets.iter_mut().enumerate() {
+            for (line, item) in lines.iter_mut().enumerate() {
+                if let Some(chosen) = value["sets"][set][line].as_str().filter(|chosen| OVERLAY_ITEMS.contains(chosen)) {
+                    *item = chosen.to_owned();
+                }
+            }
+        }
+        overlay
+    }
 }
 impl Default for ViewPreferences {
     fn default() -> Self {
@@ -58,6 +114,7 @@ impl Default for ViewPreferences {
             show_ribbon: true,
             show_empty_metadata: false,
             start_fullscreen: false,
+            merge_title_bar: false,
             external_focused: true,
             background: "#121416".into(),
             appearance: "system".into(),
@@ -74,6 +131,10 @@ impl Default for ViewPreferences {
             map_layer: "builtin".into(),
             filmstrip_height: 150.,
             gps_markers: false,
+            tile_keywords: false,
+            filmstrip_centred: false,
+            overlay: Overlay::default(),
+            tones: "histogram".into(),
         }
     }
 }
@@ -87,15 +148,24 @@ impl ViewPreferences {
             ("show_ribbon", &mut preferences.show_ribbon),
             ("show_empty_metadata", &mut preferences.show_empty_metadata),
             ("start_fullscreen", &mut preferences.start_fullscreen),
+            ("merge_title_bar", &mut preferences.merge_title_bar),
             ("external_focused", &mut preferences.external_focused),
             ("write_xmp", &mut preferences.write_xmp),
             ("raw_develop", &mut preferences.raw_develop),
             ("show_filter_bar", &mut preferences.show_filter_bar),
             ("gps_markers", &mut preferences.gps_markers),
+            ("tile_keywords", &mut preferences.tile_keywords),
+            ("filmstrip_centred", &mut preferences.filmstrip_centred),
         ] {
             if let Some(value) = object.get(key).and_then(Value::as_bool) {
                 *target = value;
             }
+        }
+        if let Some(overlay) = object.get("overlay") {
+            preferences.overlay = Overlay::from_value(overlay);
+        }
+        if let Some(tones) = object.get("tones").and_then(Value::as_str).filter(|tones| ["histogram", "wheel"].contains(tones)) {
+            preferences.tones = tones.into();
         }
         if let Some(shortcuts) = object.get("shortcuts").and_then(Value::as_object) {
             for (command, keys) in shortcuts {
@@ -186,10 +256,97 @@ impl ViewPreferences {
     }
 }
 
+/// How the folder is browsed: what the folder view shows, the order of the
+/// photos, the grid's tile size and the folder tree. Kept beside the
+/// preferences, not in them: none of it is in the preferences window, and
+/// the tree's folders are this computer's, so an exported settings file
+/// does not carry them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Browsing {
+    /// The folder view to come back to: `photo` (with the filmstrip) or `grid`.
+    pub view: String,
+    /// What the photos are ordered by: one of `SORT_KEYS`.
+    pub sort: String,
+    pub descending: bool,
+    /// Width of a thumbnail in the grid, in points.
+    pub tile: f32,
+    /// The folder tree on the left is shown.
+    pub folders: bool,
+    pub folders_width: f32,
+    /// The folders the tree starts from.
+    pub roots: Vec<String>,
+    /// A folder's photos come with those of the folders inside it.
+    pub subfolders: bool,
+}
+pub const SORT_KEYS: [&str; 5] = ["name", "captured", "modified", "rating", "type"];
+pub const GRID_TILE: (f32, f32) = (96., 288.);
+pub const FOLDERS_WIDTH: (f32, f32) = (160., 420.);
+const ROOTS: usize = 64;
+impl Default for Browsing {
+    fn default() -> Self {
+        Self {
+            view: "photo".into(),
+            sort: "name".into(),
+            descending: false,
+            tile: 168.,
+            folders: false,
+            folders_width: 230.,
+            roots: Vec::new(),
+            subfolders: true,
+        }
+    }
+}
+impl Browsing {
+    /// Each value on its own: one that is wrong does not cost the others.
+    fn from_value(value: &Value) -> Self {
+        let mut browsing = Self::default();
+        if let Some(view) = value["view"].as_str().filter(|view| ["photo", "grid"].contains(view)) {
+            browsing.view = view.into();
+        }
+        if let Some(sort) = value["sort"].as_str().filter(|sort| SORT_KEYS.contains(sort)) {
+            browsing.sort = sort.into();
+        }
+        browsing.descending = value["descending"].as_bool().unwrap_or(false);
+        browsing.folders = value["folders"].as_bool().unwrap_or(false);
+        browsing.subfolders = value["subfolders"].as_bool().unwrap_or(true);
+        let number = |key: &str, (low, high): (f32, f32), usual: f32| {
+            value[key].as_f64().filter(|number| number.is_finite()).map_or(usual, |number| (number as f32).clamp(low, high))
+        };
+        browsing.tile = number("tile", GRID_TILE, browsing.tile);
+        browsing.folders_width = number("folders_width", FOLDERS_WIDTH, browsing.folders_width);
+        browsing.roots = value["roots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|root| !root.is_empty())
+            .take(ROOTS)
+            .map(str::to_owned)
+            .collect();
+        browsing
+    }
+    /// Whether `folder` is in the tree already: one of its folders, or a
+    /// folder inside one, whatever the case of its letters.
+    pub fn in_tree(&self, folder: &std::path::Path) -> bool {
+        let lower = |path: &str| std::path::PathBuf::from(path.to_lowercase());
+        let folder = lower(&folder.to_string_lossy());
+        self.roots.iter().any(|root| folder.starts_with(lower(root)))
+    }
+    /// Adds a folder the tree starts from. False if it is there already.
+    pub fn add_root(&mut self, folder: &str) -> bool {
+        if folder.is_empty() || self.roots.len() >= ROOTS || self.roots.iter().any(|root| root.eq_ignore_ascii_case(folder)) {
+            return false;
+        }
+        self.roots.push(folder.to_owned());
+        true
+    }
+}
+
 #[derive(Serialize)]
 struct SettingsDocument<'a> {
     version: u32,
     preferences: &'a ViewPreferences,
+    browsing: &'a Browsing,
     presets: &'a [FilterPreset],
     hidden_presets: &'a [String],
     last_folder: &'a str,
@@ -204,6 +361,7 @@ struct SettingsDocument<'a> {
 pub struct SettingsStore {
     pub path: PathBuf,
     pub preferences: ViewPreferences,
+    pub browsing: Browsing,
     pub presets: Presets,
     pub last_folder: String,
     /// Most recently opened folders, newest first.
@@ -232,6 +390,7 @@ impl SettingsStore {
         let mut store = Self {
             path: absolute_path(&path).unwrap_or(path),
             preferences: ViewPreferences::default(),
+            browsing: Browsing::default(),
             presets: Presets::default(),
             last_folder: String::new(),
             recent_folders: Vec::new(),
@@ -259,6 +418,7 @@ impl SettingsStore {
                 if value.get("version").and_then(Value::as_u64) == Some(1) && value.is_object() =>
             {
                 store.preferences = ViewPreferences::from_value(&value["preferences"]);
+                store.browsing = Browsing::from_value(&value["browsing"]);
                 // Earlier versions called presets favorites.
                 let presets = if value.get("presets").is_some() { &value["presets"] } else { &value["favorites"] };
                 store.presets = Presets::from_settings(presets, &value["hidden_presets"]);
@@ -329,6 +489,7 @@ impl SettingsStore {
         let document = SettingsDocument {
             version: 1,
             preferences: &self.preferences,
+            browsing: &self.browsing,
             presets: &self.presets.user,
             hidden_presets: &self.presets.hidden,
             last_folder: &self.last_folder,
@@ -413,6 +574,53 @@ mod tests {
         ])
     }
     #[test]
+    fn browsing_is_kept_and_one_wrong_value_costs_only_itself() {
+        let path = path();
+        let mut store = SettingsStore::load(&path);
+        assert_eq!(store.browsing, Browsing::default());
+        store.browsing.view = "grid".into();
+        store.browsing.sort = "captured".into();
+        store.browsing.descending = true;
+        store.browsing.tile = 220.;
+        store.browsing.folders = true;
+        assert!(store.browsing.add_root(r"C:\Photos"));
+        assert!(!store.browsing.add_root(r"c:\photos"), "the same folder again");
+        store.save().unwrap();
+        let loaded = SettingsStore::load(&path);
+        assert_eq!(loaded.browsing, store.browsing);
+        // Not part of what is exported for another computer.
+        assert!(store.export_value().get("browsing").is_none());
+
+        // The info overlay and the colour wheel are preferences.
+        store.preferences.overlay.shown = 2;
+        store.preferences.overlay.right = true;
+        store.preferences.overlay.sets[0][1] = "lens".into();
+        store.preferences.tones = "wheel".into();
+        store.save().unwrap();
+        let loaded = SettingsStore::load(&path);
+        assert_eq!(loaded.preferences.overlay, store.preferences.overlay);
+        assert_eq!(loaded.preferences.tones, "wheel");
+
+        let mut document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        document["preferences"]["overlay"]["shown"] = 9.into();
+        document["preferences"]["overlay"]["sets"][0][1] = "horoscope".into();
+        document["preferences"]["tones"] = "pie".into();
+        document["browsing"]["sort"] = "colour".into();
+        document["browsing"]["tile"] = 9000.into();
+        document["browsing"]["roots"] = serde_json::json!([r"D:\Photos", 7, ""]);
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let loaded = SettingsStore::load(&path);
+        assert_eq!(loaded.preferences.overlay.shown, 0);
+        assert_eq!(loaded.preferences.overlay.sets[0], ["file_name", "captured_at", "dimensions"]);
+        assert!(loaded.preferences.overlay.right);
+        assert_eq!(loaded.preferences.tones, "histogram");
+        assert_eq!(loaded.browsing.sort, "name");
+        assert_eq!(loaded.browsing.tile, GRID_TILE.1);
+        assert_eq!(loaded.browsing.view, "grid");
+        assert_eq!(loaded.browsing.roots, [r"D:\Photos"]);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+    #[test]
     fn presets_and_preferences_round_trip() {
         let path = path();
         let mut store = SettingsStore::load(&path);
@@ -420,6 +628,8 @@ mod tests {
         store.preferences.show_ribbon = false;
         store.preferences.show_filter_bar = false;
         store.preferences.gps_markers = true;
+        store.preferences.tile_keywords = true;
+        store.preferences.filmstrip_centred = true;
         store.preferences.language = "de".into();
         // German texts with an ISO date and English numbers: the language does not decide.
         store.preferences.date_format = "YYYY-MM-DD".into();
@@ -430,6 +640,7 @@ mod tests {
         let loaded = SettingsStore::load(&path);
         assert!(!loaded.preferences.show_ribbon && !loaded.preferences.show_filter_bar);
         assert!(loaded.preferences.gps_markers);
+        assert!(loaded.preferences.tile_keywords && loaded.preferences.filmstrip_centred);
         assert_eq!(loaded.preferences.language, "de");
         assert_eq!(loaded.preferences.date_format, "YYYY-MM-DD");
         assert_eq!(loaded.preferences.number_format, "1,234.5");

@@ -15,12 +15,20 @@ photos as Lightroom saves them; image data is never changed.
 
 - Lightroom Classic–style culling: 0–5 stars, pick and reject flags, the same keys
 - Ratings and flags written as XMP into the file or a sidecar that Lightroom reads
-- Fast thumbnail-first browsing that prepares the next photos ahead of you
+- Keywords in a tree you regroup by dragging, in separate lists (animals, people, …),
+  stored in the photos where Lightroom and digiKam read them
+- Fast thumbnail-first browsing: camera JPEGs show their built-in preview at once,
+  and the next photos are prepared ahead of you
+- Folder tree that shows a folder together with its subfolders, thumbnail grid, and
+  sorting by name, date, rating or type
 - Camera RAW via LibRaw, shown with the camera's own embedded preview
 - Filters on any metadata field, with a search bar, value pickers and saved presets
-- Compare view for two photos side by side with linked zoom
-- Statistics charts and a map of geotagged photos, offline by default
-- Full metadata panel and histogram, English and German interface, editable shortcuts
+- Compare view with linked zoom, statistics charts, and a map (offline by default)
+  that shows where photos were taken
+- A location editor like digiKam's: a list of photos under the map, positions placed
+  by dragging and written into the photo files only when you press Apply
+- Full metadata panel with histogram or color wheel, an info overlay on **I** as in
+  Lightroom, English and German interface, editable shortcuts
 
 How everything works in detail: [docs/USER-GUIDE.md](docs/USER-GUIDE.md)
 
@@ -37,7 +45,7 @@ when you move it.
 
 Runs on 64-bit Windows 10 and 11. The build is unsigned, so Windows may warn the
 first time, and it has no automatic updater. To open photos by double-click in
-Explorer, use **Tools → Preferences… → Set up double-click opening…**.
+Explorer, use **Tools → Preferences… → System → Set up double-click opening…**.
 
 ## Build from source
 
@@ -63,6 +71,7 @@ build details, including a plain `cargo build`, are in the
 
 - Preferences and filter presets: `%LOCALAPPDATA%\Photo viewer\settings.json`
 - Review index for fast filtering: `%LOCALAPPDATA%\Photo viewer\reviews.json`
+- Keyword lists for the tree and the type-ahead: `%LOCALAPPDATA%\Photo viewer\keywords.json`
 - Map tiles, when street or satellite view is on: `%LOCALAPPDATA%\Photo viewer\map-tiles`
 
 ## Project structure

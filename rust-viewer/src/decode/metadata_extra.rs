@@ -94,9 +94,15 @@ pub(super) fn summarize_embedded(metadata: &mut Metadata) {
     fill(metadata, "rating", rating);
     let software = first(metadata, &["XMP/xmp:CreatorTool", "PNG/Software"]);
     fill(metadata, "software", software);
-    for (key, source, negative) in [("latitude", "XMP/exif:GPSLatitude", 'S'), ("longitude", "XMP/exif:GPSLongitude", 'W')] {
-        let value = metadata.get(source).and_then(|v| xmp_coordinate(v, negative));
-        fill(metadata, key, value);
+    // A position in XMP, in the summary's form ("48.858367° N").
+    let field = |metadata: &Metadata, name: &str| metadata.get(&format!("XMP/exif:{name}")).cloned();
+    if let (Some(latitude), Some(longitude)) = (field(metadata, "GPSLatitude"), field(metadata, "GPSLongitude")) {
+        let (altitude, below) = (field(metadata, "GPSAltitude"), field(metadata, "GPSAltitudeRef"));
+        if let Some(position) = crate::gps::Position::from_xmp(&latitude, &longitude, altitude.as_deref(), below.as_deref()) {
+            for (key, value) in position.summary() {
+                fill(metadata, key, Some(value));
+            }
+        }
     }
     let city = first(metadata, &["XMP/photoshop:City", "IPTC/City"]);
     fill(metadata, "city", city);
@@ -311,18 +317,6 @@ pub(super) fn scan_sidecar(sidecar:&Path,metadata:&mut Metadata){
     if let Ok(bytes)=std::fs::read(sidecar){parse_xmp(&bytes,metadata);}
 }
 
-/// XMP's GPS form, "48,51.502N" or "48,51,30N", as the summary writes it:
-/// "48.858367° N".
-fn xmp_coordinate(value:&str,negative:char)->Option<String>{
-    let value=value.trim();
-    let hemisphere=value.chars().last().filter(|c|c.is_ascii_alphabetic())?.to_ascii_uppercase();
-    let numbers:Vec<f64>=value[..value.len()-1].split(',').map(|p|p.trim().parse::<f64>()).collect::<Result<_,_>>().ok()?;
-    let degrees=numbers.iter().zip([1.0,60.0,3600.0]).map(|(v,scale)|v/scale).sum::<f64>();
-    let positive=if negative=='S'{'N'}else{'E'};
-    (degrees.is_finite()&&(hemisphere==negative||hemisphere==positive)&&!numbers.is_empty()&&numbers.len()<=3)
-        .then(||format!("{degrees:.6}° {hemisphere}"))
-}
-
 fn parse_xmp(bytes:&[u8],metadata:&mut Metadata){
     use quick_xml::events::Event;
     if bytes.len()>PACKET_LIMIT{metadata.insert("Metadata/XmpReadStatus".into(),"XMP packet exceeds the bounded read limit".into());return;}
@@ -400,9 +394,9 @@ mod tests {
         assert_eq!(metadata.get("EXIF/GPS/GPSLatitudeRef").map(String::as_str),Some("N"));assert_eq!(metadata.get("EXIF/Image/Unknown_0xC4A5").map(String::as_str),Some("42"));let maker=&metadata["EXIF/Photo/MakerNote"];assert!(maker.contains("65536 bytes"));assert!(maker.len()<200);
     }
     #[test]fn xmp_and_sidecar_gps_positions_fill_the_summary(){
-        assert_eq!(xmp_coordinate("48,51.502N",'S').as_deref(),Some("48.858367° N"));
-        assert_eq!(xmp_coordinate("21,56,33.36W",'W').as_deref(),Some("21.942600° W"));
-        assert_eq!(xmp_coordinate("48,51.502E",'S'),None);
+        let rows=|latitude:&str,longitude:&str|crate::gps::Position::from_xmp(latitude,longitude,None,None).map(|p|p.summary());
+        assert_eq!(rows("48,51.502N","21,56,33.36W"),Some(vec![("latitude","48.858367° N".to_owned()),("longitude","21.942600° W".to_owned())]));
+        assert_eq!(rows("48,51.502E","21,56,33.36W"),None);
         let dir=std::env::temp_dir().join(format!("photo-viewer-sidecar-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();
         let sidecar=dir.join("DSC_1.xmp");
         std::fs::write(&sidecar,br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="64,8.796N" exif:GPSLongitude="21,56.556W"/></rdf:RDF></x:xmpmeta>"#).unwrap();

@@ -107,7 +107,7 @@ pub fn tint_title_bar(background: [u8; 3], text: [u8; 3]) -> Option<bool> {
     Some(set(DWMWA_CAPTION_COLOR, background) && set(DWMWA_TEXT_COLOR, text))
 }
 /// The top-level window the calling thread created through the window toolkit.
-fn own_window() -> Option<HWND> {
+pub(crate) fn own_window() -> Option<HWND> {
     unsafe extern "system" fn visit(window: HWND, found: LPARAM) -> BOOL {
         let mut class = [0u16; 32];
         let length = unsafe { GetClassNameW(window, &mut class) }.max(0) as usize;

@@ -152,6 +152,11 @@ impl PhotoApp {
     }
     pub(super) fn end_compare(&mut self) {
         if self.compare.take().is_some() {
+            // Comparing was done in the photo view; browsing goes on where
+            // it was (the grid, perhaps).
+            if !self.focused {
+                self.folder_view = self.home;
+            }
             self.loader.cancel_candidate();
             self.view.sizing = if self.focused || self.fullscreen { self.preferred_sizing() } else { Sizing::Fit };
             self.view.pan = Vec2::ZERO;

@@ -3,15 +3,25 @@
 //! into a group. Holding Shift and dragging a box, or "Filter to this area",
 //! adds a GPS rule to the filter.
 //!
+//! Photos are placed here too (see `place.rs`): dragged from the filmstrip
+//! onto the map, or dragged on the map to another place. What is placed
+//! waits, in another colour, for Apply.
+//!
 //! The built-in map (Natural Earth country outlines) works offline. Street
 //! tiles from OpenStreetMap or satellite images from EOX are an opt-in preference.
 
 use super::*;
-use crate::filters::{Area, Rule, coordinates};
+use crate::filters::{Area, Rule};
+use crate::gps::Position;
 use crate::tiles::{TileKey, TileLoader, TileSource};
 use crate::world::{self, MapView};
+use std::rc::Rc;
 
-const MARKER_CELL: f32 = 38.;
+const MARKER_CELL: f32 = 44.;
+/// A marker that shows its photo: the side of its square, and how many
+/// markers in view may be drawn this way before they become dots.
+const PHOTO_MARKER: f32 = 36.;
+const PHOTO_MARKERS: usize = 60;
 /// Online map tiles kept on the graphics card.
 const TILE_TEXTURES: usize = 256;
 
@@ -33,7 +43,19 @@ pub(super) struct MapUi {
     tile_textures: HashMap<TileKey, TextureHandle>,
     tile_order: VecDeque<TileKey>,
     tile_failed: HashMap<TileKey, Instant>,
+    /// The photos of the marker being dragged to another place.
+    dragging: Option<Vec<PathBuf>>,
+    /// Where the map was right-clicked, and the photos of the marker there.
+    menu: Option<(Pos2, Vec<PathBuf>)>,
+    /// The shown photo the map last made sure is in view.
+    followed: Option<PathBuf>,
+    /// The located photos, and what they were worked out from.
+    located: Option<(LocatedKey, Rc<Vec<Located>>)>,
 }
+/// What the located photos depend on: the folder, a count of the changes to
+/// positions and to what is shown, and how many photos, read files and
+/// waiting changes there are.
+type LocatedKey = (u64, u64, usize, usize, usize, bool);
 impl Default for MapUi {
     fn default() -> Self {
         Self {
@@ -50,14 +72,39 @@ impl Default for MapUi {
             tile_textures: HashMap::new(),
             tile_order: VecDeque::new(),
             tile_failed: HashMap::new(),
+            dragging: None,
+            menu: None,
+            followed: None,
+            located: None,
         }
     }
 }
 
-/// A located photo: its place in the shown list, its world position.
+/// A located photo: its place in the shown list, its world position, and
+/// whether that position waits to be written.
 struct Located {
     path: PathBuf,
     at: [f64; 2],
+    waits: bool,
+}
+
+/// How a marker is drawn and hit: a photo's square or a dot.
+fn marker_radius(photos: usize, pictures: bool) -> f32 {
+    if pictures {
+        PHOTO_MARKER / 2.
+    } else if photos == 1 {
+        6.
+    } else {
+        (9. + (photos as f32).log2() * 2.2).min(19.)
+    }
+}
+fn marker_holds(cluster: &world::Cluster, pictures: bool, pointer: Pos2) -> bool {
+    let reach = marker_radius(cluster.members.len(), pictures) + 3.;
+    if pictures {
+        Rect::from_center_size(cluster.at, Vec2::splat(reach * 2.)).contains(pointer)
+    } else {
+        cluster.at.distance(pointer) <= reach
+    }
 }
 
 impl PhotoApp {
@@ -69,14 +116,103 @@ impl PhotoApp {
         }
     }
 
-    fn located(&self) -> Vec<Located> {
-        self.visible
+    /// The map looks at all its photos again, as when it opens.
+    pub(super) fn map_refit(&mut self) {
+        self.map.fitted = None;
+        self.map.user_moved = false;
+        self.positions_rev += 1;
+    }
+    /// The photos that have a position: of those the filter shows, or of
+    /// the location editor's list. Worked out again only when something
+    /// they depend on changed, since a folder with its subfolders can hold
+    /// many thousands and the map is drawn many times a second.
+    fn located(&mut self) -> Rc<Vec<Located>> {
+        let editing = self.location_editing();
+        let list = match &self.place.editor {
+            Some(editor) if editing => &editor.photos,
+            _ => &self.visible,
+        };
+        let key = (self.scan_token, self.positions_rev, list.len(), self.metadata.len(), self.place.pending.len(), editing);
+        if let Some((known, located)) = &self.map.located {
+            if *known == key {
+                return located.clone();
+            }
+        }
+        let located: Vec<Located> = list
             .iter()
             .filter_map(|path| {
-                let (latitude, longitude) = coordinates(self.metadata.get(path)?)?;
-                Some(Located { path: path.clone(), at: world::project(latitude, longitude) })
+                let position = self.position_of(path)?;
+                Some(Located {
+                    path: path.clone(),
+                    at: world::project(position.latitude(), position.longitude()),
+                    waits: self.place.pending.contains_key(path),
+                })
             })
-            .collect()
+            .collect();
+        let located = Rc::new(located);
+        self.map.located = Some((key, located.clone()));
+        located
+    }
+    /// The markers for the view as it is: where each located photo is on
+    /// screen, the groups, and whether they show their photos (few enough
+    /// in view) or are dots.
+    fn markers(&self, located: &[Located], area: Rect) -> (Vec<Pos2>, Vec<world::Cluster>, bool) {
+        let screen: Vec<Pos2> = located.iter().map(|p| self.map.view.to_screen(p.at, area)).collect();
+        let clusters = world::cluster(&screen, MARKER_CELL);
+        let in_view = clusters.iter().filter(|cluster| area.expand(PHOTO_MARKER).contains(cluster.at)).count();
+        (screen, clusters, in_view <= PHOTO_MARKERS)
+    }
+    /// The place on Earth under a point of the map.
+    fn position_at(&self, pointer: Pos2, area: Rect) -> Option<Position> {
+        let (latitude, longitude) = world::unproject(self.map.view.to_world(pointer, area));
+        // To the six decimals (a decimetre) positions are shown and copied with.
+        let shown = |degrees: f64| (degrees * 1e6).round() / 1e6;
+        Position::new(shown(latitude), shown(longitude))
+    }
+    /// Photos let go on the map: that is their place, until Apply or Discard.
+    pub(super) fn drop_on_map(&mut self, photos: &[PathBuf], pointer: Pos2, area: Rect) -> usize {
+        let Some(position) = self.position_at(pointer, area) else {
+            return 0;
+        };
+        // The map stays where it is instead of fitting to the new marker.
+        self.map.user_moved = true;
+        self.place(photos, Some(position))
+    }
+    /// What is being dragged, drawn at the pointer above everything: the
+    /// first photo and, for several, how many.
+    fn paint_dragged(&mut self, ctx: &Context, pointer: Pos2, photos: &[PathBuf]) {
+        let Some(first) = photos.first() else {
+            return;
+        };
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("map-dragged")));
+        self.paint_photo_marker(&painter, pointer, first, photos.len(), theme::MARKER_PENDING, false);
+    }
+    /// A marker that shows its photo: the photo cut square in a frame, and
+    /// for a group its count in the corner.
+    fn paint_photo_marker(&mut self, painter: &egui::Painter, at: Pos2, photo: &Path, count: usize, frame: Color32, current: bool) {
+        let rect = Rect::from_center_size(at, Vec2::splat(PHOTO_MARKER));
+        if current {
+            // White with a dark edge: seen on dark and on light land alike.
+            painter.rect_stroke(rect.expand(6.), 8., Stroke::new(1.0_f32, theme::MARKER_OUTLINE), egui::StrokeKind::Outside);
+            painter.rect_stroke(rect.expand(4.), 6., Stroke::new(2.0_f32, theme::MARKER_RING), egui::StrokeKind::Outside);
+        }
+        painter.rect(rect.expand(2.), 4., frame, Stroke::new(1.0_f32, theme::MARKER_OUTLINE), egui::StrokeKind::Outside);
+        painter.rect_filled(rect, 2., theme::MARKER_OUTLINE);
+        if let Some((texture, size)) = self.ensure_thumb(photo) {
+            // The middle of the photo, as wide as it is high.
+            let (width, height) = (size.x.max(1.), size.y.max(1.));
+            let cut = egui::vec2((1. - height / width).max(0.) / 2., (1. - width / height).max(0.) / 2.);
+            let uv = Rect::from_min_max(Pos2::ZERO + cut, egui::pos2(1., 1.) - cut);
+            painter.image(texture, rect, uv, theme::NO_TINT);
+        }
+        if count > 1 {
+            let text = lang::count(count);
+            let galley = painter.layout_no_wrap(text, FontId::proportional(10.5), theme::MARKER_OUTLINE);
+            let size = egui::vec2((galley.size().x + 8.).max(16.), 16.);
+            let badge = Rect::from_center_size(rect.right_top() + egui::vec2(-2., 2.), size);
+            painter.rect(badge, 8., frame, Stroke::new(1.0_f32, theme::MARKER_OUTLINE), egui::StrokeKind::Outside);
+            painter.galley(badge.center() - galley.size() / 2., galley, theme::MARKER_OUTLINE);
+        }
     }
 
     fn fit_located(&mut self, located: &[Located], rect: Rect) {
@@ -98,7 +234,7 @@ impl PhotoApp {
     }
     /// Fitting centres on the photos; move them below the controls' strip.
     fn leave_room_for_controls(&mut self, rect: Rect) {
-        const CONTROLS: f64 = 56.;
+        const CONTROLS: f64 = 84.;
         let view = &mut self.map.view;
         view.scale *= (f64::from(rect.height()) - CONTROLS) / f64::from(rect.height());
         view.center[1] -= CONTROLS / 2. / view.scale;
@@ -117,6 +253,18 @@ impl PhotoApp {
         self.map.user_moved = true;
         self.notice(tf("stats.filtered", &[("rule", &describe), ("count", &self.count_text())]));
     }
+    /// Show only the photos that have no position yet (a rule of the
+    /// filter, so the filter bar shows it too), or all again.
+    pub(super) fn show_unplaced(&mut self, only: bool) {
+        let mut filter = self.filter.clone();
+        filter.rules.retain(|rule| rule.field != "location");
+        if only {
+            filter.enabled = true;
+            filter.rules.push(Rule::new("location", "empty", vec![]));
+        }
+        self.set_filter(filter);
+        self.map.user_moved = true;
+    }
     fn area_between(&self, a: Pos2, b: Pos2, rect: Rect) -> Area {
         let (lat_a, lon_a) = world::unproject(self.map.view.to_world(a, rect));
         let (lat_b, lon_b) = world::unproject(self.map.view.to_world(b, rect));
@@ -132,6 +280,10 @@ impl PhotoApp {
         self.ensure_index();
         let ctx = ui.ctx().clone();
         let located = self.located();
+        // In the location editor the map belongs to the list: its photos,
+        // and its picked row in place of the shown photo.
+        let editing = self.location_editing();
+        let current = if editing { self.location_active().cloned() } else { self.current.clone() };
         // Where to look: an area asked for, else all located photos (again
         // as their positions are read, until the user moves the map).
         if let Some(wanted) = self.map.pending_area.take() {
@@ -141,6 +293,7 @@ impl PhotoApp {
             self.leave_room_for_controls(area);
             self.map.fitted = Some((self.scan_token, located.len()));
             self.map.user_moved = true;
+            self.map.followed = self.current.clone();
         } else {
             let key = (self.scan_token, located.len());
             let new_folder = self.map.fitted.is_none_or(|(scan, _)| scan != self.scan_token);
@@ -153,29 +306,83 @@ impl PhotoApp {
             }
         }
         self.map.view.clamp(area);
+        if editing {
+            // A row was picked in the list: the map goes to its place, once
+            // its file is read. Asked for close up, it comes nearer.
+            let known = current.as_ref().is_some_and(|path| self.row_state(path) != place_list::RowState::Reading);
+            let go = self.place.editor.as_mut().filter(|_| known).and_then(|editor| editor.go.take());
+            let at = located.iter().find(|photo| Some(&photo.path) == current.as_ref()).map(|photo| photo.at);
+            if let (Some(close_up), Some(at)) = (go, at) {
+                // Streets tell a place from close by; the built-in map
+                // of countries only from further away.
+                let near = if self.settings.preferences.map_layer == "builtin" { 7. } else { 15. };
+                if close_up && self.map.view.level() < near - 2. {
+                    self.map.view.fit(at, at, area, near);
+                }
+                self.map.view.center = at;
+                self.map.view.clamp(area);
+                self.map.user_moved = true;
+            }
+            self.map.followed = None;
+        } else if self.map.followed != self.current {
+            self.map.followed = self.current.clone();
+            let at = located.iter().find(|photo| Some(&photo.path) == self.current.as_ref()).map(|photo| photo.at);
+            if let Some(at) = at {
+                if !area.shrink(24.).contains(self.map.view.to_screen(at, area)) {
+                    self.map.view.center = at;
+                    self.map.view.clamp(area);
+                    self.map.user_moved = true;
+                }
+            }
+        }
 
-        // Moving the map, zooming, and drawing a box.
+        // Moving the map, zooming, drawing a box, and dragging a marker.
         let response = ui.interact(area, Id::unique("map-canvas"), Sense::click_and_drag());
         let pointer = response.hover_pos();
         let shift = ctx.input(|i| i.modifiers.shift);
-        if response.drag_started() && shift {
+        if response.drag_started() && shift && !editing {
             self.map.box_start = response.interact_pointer_pos();
+        } else if response.drag_started_by(egui::PointerButton::Primary) {
+            // The marker the button went down on, not where the pointer is by now.
+            let (_, clusters, pictures) = self.markers(&located, area);
+            let pressed = ctx.input(|i| i.pointer.press_origin());
+            let marker = pressed.and_then(|at| clusters.iter().rev().find(|cluster| marker_holds(cluster, pictures, at)));
+            self.map.dragging = marker.map(|cluster| cluster.members.iter().map(|&i| located[i].path.clone()).collect());
         }
         if response.dragged() {
-            if self.map.box_start.is_none() {
+            if self.map.box_start.is_none() && self.map.dragging.is_none() {
                 self.map.view.pan(ctx.input(|i| i.pointer.delta()), area);
                 self.map.user_moved = true;
+            }
+            if self.map.box_start.is_none() {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             }
         }
         let mut box_area = None;
         if response.drag_stopped() {
-            if let (Some(start), Some(end)) = (self.map.box_start.take(), response.interact_pointer_pos()) {
+            let end = response.interact_pointer_pos();
+            if let Some(photos) = self.map.dragging.take() {
+                if let Some(end) = end.filter(|end| area.contains(*end)) {
+                    self.drop_on_map(&photos, end, area);
+                }
+            } else if let (Some(start), Some(end)) = (self.map.box_start.take(), end) {
                 if start.distance(end) > 6. {
                     box_area = Some(self.area_between(start, end, area));
                 }
             }
         }
+        // Photos dragged from the filmstrip land where the button is let go.
+        let carried = self.place.dragged.clone().or(self.map.dragging.clone());
+        let over = ctx.input(|i| i.pointer.latest_pos());
+        if let (Some(photos), Some(over)) = (&self.place.dragged, over) {
+            if area.contains(over) && ctx.input(|i| i.pointer.any_released()) {
+                let photos = photos.clone();
+                self.place.dragged = None;
+                self.drop_on_map(&photos, over, area);
+            }
+        }
+        // What changed above shows in this frame.
+        let located = if response.drag_stopped() || ctx.input(|i| i.pointer.any_released()) { self.located() } else { located };
         if response.hovered() {
             let delta = ctx.input(|i| i.smooth_scroll_delta.y);
             if delta.abs() > 0.1 {
@@ -205,7 +412,7 @@ impl PhotoApp {
         }
 
         // The route: the located photos joined in the order they were taken.
-        let screen: Vec<Pos2> = located.iter().map(|p| self.map.view.to_screen(p.at, area)).collect();
+        let (screen, clusters, pictures) = self.markers(&located, area);
         if self.map.route && located.len() > 1 {
             let mut order: Vec<usize> = (0..located.len()).collect();
             let taken = |i: usize| {
@@ -218,38 +425,65 @@ impl PhotoApp {
             ));
         }
 
-        // Markers: one per group of photos close together on screen.
-        let clusters = world::cluster(&screen, MARKER_CELL);
-        let radius = |n: usize| if n == 1 { 6. } else { (9. + (n as f32).log2() * 2.2).min(19.) };
-        let hovered = pointer.and_then(|p| {
-            clusters.iter().rev().find(|c| c.at.distance(p) <= radius(c.members.len()) + 3.)
-        });
+        // Markers: one per group of photos close together on screen. With
+        // few in view each shows its (first) photo; many are dots.
+        let hovered = pointer
+            .filter(|_| carried.is_none())
+            .and_then(|p| clusters.iter().rev().find(|cluster| marker_holds(cluster, pictures, p)));
         for cluster in &clusters {
-            let r = radius(cluster.members.len());
-            let current = cluster.members.iter().any(|&i| Some(&located[i].path) == self.current.as_ref());
+            if !area.expand(PHOTO_MARKER).contains(cluster.at) {
+                continue;
+            }
+            let photos = cluster.members.len();
+            let shown = cluster.members.iter().any(|&i| Some(&located[i].path) == current.as_ref());
             let is_hovered = hovered.is_some_and(|h| h.at == cluster.at);
-            if current {
+            // A position that waits for Apply has its own colour.
+            let fill = if cluster.members.iter().any(|&i| located[i].waits) {
+                theme::MARKER_PENDING
+            } else if is_hovered {
+                theme::MARKER_HOVER
+            } else {
+                theme::MARKER
+            };
+            // The marker being dragged is drawn at the pointer instead.
+            let lifted = self.map.dragging.as_ref().is_some_and(|dragged| dragged.contains(&located[cluster.members[0]].path));
+            if lifted {
+                continue;
+            }
+            if pictures {
+                let first = cluster.members.iter().find(|&&i| Some(&located[i].path) == current.as_ref()).unwrap_or(&cluster.members[0]);
+                self.paint_photo_marker(&painter, cluster.at, &located[*first].path, photos, fill, shown);
+                continue;
+            }
+            let r = marker_radius(photos, false);
+            if shown {
                 painter.circle_stroke(cluster.at, r + 3.5, Stroke::new(2.0_f32, theme::MARKER_RING));
             }
-            let fill = if is_hovered { theme::MARKER_HOVER } else { theme::MARKER };
             painter.circle(cluster.at, r, fill, Stroke::new(1.5_f32, theme::MARKER_OUTLINE));
-            if cluster.members.len() > 1 {
+            if photos > 1 {
                 painter.text(
                     cluster.at,
                     egui::Align2::CENTER_CENTER,
-                    lang::count(cluster.members.len()),
+                    lang::count(photos),
                     FontId::proportional(11.),
                     theme::MARKER_OUTLINE,
                 );
             }
         }
+        if let (Some(photos), Some(over)) = (&carried, over) {
+            self.paint_dragged(&ctx, over, photos);
+            ctx.request_repaint();
+        }
+        if response.secondary_clicked() {
+            let photos = hovered.map(|cluster| cluster.members.iter().map(|&i| located[i].path.clone()).collect()).unwrap_or_default();
+            self.map.menu = response.interact_pointer_pos().or(pointer).map(|at| (at, photos));
+        }
         if let Some(cluster) = hovered {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             let members: Vec<PathBuf> = cluster.members.iter().map(|&i| located[i].path.clone()).collect();
-            let thumb = self.ensure_thumb(&members[0]).zip(self.loader.thumbnail(&members[0]));
+            let thumb = self.ensure_thumb(&members[0]);
             egui::Tooltip::always_open(ctx.clone(), ui.layer_id(), Id::unique("map-marker-tip"), egui::PopupAnchor::Pointer).gap(12.).show(|ui| {
-                if let Some((texture, data)) = thumb {
-                    let size = egui::vec2(data.width as f32, data.height as f32);
+                if let Some((texture, size)) = thumb {
                     let scale = (160. / size.x).min(110. / size.y);
                     ui.image((texture, size * scale));
                 }
@@ -278,7 +512,11 @@ impl PhotoApp {
                 let together = (max[0] - min[0]).max(max[1] - min[1]) * self.map.view.scale < 4.;
                 if members.len() == 1 || together || self.map.view.level() >= world::MAX_LEVEL - 0.5 {
                     let path = members[0].path.clone();
-                    self.select(path);
+                    if editing {
+                        self.location_pick(path);
+                    } else {
+                        self.select(path);
+                    }
                 } else {
                     self.map.view.fit(min, max, area, 18.);
                     self.leave_room_for_controls(area);
@@ -288,7 +526,11 @@ impl PhotoApp {
         }
         if response.double_clicked() {
             match hovered {
-                Some(cluster) if cluster.members.len() == 1 => self.focus(),
+                Some(cluster) if cluster.members.len() == 1 => {
+                    if !editing {
+                        self.focus()
+                    }
+                }
                 Some(_) => {}
                 None => {
                     let anchor = pointer.unwrap_or(area.center());
@@ -305,8 +547,14 @@ impl PhotoApp {
             painter.rect_stroke(rect, 0., Stroke::new(1.2_f32, pal().accent), egui::StrokeKind::Inside);
         }
 
-        if located.is_empty() {
-            let message = if self.meta_done < self.meta_total { t("map.reading") } else { t("map.none") };
+        if located.is_empty() && carried.is_none() {
+            let message = if self.meta_done < self.meta_total {
+                t("map.reading")
+            } else if editing {
+                t("map.none_list")
+            } else {
+                t("map.none")
+            };
             let galley = painter.layout_no_wrap(message.to_owned(), FontId::proportional(14.), theme::LABEL_TEXT);
             let bubble = Rect::from_center_size(area.center(), galley.size() + egui::vec2(28., 18.));
             painter.rect_filled(bubble, 8., theme::LABEL_SCRIM);
@@ -317,6 +565,9 @@ impl PhotoApp {
         let mut choose_layer: Option<Option<TileSource>> = None;
         let mut fit = false;
         let mut view_area = false;
+        let unplaced = self.filter.enabled && self.filter.rules.iter().any(|rule| rule.field == "location" && rule.op == "empty");
+        let mut toggle_unplaced = false;
+        let listed = self.place.editor.as_ref().filter(|_| editing).map_or(self.visible.len(), |editor| editor.photos.len());
         egui::Area::new(Id::unique("map-controls"))
             .order(egui::Order::Middle)
             .fixed_pos(area.min + egui::vec2(12., 12.))
@@ -327,7 +578,7 @@ impl PhotoApp {
                         ui.label(
                             RichText::new(tf(
                                 "map.located",
-                                &[("located", &lang::count(located.len())), ("total", &lang::count(self.visible.len()))],
+                                &[("located", &lang::count(located.len())), ("total", &lang::count(listed))],
                             ))
                             .size(11.)
                             .color(pal().muted),
@@ -342,9 +593,9 @@ impl PhotoApp {
                         {
                             self.map.route = !self.map.route;
                         }
-                        if island_text(ui, "map-area", t("map.filter_area"), 120., false)
-                            .on_hover_text(t("map.filter_area_hint"))
-                            .clicked()
+                        // The filter belongs to the folder, not to the editor's list.
+                        if !editing
+                            && island_text(ui, "map-area", t("map.filter_area"), 120., false).on_hover_text(t("map.filter_area_hint")).clicked()
                         {
                             view_area = true;
                         }
@@ -360,6 +611,23 @@ impl PhotoApp {
                             }
                         }
                     });
+                    // Placing: the photos still to place, and what waits for
+                    // Apply. The editor's list and its buttons say both.
+                    if !editing {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        if island_text(ui, "map-unplaced", t("map.unplaced"), 150., unplaced)
+                            .on_hover_text(t("map.unplaced_hint"))
+                            .clicked()
+                        {
+                            toggle_unplaced = true;
+                        }
+                        if self.positions_wait() {
+                            island_separator(ui);
+                            self.pending_controls(ui, "map");
+                        }
+                    });
+                    }
                     if online_down {
                         ui.label(RichText::new(t("map.online_unavailable")).size(11.).color(pal().muted));
                     }
@@ -387,6 +655,9 @@ impl PhotoApp {
             self.fit_located(&located, area);
             self.map.user_moved = false;
         }
+        if toggle_unplaced {
+            self.show_unplaced(!unplaced);
+        }
         if let Some(chosen) = choose_layer {
             self.settings.preferences.map_layer = match chosen {
                 Some(TileSource::Streets) => "streets",
@@ -405,11 +676,35 @@ impl PhotoApp {
         }
         response.context_menu(|ui| {
             ui.set_min_width(220.);
+            let (at, photos) = self.map.menu.clone().unwrap_or((area.center(), Vec::new()));
+            if let Some(clicked) = photos.first() {
+                // A marker: its photos' coordinates.
+                if let Some(ask) = self.coordinates_menu(ui, clicked, &photos) {
+                    self.coordinates_asked(ask, &photos);
+                }
+            } else {
+                // A place on the map: for the selected photos, or to copy.
+                let targets = self.place_targets();
+                let label = tn("map.place_here", targets.len().max(1));
+                if ui.add_enabled(!targets.is_empty(), egui::Button::new(label)).clicked() {
+                    self.drop_on_map(&targets, at, area);
+                    ui.close();
+                }
+                if ui.button(t("map.copy_place")).clicked() {
+                    if let Some(position) = self.position_at(at, area) {
+                        ui.ctx().copy_text(position.text());
+                        self.notice(tf("position.copied", &[("text", &position.text())]));
+                    }
+                    ui.close();
+                }
+            }
+            ui.separator();
             if ui.button(t("map.fit")).clicked() {
-                self.fit_located(&self.located(), area);
+                let all = self.located();
+                self.fit_located(&all, area);
                 ui.close();
             }
-            if ui.button(t("map.filter_area")).clicked() {
+            if !editing && ui.button(t("map.filter_area")).clicked() {
                 self.filter_to_area(self.area_between(area.min, area.max, area));
                 ui.close();
             }

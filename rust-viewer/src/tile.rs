@@ -1,0 +1,294 @@
+//! One photo's tile: thumbnail, name, stars, flag and badges, with its
+//! clicks and its right-click menu. The filmstrip and the grid draw the
+//! same tile, so a photo looks and answers the same in both.
+
+use super::*;
+
+/// What is below the thumbnail in a tile (name and stars), with the margins.
+pub(super) const BELOW: f32 = 47.;
+/// The line of keywords under the name, where it is shown.
+pub(super) const KEYWORD_LINE: f32 = 15.;
+/// The least height the filmstrip's thumbnails keep beside the keywords.
+pub(super) const KEYWORDS_LEAVE: f32 = 48.;
+
+/// What the view around the tiles decides for all of them.
+pub(super) struct Tiles {
+    /// The box a thumbnail is fitted into.
+    pub image: Vec2,
+    /// Tiles can be dragged away (onto the map).
+    pub draggable: bool,
+    /// A tile asks the loader for its missing thumbnail. (The grid asks
+    /// for all the rows in view at once instead.)
+    pub request: bool,
+    /// A line with the photo's keywords under its name.
+    pub keywords: bool,
+}
+impl Tiles {
+    /// What is below the thumbnail, with the margins.
+    pub fn below(keywords: bool) -> f32 {
+        BELOW + if keywords { KEYWORD_LINE } else { 0. }
+    }
+    /// The room one tile takes, with the gap to its neighbours.
+    pub fn size(&self) -> Vec2 {
+        egui::vec2(self.image.x + 22., self.image.y + Self::below(self.keywords))
+    }
+}
+
+/// The keywords a tile names: the photo's deepest ones (a parent that is
+/// listed for its child is not named again), each by its own name.
+pub(super) fn tile_keywords(set: &crate::keywords::KeywordSet) -> (String, String) {
+    let paths = set.paths();
+    let deepest: Vec<&crate::keywords::Path> = paths
+        .iter()
+        .filter(|path| !paths.iter().any(|other| other.len() > path.len() && other.starts_with(path)))
+        .collect();
+    let names: Vec<&str> = deepest.iter().filter_map(|path| path.last().map(String::as_str)).collect();
+    let whole: Vec<String> = deepest.iter().map(|path| path.join(" / ")).collect();
+    (names.join(", "), whole.join("\n"))
+}
+/// What was done to the tiles of one frame. Acted on once they are all
+/// drawn (`tile_events`), because selecting changes how tiles look.
+#[derive(Default)]
+pub(super) struct TileEvents {
+    selected: Option<(PathBuf, Click)>,
+    secondary: Option<PathBuf>,
+    transfer: Option<transfer::Mode>,
+    coordinates: Option<place::Ask>,
+    drag_from: Option<PathBuf>,
+    location: bool,
+    reveal: bool,
+    focus: bool,
+}
+impl PhotoApp {
+    /// Draws the tile of `path` into `rect` and notes what was done to it.
+    pub(super) fn photo_tile(&mut self, ui: &mut egui::Ui, rect: Rect, path: &Path, tiles: &Tiles, events: &mut TileEvents) {
+        // On the map, photos are dragged from the strip to their place.
+        let sense = if tiles.draggable { Sense::click_and_drag() } else { Sense::click() };
+        let response = ui.interact(rect, Id::unique(("photo-tile", path)), sense);
+        if response.drag_started() {
+            events.drag_from = Some(path.to_path_buf());
+        }
+        let is_selected = self.current.as_deref() == Some(path);
+        // Selected beside the active photo (Ctrl/Shift+click).
+        let also_selected = !is_selected && self.selection.contains(path);
+        let color = if is_selected {
+            pal().thumb_selected
+        } else if also_selected {
+            pal().thumb_marked
+        } else if response.hovered() {
+            pal().thumb_hover
+        } else {
+            pal().window
+        };
+        ui.painter().rect_filled(rect, 5., color);
+        if is_selected {
+            ui.painter().rect_stroke(
+                rect,
+                5.,
+                Stroke::new(1.5_f32, pal().accent),
+                egui::StrokeKind::Inside,
+            );
+        } else if also_selected {
+            ui.painter().rect_stroke(
+                rect,
+                5.,
+                Stroke::new(1.0_f32, pal().accent.gamma_multiply(0.55)),
+                egui::StrokeKind::Inside,
+            );
+        } else if self.compare.as_ref().is_some_and(|compare| compare.candidate == path) {
+            // The compare view's candidate: outlined, not filled.
+            ui.painter().rect_stroke(
+                rect,
+                5.,
+                Stroke::new(1.5_f32, pal().text_soft),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let image_rect = Rect::from_min_size(rect.min + egui::vec2(7., 6.), tiles.image);
+        ui.painter()
+            .rect_filled(image_rect, 2., pal().well);
+        let thumb = if tiles.request { self.ensure_thumb(path) } else { self.thumb(path) };
+        if let Some((texture, size)) = thumb {
+            let scale =
+                (image_rect.width() / size.x).min(image_rect.height() / size.y);
+            ui.painter().image(
+                texture,
+                Rect::from_center_size(image_rect.center(), size * scale),
+                Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+                theme::NO_TINT,
+            );
+        }
+        // Lightroom's thumbnail badge: the photo has a GPS
+        // position (the one the map and the filter read).
+        // Always the same corner of the thumbnail's box, so
+        // portrait and landscape photos line up in the strip.
+        let waits = self.place.pending.contains_key(path);
+        let badge = (self.settings.preferences.gps_markers || waits) && self.position_of(path).is_some();
+        let badge_rect = Rect::from_min_size(
+            image_rect.right_top() + egui::vec2(-GPS_BADGE_SIZE - 3., 3.),
+            Vec2::splat(GPS_BADGE_SIZE),
+        );
+        if badge {
+            let pin = if waits { theme::MARKER_PENDING } else { theme::BADGE_PIN };
+            paint_gps_badge(ui.painter(), badge_rect, pin);
+        }
+        let response = if badge && ui.rect_contains_pointer(badge_rect) {
+            response.on_hover_text(t(if waits { "position.waits" } else { "map.has_position" }))
+        } else {
+            response
+        };
+        let name = elide(&file_name(path), 20);
+        let text_color = if is_selected {
+            pal().thumb_text_selected
+        } else if also_selected {
+            pal().thumb_text_marked
+        } else {
+            pal().muted
+        };
+        let lifted = if tiles.keywords { KEYWORD_LINE } else { 0. };
+        ui.painter().text(
+            egui::pos2(rect.min.x + 8., rect.max.y - 33. - lifted),
+            egui::Align2::LEFT_TOP,
+            name,
+            FontId::proportional(10.5),
+            text_color,
+        );
+        // The keywords, as far as they fit; all of them, with their
+        // parents, when the pointer is on the line.
+        let keywords = tiles.keywords.then(|| self.kw.photos.get(path).map(tile_keywords)).flatten();
+        let response = match keywords.filter(|(names, _)| !names.is_empty()) {
+            Some((names, whole)) => {
+                let line = Rect::from_min_max(egui::pos2(rect.min.x + 8., rect.max.y - 33.), egui::pos2(rect.max.x - 8., rect.max.y - 19.));
+                let color = if is_selected || also_selected { text_color } else { pal().text_soft };
+                let mut job = egui::text::LayoutJob::simple_singleline(names, FontId::proportional(10.), color);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(line.width());
+                let galley = ui.painter().layout_job(job);
+                ui.painter().galley(line.min, galley, color);
+                if ui.rect_contains_pointer(line) { response.on_hover_text(whole) } else { response }
+            }
+            None => response,
+        };
+        let rating = self.reviews.rating(path);
+        for star in 0..5 {
+            let center = egui::pos2(rect.min.x + 13. + star as f32 * 11., rect.max.y - 11.);
+            if star < rating {
+                paint_star(ui.painter(), center, 4.5, pal().accent);
+            } else {
+                ui.painter().circle_filled(
+                    center,
+                    1.1,
+                    pal().faint,
+                );
+            }
+        }
+        // Same 9 px height and centre line as the stars.
+        // Unflagged photos show no marker in the strip.
+        let flag = self.reviews.flag(path);
+        if flag != "none" {
+            paint_flag(
+                ui.painter(),
+                egui::pos2(rect.right() - 13., rect.max.y - 11.),
+                flag,
+                9.,
+                if flag == "pick" { pal().pick } else { pal().reject },
+            );
+        }
+        // Rated or flagged out of the filter: it stays, dimmed,
+        // until another photo is selected.
+        let response = if self.fui.held.as_deref() == Some(path) {
+            ui.painter().rect_filled(rect, 5., theme::held_veil());
+            response.on_hover_text(t("filter.held"))
+        } else {
+            response
+        };
+        let held = ui.input(|i| i.modifiers);
+        let click = Click { ctrl: held.ctrl || held.command, shift: held.shift };
+        // egui counts any two quick clicks as a double-click;
+        // the photo view opens only when both hit this photo,
+        // so quick Ctrl+clicks on several photos only select.
+        if response.double_clicked()
+            && click == Click::default()
+            && self.last_tile_click.as_deref() == Some(path)
+        {
+            events.focus = true
+        }
+        if response.clicked() || response.double_clicked() {
+            events.selected = Some((path.to_path_buf(), click));
+            self.last_tile_click = Some(path.to_path_buf());
+        }
+        // Right-click: copy or move the selection (or this
+        // photo, when it is outside the selection).
+        if response.secondary_clicked() {
+            if self.comparing() {
+                self.menu_targets = vec![path.to_path_buf()];
+            } else {
+                let active = self.selection.secondary_click(self.current.as_ref(), path);
+                self.menu_targets = self.selection.selected(&self.visible, Some(&active));
+                events.secondary = Some(active);
+            }
+        }
+        response.context_menu(|ui| {
+            ui.set_min_width(220.);
+            if self.menu_item(ui, t("command.copy-to-folder"), Some(Command::CopyToFolder), false) {
+                events.transfer = Some(transfer::Mode::Copy);
+            }
+            if self.menu_item(ui, t("command.move-to-folder"), Some(Command::MoveToFolder), false) {
+                events.transfer = Some(transfer::Mode::Move);
+            }
+            ui.separator();
+            let targets = self.menu_targets.clone();
+            let clicked = targets.iter().find(|photo| self.current.as_ref() == Some(*photo)).or(targets.first());
+            if let Some(clicked) = clicked {
+                events.coordinates = self.coordinates_menu(ui, clicked, &targets).or(events.coordinates.take());
+                if self.menu_item(ui, t("command.location"), Some(Command::Location), false) {
+                    events.location = true;
+                }
+                ui.separator();
+            }
+            if self.menu_item(ui, t("menu.explorer"), None, false) {
+                events.reveal = true;
+            }
+        });
+    }
+    /// Acts on what was done to the tiles drawn this frame.
+    pub(super) fn tile_events(&mut self, events: TileEvents) {
+        if let Some((path, click)) = events.selected {
+            if self.comparing() {
+                self.compare_pick(path)
+            } else {
+                let active = self.selection.click(&self.visible, self.current.as_ref(), &path, click);
+                self.select(active)
+            }
+        }
+        if let Some(path) = events.secondary {
+            self.select(path);
+            // The menu's coordinate entries need the photos' positions.
+            self.ensure_index();
+        }
+        if events.focus {
+            self.focus()
+        }
+        if let Some(mode) = events.transfer {
+            let targets = std::mem::take(&mut self.menu_targets);
+            self.transfer(mode, targets);
+        }
+        if let Some(ask) = events.coordinates {
+            let targets = self.menu_targets.clone();
+            self.coordinates_asked(ask, &targets);
+        }
+        if let Some(path) = events.drag_from {
+            // A photo of the selection takes the selection along.
+            let chosen = self.selection.selected(&self.visible, self.current.as_ref());
+            self.place.dragged = Some(if chosen.contains(&path) { chosen } else { vec![path] });
+        }
+        if events.location {
+            let targets = self.menu_targets.clone();
+            self.open_location_editor(targets);
+        }
+        if events.reveal {
+            if let Some(path) = self.menu_targets.first() {
+                reveal_in_explorer(path);
+            }
+        }
+    }
+}

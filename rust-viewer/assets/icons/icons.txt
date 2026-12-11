@@ -26,3 +26,11 @@ lock-open
 chart-bar
 map-pin
 photo
+layout-grid
+folder
+folder-plus
+sort-ascending
+sort-descending
+layout-sidebar
+subtask
+tag-plus

@@ -147,3 +147,192 @@ impl Measurement {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
+
+/// What the app is to do next in a timed run of the thumbnail grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridAction {
+    Wait,
+    /// One row down.
+    Row,
+    /// To the last photo.
+    End,
+    Close,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GridPhase {
+    Listing,
+    FirstScreen,
+    Scrolling,
+    LastScreen,
+}
+/// An opt-in timed run of the thumbnail grid (`--measure-grid`): how long a
+/// folder takes to list and to show its first screen of thumbnails, what a
+/// frame costs while the grid scrolls and thumbnails come in, and how long a
+/// jump to the end takes to fill. Isolated settings; no file is changed.
+pub struct GridTiming {
+    output: PathBuf,
+    started: Instant,
+    phase: GridPhase,
+    since: Instant,
+    last_frame: Option<Instant>,
+    waited: usize,
+    listed_ms: f64,
+    first_ms: f64,
+    first_tiles: usize,
+    work: Vec<f64>,
+    interval: Vec<f64>,
+    /// When the passes that read every photo's header (keywords and
+    /// ratings, the metadata index) were last seen finished.
+    background_ms: Option<f64>,
+    /// When the first and the last screen first had a picture in every
+    /// tile, quick ones (a photo's embedded picture) included.
+    first_shown_ms: Option<f64>,
+    last_shown_ms: Option<f64>,
+}
+/// Frames of scrolling, a row every fourth frame.
+const GRID_SCROLL_FRAMES: usize = 240;
+
+impl GridTiming {
+    pub fn new(output: PathBuf) -> Self {
+        Self {
+            output,
+            started: Instant::now(),
+            phase: GridPhase::Listing,
+            since: Instant::now(),
+            last_frame: None,
+            waited: 0,
+            listed_ms: 0.,
+            first_ms: 0.,
+            first_tiles: 0,
+            work: Vec::new(),
+            interval: Vec::new(),
+            background_ms: None,
+            first_shown_ms: None,
+            last_shown_ms: None,
+        }
+    }
+    /// Once a frame, before [`Self::frame`]: how many of the `asked`
+    /// thumbnails have a picture, quick or real.
+    pub fn shown(&mut self, asked: usize, shown: usize) {
+        if self.waited < 3 || asked == 0 || shown < asked {
+            return;
+        }
+        let ms = |from: Instant| from.elapsed().as_secs_f64() * 1000.;
+        match self.phase {
+            GridPhase::FirstScreen if self.first_shown_ms.is_none() => self.first_shown_ms = Some(ms(self.started)),
+            GridPhase::LastScreen if self.last_shown_ms.is_none() => self.last_shown_ms = Some(ms(self.since)),
+            _ => (),
+        }
+    }
+    /// Once a frame, before [`Self::frame`]: whether a pass that reads every
+    /// photo's header is still running.
+    pub fn background(&mut self, busy: bool) {
+        if self.phase == GridPhase::Listing {
+            return;
+        }
+        match (busy, self.background_ms) {
+            (true, _) => self.background_ms = None,
+            (false, None) => self.background_ms = Some(self.started.elapsed().as_secs_f64() * 1000.),
+            _ => (),
+        }
+    }
+    /// Once a frame, after it was drawn. `asked` thumbnails are wanted for
+    /// the rows in view and `loaded` of them are there; `work_ms` is what
+    /// drawing this frame took.
+    pub fn frame(&mut self, photos: usize, asked: usize, loaded: usize, work_ms: f64) -> GridAction {
+        let now = Instant::now();
+        let ms = |from: Instant| now.duration_since(from).as_secs_f64() * 1000.;
+        let between = self.last_frame.replace(now).map(ms);
+        if self.started.elapsed() > Duration::from_secs(120) {
+            self.finish(photos, None, Some("not finished within 120 seconds"));
+            return GridAction::Close;
+        }
+        // What is asked for follows the view a frame later.
+        self.waited += 1;
+        let filled = self.waited > 3 && asked > 0 && loaded == asked;
+        match self.phase {
+            GridPhase::Listing if photos > 0 => {
+                self.listed_ms = ms(self.started);
+                (self.phase, self.waited) = (GridPhase::FirstScreen, 0);
+            }
+            GridPhase::FirstScreen if filled => {
+                (self.first_ms, self.first_tiles) = (ms(self.started), asked);
+                (self.phase, self.waited) = (GridPhase::Scrolling, 0);
+            }
+            GridPhase::Scrolling => {
+                self.work.push(work_ms);
+                self.interval.extend(between);
+                if self.work.len() >= GRID_SCROLL_FRAMES {
+                    (self.phase, self.waited, self.since) = (GridPhase::LastScreen, 0, now);
+                    return GridAction::End;
+                }
+                if self.work.len() % 4 == 0 {
+                    return GridAction::Row;
+                }
+            }
+            GridPhase::LastScreen if filled => {
+                self.finish(photos, Some(ms(self.since)), None);
+                return GridAction::Close;
+            }
+            _ => (),
+        }
+        GridAction::Wait
+    }
+    fn finish(&mut self, photos: usize, last_ms: Option<f64>, error: Option<&str>) {
+        let spread = |values: &[f64]| {
+            let mut sorted = values.to_vec();
+            sorted.sort_by(f64::total_cmp);
+            let at = |share: f64| sorted.get(((sorted.len() as f64 - 1.) * share).round() as usize).copied();
+            serde_json::json!({"median": at(0.5), "p95": at(0.95), "max": at(1.)})
+        };
+        let record = serde_json::json!({
+            "ok": error.is_none(),
+            "error": error,
+            "photos": photos,
+            "listed_ms": self.listed_ms,
+            "first_screen_ms": self.first_ms,
+            "first_screen_shown_ms": self.first_shown_ms.unwrap_or(self.first_ms),
+            "first_screen_thumbnails": self.first_tiles,
+            "scroll_frames": self.work.len(),
+            "scroll_work_ms": spread(&self.work),
+            "scroll_interval_ms": spread(&self.interval),
+            "last_screen_ms": last_ms,
+            "last_screen_shown_ms": self.last_shown_ms.or(last_ms),
+            "background_done_ms": self.background_ms,
+            "method": "from the app's start; a screen counts as shown once every thumbnail asked for its rows is a texture; work is the time spent building a frame, interval the time between frames (drawing, texture upload and the display's refresh included)"
+        });
+        if let Some(parent) = self.output.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&self.output, serde_json::to_vec_pretty(&record).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grid_run_goes_through_its_phases_and_writes_its_record() {
+        let output = std::env::temp_dir().join(format!("photo-viewer-grid-timing-{}.json", std::process::id()));
+        let mut run = GridTiming::new(output.clone());
+        assert_eq!(run.frame(0, 0, 0, 1.), GridAction::Wait);
+        assert_eq!(run.frame(50, 0, 0, 1.), GridAction::Wait, "listed");
+        // The first screen: not before every thumbnail asked for is there.
+        for loaded in [0, 6, 12, 12] {
+            assert_eq!(run.frame(50, 12, loaded, 1.), GridAction::Wait);
+        }
+        let actions: Vec<GridAction> = (0..GRID_SCROLL_FRAMES).map(|_| run.frame(50, 12, 6, 2.)).collect();
+        assert_eq!(actions.iter().filter(|action| **action == GridAction::Row).count(), GRID_SCROLL_FRAMES / 4 - 1);
+        assert_eq!(actions.last(), Some(&GridAction::End));
+        for _ in 0..3 {
+            assert_eq!(run.frame(50, 12, 12, 1.), GridAction::Wait, "what is asked for follows a frame later");
+        }
+        assert_eq!(run.frame(50, 12, 12, 1.), GridAction::Close);
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+        assert_eq!(record["ok"], true);
+        assert_eq!((record["photos"].as_u64(), record["first_screen_thumbnails"].as_u64()), (Some(50), Some(12)));
+        assert_eq!(record["scroll_work_ms"]["median"], 2.);
+        let _ = std::fs::remove_file(output);
+    }
+}

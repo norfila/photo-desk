@@ -33,6 +33,14 @@ pub const LOCK_OPEN: char = '\u{eae1}';
 pub const CHART_BAR: char = '\u{ea59}';
 pub const MAP_PIN: char = '\u{eae8}';
 pub const PHOTO: char = '\u{eb0a}';
+pub const LAYOUT_GRID: char = '\u{edba}';
+pub const FOLDER: char = '\u{eaad}';
+pub const FOLDER_PLUS: char = '\u{eaab}';
+pub const SORT_ASCENDING: char = '\u{eb26}';
+pub const SORT_DESCENDING: char = '\u{eb27}';
+pub const LAYOUT_SIDEBAR: char = '\u{eada}';
+pub const SUBTASK: char = '\u{ec9f}';
+pub const TAG_PLUS: char = '\u{10097}';
 
 /// Every icon above, for the check that the font holds it.
 #[cfg(test)]
@@ -40,6 +48,7 @@ pub const ALL: &[char] = &[
     ARROW_LEFT, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_DOWN, MINUS, PLUS, ROTATE_CLOCKWISE, INFO_CIRCLE,
     MAXIMIZE, MINIMIZE, PINNED, PLAYER_PLAY, PLAYER_PAUSE, FILTER, CHECK, TRASH, PENCIL,
     COLUMNS_2, ARROWS_EXCHANGE, ARROW_BAR_TO_LEFT, LOCK, LOCK_OPEN, CHART_BAR, MAP_PIN, PHOTO,
+    LAYOUT_GRID, FOLDER, FOLDER_PLUS, SORT_ASCENDING, SORT_DESCENDING, LAYOUT_SIDEBAR, SUBTASK, TAG_PLUS,
 ];
 
 /// Make the icon font known to egui under its own family.
@@ -62,9 +71,11 @@ pub fn font(size: f32) -> FontId {
 pub fn paint(painter: &egui::Painter, center: Pos2, icon: char, size: f32, color: Color32) {
     // A row of text is taller than the icons' square and does not hold it in
     // its middle. A circle that fills the square shows where the middle is.
+    // Across, egui starts every outline at the left edge of its glyph, so a
+    // narrow icon (an arrow) is centred on its own width.
     let reference = painter.layout_no_wrap(INFO_CIRCLE.to_string(), font(size), color);
-    let middle = reference.mesh_bounds.center().to_vec2();
     let galley = painter.layout_no_wrap(icon.to_string(), font(size), color);
+    let middle = egui::vec2(galley.mesh_bounds.center().x, reference.mesh_bounds.center().y);
     painter.galley(center - middle, galley, color);
 }
 

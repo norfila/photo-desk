@@ -49,14 +49,35 @@ const GPS_BADGE_SIZE: f32 = 16.;
 type ScanResult = (u64, Result<Vec<PathBuf>, String>, Option<PathBuf>);
 type MetaResult = (u64, PathBuf, Metadata);
 type InformationResult = (PathBuf, Result<Metadata, String>);
-type ReviewJob = (PathBuf, u8, String);
-type ReviewWritten = (PathBuf, Result<Storage, String>);
-type ReviewImport = (u64, Vec<(PathBuf, FileReview)>, bool);
+type ReviewJob = (PathBuf, review_xmp::Edit);
+/// What became of one rewrite of a photo.
+struct ReviewWritten {
+    path: PathBuf,
+    /// How many queued changes went into it.
+    jobs: usize,
+    /// Where the photo's metadata lives, when anything was written.
+    storage: Option<Storage>,
+    /// The parts that could not be written.
+    failures: Vec<WriteFailure>,
+    /// The photo read again, when its position was to change: what the file
+    /// now says, whether the write worked or not.
+    metadata: Option<Metadata>,
+}
+type ReviewImport = (u64, Vec<(PathBuf, FileReview, crate::keywords::KeywordSet)>, bool);
+/// A part of an edit that could not be written: which, the message, and
+/// why it was refused if it was.
+struct WriteFailure {
+    part: review_xmp::Part,
+    text: String,
+    refusal: Option<review_xmp::Refusal>,
+}
 type TransferResult = (transfer::Mode, PathBuf, transfer::Report);
 
 /// What the folder view's main area shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FolderView {
+    /// The folder's photos as rows of thumbnails.
+    Grid,
     Photo,
     Statistics,
     Map,
@@ -77,6 +98,13 @@ pub struct PhotoApp {
     stage: Option<Stage>,
     texture: Option<TextureHandle>,
     thumbs: HashMap<PathBuf, TextureHandle>,
+    /// How many thumbnails are kept as textures, and those never let go
+    /// (the grid's rows in view).
+    thumb_room: usize,
+    thumb_keep: HashSet<PathBuf>,
+    /// Thumbnails that are only a photo's embedded picture so far: shown,
+    /// but still missing as far as asking the loader goes.
+    thumb_quick: HashSet<PathBuf>,
     thumb_order: VecDeque<PathBuf>,
     view: View,
     focused: bool,
@@ -88,7 +116,7 @@ pub struct PhotoApp {
     information_rx: Receiver<InformationResult>,
     information_cache: HashMap<PathBuf, Result<Metadata, String>>,
     information_order: VecDeque<PathBuf>,
-    information_pending: Option<PathBuf>,
+    information_pending: HashSet<PathBuf>,
     distraction: bool,
     chrome: ChromeVisibility,
     chrome_rect: Option<Rect>,
@@ -132,16 +160,26 @@ pub struct PhotoApp {
     capture: Option<Capture>,
     first_painted: Option<f64>,
     measurement: Option<crate::measurement::Measurement>,
+    grid_timing: Option<crate::measurement::GridTiming>,
+    caption_probe: Option<crate::caption::Probe>,
+    /// With the title bar merged in: the stretch of the top row that is
+    /// empty, from and to, in points.
+    caption_gap: Option<(f32, f32)>,
     keymap: Keymap,
     shortcut_editor: shortcuts::Editor,
     /// Photo files are only written in normal use, never in tests or verification.
     files_writable: bool,
+    /// A timed run that reads the photos' keywords and ratings as a real
+    /// session does (`--read-files`), still without writing to them.
+    reads_files: bool,
     review_writer: Sender<ReviewJob>,
     review_written: Receiver<ReviewWritten>,
     review_import_token: Arc<AtomicU64>,
     review_import_tx: Sender<ReviewImport>,
     review_import_rx: Receiver<ReviewImport>,
     review_import_changed: bool,
+    /// Ratings saved in the folder's photos are being read.
+    review_import_running: bool,
     /// Direction of the last previous/next step, for neighbor preloading.
     last_step: isize,
     /// Height of the information panel's rating row, measured each frame.
@@ -166,6 +204,16 @@ pub struct PhotoApp {
     /// Compare's Link Focus: both sides share zoom and position.
     compare_linked: bool,
     folder_view: FolderView,
+    /// Where browsing happens, and where leaving another view comes back to:
+    /// the grid, or the photo with the filmstrip.
+    home: FolderView,
+    grid: grid::GridUi,
+    sorting: sorting::SortUi,
+    /// The folder tree on the left.
+    folders: folders::FoldersUi,
+    /// The folder that was opened has no photos (and is not a mistake to
+    /// report: it may only hold other folders).
+    empty_folder: bool,
     stats: stats::StatsUi,
     map: map::MapUi,
     /// Photos selected beside the current one (Ctrl/Shift+click).
@@ -181,6 +229,24 @@ pub struct PhotoApp {
     last_tile_click: Option<PathBuf>,
     /// Set while the window is starting; see [`Startup`].
     startup: Option<Startup>,
+    /// The keyword list and the Keywords tab of the right panel.
+    kw: keyword_panel::KeywordUi,
+    /// Which tab the right panel shows.
+    side_tab: place::SideTab,
+    /// Positions that wait to be written, and the Location tab.
+    place: place::PlaceUi,
+    /// Counts the changes to positions and to which photos are shown; what
+    /// is worked out from them (the map's markers) is kept until it moves.
+    positions_rev: u64,
+    /// The colour wheel of the shown picture: which picture (and for which
+    /// appearance) it was worked out for.
+    scope: Option<((usize, bool), TextureHandle)>,
+    /// Changes sent to the writer whose outcome has not come back, and when
+    /// one last did.
+    writes_waiting: std::cell::Cell<usize>,
+    writer_active: std::cell::Cell<Instant>,
+    /// The window closes once the writer is done.
+    close_after_writing: bool,
 }
 
 /// How many frames the window draws at its final size before it is shown.
@@ -240,25 +306,40 @@ impl PhotoApp {
                 information_ctx.request_repaint();
             }
         });
-        // Ratings are written to photos off the UI thread. Rapid changes to
-        // one photo collapse into a single write of the latest value.
+        // Ratings and keywords are written to photos off the UI thread. Rapid
+        // changes to one photo are merged into a single rewrite of the file.
         let (review_writer, review_jobs) = mpsc::channel::<ReviewJob>();
         let (written_tx, review_written) = mpsc::channel();
         let writer_ctx = ctx.clone();
         let _ = thread::Builder::new()
             .name("review-writer".into())
             .spawn(move || {
-                while let Ok(job) = review_jobs.recv() {
-                    let mut pending = vec![job];
+                while let Ok((path, edit)) = review_jobs.recv() {
+                    let mut pending = vec![(path, edit, 1)];
                     thread::sleep(Duration::from_millis(150));
-                    while let Ok(job) = review_jobs.try_recv() {
-                        pending.retain(|(path, _, _)| path != &job.0);
-                        pending.push(job);
+                    while let Ok((path, edit)) = review_jobs.try_recv() {
+                        match pending.iter_mut().find(|(earlier, _, _)| earlier == &path) {
+                            Some((_, earlier, jobs)) => {
+                                earlier.merge(edit);
+                                *jobs += 1;
+                            }
+                            None => pending.push((path, edit, 1)),
+                        }
                     }
-                    for (path, rating, flag) in pending {
-                        let result = review_xmp::write_review(&path, rating, &flag)
-                            .map_err(|e| e.to_string());
-                        if written_tx.send((path, result)).is_err() {
+                    for (path, edit, jobs) in pending {
+                        // A photo that refuses one part still takes the others.
+                        let (storage, failed) = review_xmp::write_parts(&path, &edit);
+                        let failures = failed
+                            .into_iter()
+                            .map(|(part, error)| WriteFailure {
+                                part,
+                                text: error.to_string(),
+                                refusal: review_xmp::refusal(&error),
+                            })
+                            .collect();
+                        let metadata = edit.position.and_then(|_| decode::read_metadata_full(&path).ok());
+                        let written = ReviewWritten { path, jobs, storage, failures, metadata };
+                        if written_tx.send(written).is_err() {
                             return;
                         }
                         writer_ctx.request_repaint();
@@ -271,18 +352,22 @@ impl PhotoApp {
             settings.preferences.raw_develop,
             Ordering::Relaxed,
         );
+        let keyword_list =
+            crate::keyword_list::KeywordList::load(settings.path.with_file_name("keywords.json"));
         let keymap = Keymap::new(&settings.preferences.shortcuts);
         let now = Instant::now();
         let mut app = Self {
             keymap,
             shortcut_editor: shortcuts::Editor::default(),
             files_writable: false,
+            reads_files: false,
             review_writer,
             review_written,
             review_import_token: Arc::new(AtomicU64::new(0)),
             review_import_tx,
             review_import_rx,
             review_import_changed: false,
+            review_import_running: false,
             last_step: 1,
             rating_block_height: 70.,
             window_fullscreen: false,
@@ -297,6 +382,11 @@ impl PhotoApp {
             compare: None,
             compare_linked: true,
             folder_view: FolderView::Photo,
+            home: if settings.browsing.view == "grid" { FolderView::Grid } else { FolderView::Photo },
+            grid: grid::GridUi::default(),
+            sorting: sorting::SortUi::default(),
+            folders: folders::FoldersUi::default(),
+            empty_folder: false,
             stats: stats::StatsUi::default(),
             map: map::MapUi::default(),
             selection: Selection::default(),
@@ -306,6 +396,14 @@ impl PhotoApp {
             transferring: None,
             last_tile_click: None,
             startup: None,
+            kw: keyword_panel::KeywordUi::new(keyword_list),
+            side_tab: place::SideTab::default(),
+            place: place::PlaceUi::default(),
+            positions_rev: 0,
+            scope: None,
+            writes_waiting: std::cell::Cell::new(0),
+            writer_active: std::cell::Cell::new(now),
+            close_after_writing: false,
             ctx: ctx.clone(),
             title_bar: None,
             loader: Loader::new(ctx),
@@ -319,6 +417,9 @@ impl PhotoApp {
             stage: None,
             texture: None,
             thumbs: HashMap::new(),
+            thumb_room: grid::THUMB_ROOM,
+            thumb_keep: HashSet::new(),
+            thumb_quick: HashSet::new(),
             thumb_order: VecDeque::new(),
             view: View::default(),
             focused: false,
@@ -330,7 +431,7 @@ impl PhotoApp {
             information_rx,
             information_cache: HashMap::new(),
             information_order: VecDeque::new(),
-            information_pending: None,
+            information_pending: HashSet::new(),
             distraction: false,
             chrome: ChromeVisibility::default(),
             chrome_rect: None,
@@ -371,6 +472,9 @@ impl PhotoApp {
             capture,
             first_painted: None,
             measurement: None,
+            grid_timing: None,
+            caption_probe: None,
+            caption_gap: None,
         };
         if let Some(warning) = app
             .reviews
@@ -432,6 +536,13 @@ impl PhotoApp {
         }
     }
     fn open_paths(&mut self, paths: Vec<PathBuf>, external: bool) {
+        // Positions that wait belong to this folder: they are asked about first.
+        if self.positions_wait() {
+            self.place.ask = Some(place::After::Open(paths, external, self.folders.from_tree));
+            return;
+        }
+        // The location editor's list belongs to the folder that is left.
+        self.place.editor = None;
         let paths: Vec<_> = paths
             .into_iter()
             .filter(|p| p.exists())
@@ -461,6 +572,18 @@ impl PhotoApp {
         } else {
             None
         };
+        // A photo that is opened is shown; a folder is browsed where
+        // browsing was done last.
+        let view_before = self.folder_view;
+        if selected.is_some() && self.folder_view == FolderView::Grid {
+            self.folder_view = FolderView::Photo;
+        } else if selected.is_none() && self.folder_view == FolderView::Photo && !self.focused {
+            self.folder_view = self.home;
+        }
+        if self.folders.again {
+            self.folder_view = view_before;
+        }
+        self.grid_ask_again();
         if external && selected.is_some() {
             self.focused = self.settings.preferences.external_focused;
             self.viewer_info = false;
@@ -478,18 +601,38 @@ impl PhotoApp {
         } else {
             first.parent().map(Path::to_path_buf)
         } {
-            self.settings.remember_folder(&parent.to_string_lossy());
+            // A walk through the tree would fill the recent folders.
+            if self.folders.from_tree {
+                self.settings.last_folder = parent.to_string_lossy().into_owned();
+            } else {
+                self.settings.remember_folder(&parent.to_string_lossy());
+            }
+            let folders: Vec<PathBuf> = paths.iter().filter(|path| path.is_dir()).cloned().collect();
+            self.folders.chosen = if folders.is_empty() { vec![parent.clone()] } else { folders };
+            // Folders left out of a shown one go with it.
+            let chosen = &self.folders.chosen;
+            self.folders.left_out.retain(|left| chosen.iter().any(|shown| left != shown && left.starts_with(shown)));
+            self.folders.current = Some(parent);
+            if !self.folders.from_tree {
+                self.folders_adopt(&paths);
+                self.folders_reveal();
+            }
         }
+        self.empty_folder = false;
         let tx = self.scan_tx.clone();
         let context = self.ctx.clone();
         let token = self.scan_token;
+        // A folder comes with the folders inside it, unless that is
+        // switched off. A photo comes with those beside it.
+        let inside = self.settings.browsing.subfolders;
+        let (chosen, left_out) = (self.folders.chosen.clone(), self.folders.left_out.clone());
         thread::spawn(move || {
             let result = (|| {
                 let mut files = Vec::new();
                 if paths.len() == 1 {
                     if first.is_dir() {
                         files =
-                            library::discover_images(&first, false).map_err(|e| e.to_string())?;
+                            library::discover_images(&first, inside).map_err(|e| e.to_string())?;
                     } else {
                         files = library::discover_siblings(&first).map_err(|e| e.to_string())?;
                     }
@@ -497,7 +640,7 @@ impl PhotoApp {
                     for p in paths {
                         if p.is_dir() {
                             files.extend(
-                                library::discover_images(&p, false).map_err(|e| e.to_string())?,
+                                library::discover_images(&p, inside).map_err(|e| e.to_string())?,
                             );
                         } else if library::is_image(&p) {
                             files.push(p);
@@ -506,6 +649,10 @@ impl PhotoApp {
                 }
                 let mut seen = HashSet::new();
                 files.retain(|p| seen.insert(p.clone()));
+                // Folders inside a shown one that were taken out again.
+                if !left_out.is_empty() {
+                    files.retain(|p| p.parent().is_some_and(|folder| library::folder_shown(folder, &chosen, &left_out, inside)));
+                }
                 Ok(files)
             })();
             let _ = tx.send((token, result, selected));
@@ -608,6 +755,8 @@ impl PhotoApp {
             return;
         }
         self.view.original = data.original_size;
+        // The colour wheel is worked out again for the new picture.
+        self.scope = None;
         self.texture = Some(self.ctx.load_texture(
             "selected-photo",
             color_image(&data.pixels, data.width, data.height),
@@ -641,18 +790,36 @@ impl PhotoApp {
             .collect();
         self.loader.boost(&paths);
     }
-    fn ensure_thumb(&mut self, path: &Path) -> Option<egui::TextureId> {
-        if let Some(t) = self.thumbs.get(path) {
-            return Some(t.id());
+    /// A photo's thumbnail and its size in pixels, if it has been loaded.
+    /// The texture knows its size, so a loaded tile costs no look at the
+    /// loader's cache (which checks the file on disk each time).
+    fn thumb(&self, path: &Path) -> Option<(egui::TextureId, Vec2)> {
+        self.thumbs.get(path).map(|texture| (texture.id(), texture.size_vec2()))
+    }
+    /// The same, asking the loader for a thumbnail that is missing or is
+    /// only the photo's embedded picture so far.
+    fn ensure_thumb(&mut self, path: &Path) -> Option<(egui::TextureId, Vec2)> {
+        let shown = self.thumb(path);
+        if shown.is_some() && !self.thumb_quick.contains(path) {
+            return shown;
         }
         if let Some(data) = self.loader.thumbnail(path) {
             self.store_thumb(path.to_path_buf(), &data);
-            return self.thumbs.get(path).map(TextureHandle::id);
+            return self.thumb(path);
         }
-        self.loader.request_thumbnail(path);
-        None
+        self.loader.request_thumbnail(path, shown.is_none());
+        shown
+    }
+    /// A quick picture (the photo's embedded one) is shown until the real
+    /// thumbnail comes, never in its place.
+    fn store_quick_thumb(&mut self, path: PathBuf, data: &Decoded) {
+        if !self.thumbs.contains_key(&path) {
+            self.store_thumb(path.clone(), data);
+            self.thumb_quick.insert(path);
+        }
     }
     fn store_thumb(&mut self, path: PathBuf, data: &Decoded) {
+        self.thumb_quick.remove(&path);
         let rgba = color_image(&data.pixels, data.width, data.height);
         if let Some(t) = self.thumbs.get_mut(&path) {
             t.set(rgba, TextureOptions::LINEAR);
@@ -668,17 +835,23 @@ impl PhotoApp {
         }
         self.thumb_order.retain(|p| p != &path);
         self.thumb_order.push_back(path);
-        while self.thumb_order.len() > 192 {
-            if let Some(old) = self.thumb_order.pop_front() {
+        // The oldest go first, but never one the grid has in view: it would
+        // be asked for again at once.
+        let mut spared = 0;
+        while self.thumb_order.len() > self.thumb_room && spared < self.thumb_order.len() {
+            let Some(old) = self.thumb_order.pop_front() else { break };
+            if self.thumb_keep.contains(&old) {
+                self.thumb_order.push_back(old);
+                spared += 1;
+            } else {
                 self.thumbs.remove(&old);
+                self.thumb_quick.remove(&old);
             }
         }
     }
     fn poll(&mut self) {
         while let Ok((path, metadata)) = self.information_rx.try_recv() {
-            if self.information_pending.as_ref() == Some(&path) {
-                self.information_pending = None;
-            }
+            self.information_pending.remove(&path);
             self.information_order.retain(|p| p != &path);
             self.information_order.push_back(path.clone());
             self.information_cache.insert(path, metadata);
@@ -688,27 +861,52 @@ impl PhotoApp {
                 }
             }
         }
-        while let Ok((path, result)) = self.review_written.try_recv() {
-            match result {
-                // The panel re-reads the file so its XMP section shows the new values.
-                Ok(Storage::Embedded | Storage::Sidecar) => {
-                    self.information_cache.remove(&path);
+        let mut positions_read = false;
+        while let Ok(written) = self.review_written.try_recv() {
+            let path = written.path;
+            self.writes_waiting.set(self.writes_waiting.get().saturating_sub(written.jobs));
+            self.writer_active.set(Instant::now());
+            // The panel re-reads the file so its XMP section shows the new values.
+            if matches!(written.storage, Some(Storage::Embedded | Storage::Sidecar)) {
+                self.information_cache.remove(&path);
+            }
+            // The window stays when something could not be written.
+            self.close_after_writing &= written.failures.is_empty();
+            for failure in written.failures {
+                match failure.part {
+                    review_xmp::Part::Keywords => self.keywords_not_written(&path, failure.refusal, &failure.text),
+                    review_xmp::Part::Position => self.position_not_written(&path, failure.refusal, &failure.text),
+                    review_xmp::Part::Review => self.notice(tf(
+                        "notice.rating_not_in_file",
+                        &[("file", &file_name(&path)), ("error", &failure.text)],
+                    )),
                 }
-                Ok(Storage::LibraryOnly) => {}
-                Err(error) => self.notice(tf(
-                    "notice.rating_not_in_file",
-                    &[("file", &file_name(&path)), ("error", &error)],
-                )),
+            }
+            if let Some(metadata) = written.metadata {
+                positions_read |= self.position_read(&path, metadata);
             }
         }
+        if positions_read {
+            self.positions_changed();
+        }
+        self.poll_keyword_folder();
         while let Ok((token, found, done)) = self.review_import_rx.try_recv() {
             if token != self.review_import_token.load(Ordering::Relaxed) {
                 continue;
             }
-            for (path, review) in found {
-                self.review_import_changed |=
-                    self.reviews
-                        .merge_from_file(&path, review.rating, review.flag);
+            for (path, review, keywords) in found {
+                if !review.is_empty() {
+                    self.review_import_changed |=
+                        self.reviews
+                            .merge_from_file(&path, review.rating, review.flag);
+                }
+                self.keywords_read(path, keywords);
+            }
+            if done {
+                self.review_import_running = false;
+                if self.sort_key() == sorting::SortKey::Rating {
+                    self.sort_data_read();
+                }
             }
             if done && std::mem::take(&mut self.review_import_changed) {
                 if let Err(error) = self.reviews.persist() {
@@ -732,12 +930,20 @@ impl PhotoApp {
             match result {
                 Ok(paths) if !paths.is_empty() => {
                     self.paths = paths;
+                    self.sort_folder_changed();
+                    // The folder is read in order of name.
+                    if self.sort_key() != sorting::SortKey::Name || self.settings.browsing.descending {
+                        self.order_paths();
+                    }
                     // Keep the metadata index to this folder's photos.
                     let current: HashSet<&PathBuf> = self.paths.iter().collect();
                     self.metadata.retain(|path, _| current.contains(path));
                     self.facets_dirty = true;
                     self.apply_filter(preferred);
+                    self.keywords_folder_changed();
                     self.import_file_reviews();
+                    // Ratings from the files may still change the order.
+                    self.sorting.waiting |= self.sort_key() == sorting::SortKey::Rating && self.review_import_running;
                     if self.fui.palette_open || self.fui.editing.is_some() || self.settings.preferences.gps_markers {
                         self.ensure_index();
                     }
@@ -746,12 +952,25 @@ impl PhotoApp {
                     self.clear_selection();
                     self.paths.clear();
                     self.visible.clear();
-                    self.notice(t("notice.no_supported"));
+                    self.metadata.clear();
+                    self.facets_dirty = true;
+                    self.empty_folder = true;
+                    // In the tree, a folder that only holds other folders
+                    // is an everyday click; the photo area says it is empty.
+                    if !self.folders_showing() {
+                        self.notice(t("notice.no_supported"));
+                    }
                 }
                 Err(e) => self.notice(tf("notice.folder_failed", &[("error", &e)])),
             }
         }
         while let Ok(result) = self.loader.receiver.try_recv() {
+            if result.quick {
+                if let Ok(data) = &result.result {
+                    self.store_quick_thumb(result.path, data);
+                }
+                continue;
+            }
             if let Ok(data) = &result.result {
                 if result.stage == Stage::Thumbnail {
                     self.store_thumb(result.path.clone(), data);
@@ -783,6 +1002,7 @@ impl PhotoApp {
         let mut changed = false;
         while let Ok((generation, path, data)) = self.meta_rx.try_recv() {
             self.metadata.insert(path, data);
+            self.positions_rev += 1;
             self.facets_dirty = true;
             if generation == self.meta_token.load(Ordering::Relaxed) {
                 self.meta_done += 1;
@@ -792,6 +1012,11 @@ impl PhotoApp {
         if changed && self.filter.needs_metadata() {
             self.apply_filter(None);
         }
+        if changed && self.meta_done >= self.meta_total && self.sort_key() == sorting::SortKey::Captured {
+            self.sort_data_read();
+        }
+        self.poll_sorting();
+        self.poll_folders();
         if self.preview_due.is_some_and(|t| Instant::now() >= t) {
             self.preview_due = None;
             if self.stage != Some(Stage::Full) {
@@ -865,6 +1090,7 @@ impl PhotoApp {
             .cloned()
             .collect();
         self.visible = visible;
+        self.positions_rev += 1;
         self.selection.retain(&self.visible);
         if !self.visible.is_empty() {
             let path = target
@@ -1067,19 +1293,27 @@ impl PhotoApp {
         {
             return;
         }
-        let _ = self.review_writer.send((
-            path.to_path_buf(),
-            self.reviews.rating(path),
-            self.reviews.flag(path).to_owned(),
-        ));
+        let review = Some((self.reviews.rating(path), self.reviews.flag(path).to_owned()));
+        self.send_write(path, review_xmp::Edit { review, ..Default::default() });
+    }
+    /// Queue a change to a photo's file. The window does not close while
+    /// one is on its way.
+    fn send_write(&self, path: &Path, edit: review_xmp::Edit) {
+        if self.review_writer.send((path.to_path_buf(), edit)).is_ok() {
+            self.writes_waiting.set(self.writes_waiting.get() + 1);
+            self.writer_active.set(Instant::now());
+        }
     }
     /// Read ratings and flags already stored in the photos (for example by
     /// Lightroom) so stars, filters, and the filmstrip reflect them.
     fn import_file_reviews(&mut self) {
         let token = self.review_import_token.fetch_add(1, Ordering::Relaxed) + 1;
-        if !self.files_writable || !self.settings.preferences.write_xmp {
+        if !self.files_writable && !self.reads_files {
             return;
         }
+        // Keywords are read in any case; ratings only while they are also
+        // written to the files.
+        let reviews = self.settings.preferences.write_xmp;
         let paths: Vec<_> = self
             .paths
             .iter()
@@ -1089,6 +1323,7 @@ impl PhotoApp {
         if paths.is_empty() {
             return;
         }
+        self.review_import_running = true;
         let epoch = self.review_import_token.clone();
         let tx = self.review_import_tx.clone();
         let ctx = self.ctx.clone();
@@ -1103,11 +1338,9 @@ impl PhotoApp {
                     }
                     let found = chunk
                         .iter()
-                        .filter_map(|p| {
-                            review_xmp::read_review(p)
-                                .ok()
-                                .filter(|r| !r.is_empty())
-                                .map(|r| (p.clone(), r))
+                        .map(|p| {
+                            let (review, keywords) = review_xmp::read_file_patiently(p).unwrap_or_default();
+                            (p.clone(), if reviews { review } else { FileReview::default() }, keywords)
                         })
                         .collect();
                     if tx.send((token, found, index == last)).is_err() {
@@ -1132,6 +1365,12 @@ impl PhotoApp {
     }
     /// Show or hide the GPS badge on the filmstrip's thumbnails. The photos'
     /// positions are read in the background the first time.
+    /// The photos' keywords under their thumbnails, or not.
+    fn toggle_tile_keywords(&mut self) {
+        self.settings.preferences.tile_keywords = !self.settings.preferences.tile_keywords;
+        self.save_settings();
+        self.scroll_to_current = true;
+    }
     fn toggle_gps_markers(&mut self) {
         let show = !self.settings.preferences.gps_markers;
         self.settings.preferences.gps_markers = show;
@@ -1156,6 +1395,11 @@ impl PhotoApp {
         }
         if self.transferring.is_some() {
             self.notice(t("transfer.busy"));
+            return;
+        }
+        // A photo that leaves the folder would leave its new position behind.
+        if mode == transfer::Mode::Move && photos.iter().any(|photo| self.place.pending.contains_key(photo)) {
+            self.notice(t("position.apply_first"));
             return;
         }
         let count = tn("filter.photos", photos.len());
@@ -1201,6 +1445,8 @@ impl PhotoApp {
         }
         if moving && !report.done.is_empty() {
             let gone: HashSet<PathBuf> = report.done.iter().map(|(from, _)| from.clone()).collect();
+            self.location_rows_gone(&gone);
+            self.positions_rev += 1;
             // Where the selection goes when its photo left: the next photo
             // that stayed, else the one before it.
             let next = self.current.as_ref().filter(|c| gone.contains(*c)).and_then(|current| {
@@ -1222,6 +1468,7 @@ impl PhotoApp {
             self.visible.retain(|p| !gone.contains(p));
             self.metadata.retain(|p, _| !gone.contains(p));
             self.thumbs.retain(|p, _| !gone.contains(p));
+            self.thumb_quick.retain(|p| !gone.contains(p));
             self.thumb_order.retain(|p| !gone.contains(p));
             self.information_cache.retain(|p, _| !gone.contains(p));
             self.information_order.retain(|p| !gone.contains(p));
@@ -1286,9 +1533,19 @@ impl PhotoApp {
         self.view.sizing = self.preferred_sizing();
         self.view.pan = Vec2::ZERO;
     }
+    /// The grid or the photo with the filmstrip becomes the place to browse.
+    fn show_home(&mut self, view: FolderView) {
+        if self.home != view {
+            self.home = view;
+            self.settings.browsing.view = if view == FolderView::Grid { "grid" } else { "photo" }.into();
+            self.save_settings();
+        }
+        self.browser();
+    }
+    /// Back to browsing the folder, from any other view.
     fn browser(&mut self) {
         self.end_compare();
-        self.folder_view = FolderView::Photo;
+        self.folder_view = self.home;
         if self.fullscreen {
             self.set_fullscreen(false)
         }
@@ -1308,13 +1565,13 @@ impl PhotoApp {
         self.slideshow = false;
         self.distraction = false;
         self.folder_view = view;
-        if view != FolderView::Photo {
+        if matches!(view, FolderView::Statistics | FolderView::Map) {
             self.ensure_index();
         }
     }
     fn toggle_folder_view(&mut self, view: FolderView) {
         if self.folder_view == view {
-            self.folder_view = FolderView::Photo;
+            self.folder_view = self.home;
             self.scroll_to_current = true;
         } else {
             self.show_folder_view(view);
@@ -1389,6 +1646,7 @@ impl PhotoApp {
             return;
         }
         if self.dialogs.busy()
+            || self.kw.confirm.is_some()
             || self.shortcut_editor.is_open()
             || self.chrome_menu_open
             || self.ctx.egui_wants_keyboard_input()
@@ -1402,6 +1660,8 @@ impl PhotoApp {
         {
             return;
         }
+        self.grid_keys();
+        self.location_keys();
         let ctx = self.ctx.clone();
         let keymap = &self.keymap;
         let commands: Vec<Command> = ctx.input_mut(|input| {
@@ -1437,6 +1697,9 @@ impl PhotoApp {
         }
     }
     fn run_command(&mut self, command: Command) {
+        if self.location_editing() && !self.location_command(command) {
+            return;
+        }
         match command {
             Command::NextPhoto => self.navigate(1),
             Command::PreviousPhoto => self.navigate(-1),
@@ -1457,13 +1720,15 @@ impl PhotoApp {
                     self.focus()
                 }
             }
-            Command::Grid => self.browser(),
+            Command::Grid => self.show_home(FolderView::Grid),
+            Command::Photo => self.show_home(FolderView::Photo),
             Command::Compare => self.toggle_compare(),
             Command::CompareSwap => self.swap_compare(),
             Command::CompareMakeSelect => self.make_select(),
             Command::Statistics => self.toggle_folder_view(FolderView::Statistics),
             Command::Map => self.toggle_folder_view(FolderView::Map),
             Command::GpsMarkers => self.toggle_gps_markers(),
+            Command::TileKeywords => self.toggle_tile_keywords(),
             Command::SelectAll => {
                 if !self.comparing() {
                     self.selection.select_all(&self.visible);
@@ -1480,8 +1745,9 @@ impl PhotoApp {
                 self.slideshow = false;
                 if self.fullscreen {
                     self.set_fullscreen(false)
-                } else if self.folder_view != FolderView::Photo {
-                    self.folder_view = FolderView::Photo
+                } else if matches!(self.folder_view, FolderView::Statistics | FolderView::Map) {
+                    self.folder_view = self.home;
+                    self.scroll_to_current = true
                 } else if self.comparing() {
                     self.end_compare()
                 } else if self.focused {
@@ -1501,6 +1767,12 @@ impl PhotoApp {
             Command::RotateRight => self.rotate(1),
             Command::RotateLeft => self.rotate(3),
             Command::Info => self.toggle_info(),
+            Command::InfoOverlay => self.step_overlay(),
+            Command::Keywords => self.show_keywords(),
+            Command::Location => self.open_location_editor(Vec::new()),
+            Command::Folders => self.toggle_folders(),
+            Command::Subfolders => self.toggle_subfolders(),
+            Command::UndoKeywords => self.undo_keywords(),
             Command::TogglePanels => {
                 if self.focused || self.fullscreen {
                     self.toggle_ribbon()
@@ -1604,6 +1876,11 @@ impl PhotoApp {
     /// The position the previous/next buttons step from: the candidate's
     /// while comparing, else the selection's.
     fn stepping_position(&self) -> (usize, usize) {
+        // The location editor's arrows walk its list.
+        if let Some(editor) = self.place.editor.as_ref().filter(|_| self.location_editing()) {
+            let at = editor.active.as_ref().and_then(|active| editor.photos.iter().position(|photo| photo == active));
+            return (at.map_or(0, |at| at + 1), editor.photos.len());
+        }
         let Some(compare) = &self.compare else {
             return self.position();
         };
@@ -1953,7 +2230,10 @@ impl PhotoApp {
     /// on the left; zoom and view controls on the right. It uses the same
     /// controls as the floating photo toolbar.
     fn top_bar(&mut self, root: &mut egui::Ui) {
-        egui::Panel::top("top-bar")
+        // With the title bar merged in: the stretch of the row that no
+        // control takes, which is what the window is moved by.
+        let mut gap = None;
+        let panel = egui::Panel::top("top-bar")
             .exact_size(44.)
             .frame(
                 egui::Frame::new()
@@ -1963,10 +2243,15 @@ impl PhotoApp {
             .show(root, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4., 0.);
                 ui.horizontal_centered(|ui| {
+                    let folders = self.folders_showing();
+                    let hint = self.hint(t("command.folders"), Command::Folders);
+                    if island_icon(ui, "bar-folders", IslandIcon::Sidebar, &hint, true, folders).clicked() {
+                        self.toggle_folders();
+                    }
                     self.menu_bar(ui);
                     island_separator(ui);
-                    let (index, count) = self.position();
                     let (step_index, step_count) = self.stepping_position();
+                    let (index, count) = if self.location_editing() { (step_index, step_count) } else { self.position() };
                     if island_icon(
                         ui,
                         "bar-previous",
@@ -1977,7 +2262,7 @@ impl PhotoApp {
                     )
                     .clicked()
                     {
-                        self.navigate(-1);
+                        self.run_command(Command::PreviousPhoto);
                     }
                     self.position_label(ui, index, count);
                     if island_icon(
@@ -1990,7 +2275,7 @@ impl PhotoApp {
                     )
                     .clicked()
                     {
-                        self.navigate(1);
+                        self.run_command(Command::NextPhoto);
                     }
                     island_separator(ui);
                     let bar_shown = self.settings.preferences.show_filter_bar && !self.distraction;
@@ -2015,7 +2300,7 @@ impl PhotoApp {
                     // here, sized to the space the right-hand controls leave.
                     let comparing = self.comparing();
                     let shown = self.folder_view;
-                    let room = ui.available_width() - BAR_RIGHT_GROUP.0;
+                    let room = ui.available_width() - BAR_RIGHT_GROUP.0 - self.caption_reserve();
                     if !bar_shown && !comparing && shown == FolderView::Photo && self.filter.has_rules() && room > 90. {
                         let summary = self.filter.summary();
                         let text = if self.filter.enabled {
@@ -2037,7 +2322,19 @@ impl PhotoApp {
                             self.run_command(Command::FilterBar);
                         }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let gap_from = ui.cursor().left() + 6.;
+                    let right = ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        // The window's buttons stand right of these; the
+                        // row's own margin is theirs too.
+                        let room = self.caption_room();
+                        if room > 0. {
+                            ui.add_space(room - 6.);
+                        }
+                        // In a narrow window the row keeps a stretch to move
+                        // the window by, and gives up the zoom steps and the
+                        // rotation for it (both are in the View menu).
+                        let free = if room > 0. { ui.available_width() - caption_bar::HANDLE } else { f32::INFINITY };
+                        let (steps, rotation) = (free >= BAR_RIGHT_GROUP.0, free >= BAR_RIGHT_GROUP.0 - 64.);
                         if island_icon(
                             ui,
                             "bar-fullscreen",
@@ -2063,20 +2360,23 @@ impl PhotoApp {
                             self.toggle_info();
                         }
                         if self.folder_view == FolderView::Photo || self.focused {
-                            if island_icon(
-                                ui,
-                                "bar-rotate",
-                                IslandIcon::Rotate,
-                                &self.hint(t("command.rotate-right"), Command::RotateRight),
-                                true,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                self.rotate(1);
+                            if rotation {
+                                if island_icon(
+                                    ui,
+                                    "bar-rotate",
+                                    IslandIcon::Rotate,
+                                    &self.hint(t("command.rotate-right"), Command::RotateRight),
+                                    true,
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    self.rotate(1);
+                                }
+                                island_separator(ui);
                             }
-                            island_separator(ui);
-                            if island_icon(
+                            if steps
+                                && island_icon(
                                 ui,
                                 "bar-zoom-in",
                                 IslandIcon::Plus,
@@ -2089,7 +2389,8 @@ impl PhotoApp {
                                 self.zoom_by(1.25);
                             }
                             self.zoom_menu(ui, "bar-zoom", BAR_ZOOM_POPUP);
-                            if island_icon(
+                            if steps
+                                && island_icon(
                                 ui,
                                 "bar-zoom-out",
                                 IslandIcon::Minus,
@@ -2103,8 +2404,13 @@ impl PhotoApp {
                             }
                         }
                     });
+                    gap = Some((gap_from, right.response.rect.left() - 6.));
                 });
             });
+        self.caption_gap = gap.filter(|_| self.merged());
+        if self.merged() {
+            self.caption_buttons(root, panel.response.rect, gap);
+        }
     }
     /// One switch for what the folder view shows: the photo, two photos side
     /// by side (Lightroom's Compare, C), the statistics, or the map. The view
@@ -2115,8 +2421,10 @@ impl PhotoApp {
         let comparing = self.comparing();
         let shown = self.folder_view;
         let photo = shown == FolderView::Photo && !comparing;
+        let grid = shown == FolderView::Grid;
         let views = [
-            ("bar-photo", IslandIcon::Photo, t("menu.photo"), self.hint(t("menu.photo"), Command::Grid), photo),
+            ("bar-grid", IslandIcon::Grid, t("grid.title"), self.hint(t("command.grid"), Command::Grid), grid),
+            ("bar-photo", IslandIcon::Photo, t("menu.photo"), self.hint(t("command.photo"), Command::Photo), photo),
             (
                 "bar-compare",
                 IslandIcon::Compare,
@@ -2137,7 +2445,7 @@ impl PhotoApp {
         // compare controls and a little air.
         let named_width: f32 = views.iter().map(|view| chip_width(ui, view.2, true, false, 120.) + 4.).sum();
         let right_group = if shown == FolderView::Photo { BAR_RIGHT_GROUP.0 } else { BAR_RIGHT_GROUP.1 };
-        let others = right_group + if comparing { 96. } else { 0. } + 40.;
+        let others = right_group + if comparing { 96. } else { 0. } + 40. + self.caption_reserve();
         let named = ui.available_width() - others >= named_width;
         ui.add_space(2.);
         let track = ui.painter().add(egui::Shape::Noop);
@@ -2160,10 +2468,11 @@ impl PhotoApp {
         }
         ui.add_space(2.);
         match clicked {
-            Some(0) if !photo => self.browser(),
-            Some(1) => self.toggle_compare(),
-            Some(2) => self.toggle_folder_view(FolderView::Statistics),
-            Some(3) => self.toggle_folder_view(FolderView::Map),
+            Some(0) if !grid => self.show_home(FolderView::Grid),
+            Some(1) if !photo => self.show_home(FolderView::Photo),
+            Some(2) => self.toggle_compare(),
+            Some(3) => self.toggle_folder_view(FolderView::Statistics),
+            Some(4) => self.toggle_folder_view(FolderView::Map),
             _ => {}
         }
         if self.comparing() {
@@ -2194,11 +2503,13 @@ impl PhotoApp {
                 popup_style(ui, 250.);
                 // A menu is as wide as its longest entry; nothing wraps.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                match popup {
+                // One that is taller than the window scrolls.
+                let room = (ctx.content_rect().bottom() - response.rect.bottom() - 16.).max(120.);
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| match popup {
                     FILE_POPUP => self.file_menu(ui),
                     VIEW_POPUP => self.view_menu(ui),
                     _ => self.tools_menu(ui),
-                }
+                });
             });
         }
     }
@@ -2234,7 +2545,7 @@ impl PhotoApp {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| folder.clone());
                 let entry = egui::Button::new(name).min_size(egui::vec2(ui.available_width(), 0.));
-                if ui.add(entry).on_hover_text(&folder).clicked() {
+                if menu_button(ui, true, entry).on_hover_text(&folder).clicked() {
                     self.browser();
                     self.open_paths(vec![PathBuf::from(folder)], false);
                 }
@@ -2265,8 +2576,12 @@ impl PhotoApp {
         let comparing = self.comparing();
         let shown = self.folder_view;
         let photo = shown == FolderView::Photo && !comparing;
-        if self.menu_item(ui, t("menu.photo"), Some(Command::Grid), photo) && !photo {
-            self.browser();
+        let grid = shown == FolderView::Grid;
+        if self.menu_item(ui, t("grid.title"), Some(Command::Grid), grid) && !grid {
+            self.show_home(FolderView::Grid);
+        }
+        if self.menu_item(ui, t("menu.photo"), Some(Command::Photo), photo) && !photo {
+            self.show_home(FolderView::Photo);
         }
         if self.menu_item(ui, t("compare.title"), Some(Command::Compare), comparing) {
             self.toggle_compare();
@@ -2278,8 +2593,23 @@ impl PhotoApp {
             self.toggle_folder_view(FolderView::Map);
         }
         ui.separator();
+        if self.menu_item(ui, t("command.keywords"), Some(Command::Keywords), false) {
+            self.show_keywords();
+        }
+        if self.menu_item(ui, t("command.location"), Some(Command::Location), self.location_editing()) {
+            self.run_command(Command::Location);
+        }
         if self.menu_item(ui, t("command.info"), Some(Command::Info), self.info && !self.distraction) {
             self.toggle_info();
+        }
+        if self.menu_item(ui, t("command.info-overlay"), Some(Command::InfoOverlay), self.settings.preferences.overlay.shown > 0) {
+            self.step_overlay();
+        }
+        if self.menu_item(ui, t("command.folders"), Some(Command::Folders), self.folders_showing()) {
+            self.toggle_folders();
+        }
+        if self.menu_item(ui, t("command.subfolders"), Some(Command::Subfolders), self.settings.browsing.subfolders) {
+            self.toggle_subfolders();
         }
         let bar_shown = self.settings.preferences.show_filter_bar && !self.distraction;
         if self.menu_item(ui, t("menu.filter_bar"), Some(Command::FilterBar), bar_shown) {
@@ -2288,6 +2618,12 @@ impl PhotoApp {
         if self.menu_item(ui, t("command.gps-markers"), Some(Command::GpsMarkers), self.settings.preferences.gps_markers) {
             self.toggle_gps_markers();
         }
+        if self.menu_item(ui, t("command.tile-keywords"), Some(Command::TileKeywords), self.settings.preferences.tile_keywords) {
+            self.toggle_tile_keywords();
+        }
+        ui.separator();
+        ui.label(RichText::new(t("sort.title")).size(11.).color(pal().muted));
+        self.sort_entries(ui);
         ui.separator();
         // Zoom and rotation belong to a photo; the statistics and the map
         // have none on screen.
@@ -2342,6 +2678,10 @@ impl PhotoApp {
         }
         if self.menu_item(ui, t("help.customize"), None, false) {
             self.shortcut_editor.open(&self.settings.preferences.shortcuts);
+        }
+        ui.separator();
+        if self.menu_item(ui, t("keywords.read_folder"), None, false) {
+            self.read_keywords_from_folder();
         }
     }
     /// The zoom in percent. It opens a small menu with the three sizes a
@@ -2412,21 +2752,25 @@ impl PhotoApp {
                         );
                     }
                 });
-                let paths = self.visible.clone();
-                let current = self.current.clone();
-                let candidate = self.compare.as_ref().map(|c| c.candidate.clone());
-                let comparing = candidate.is_some();
-                let gps_markers = self.settings.preferences.gps_markers;
-                let mut selected = None;
-                let mut secondary = None;
-                let mut menu_action = None;
-                let mut reveal = false;
-                let mut focus = false;
+                let count = self.visible.len();
+                let comparing = self.comparing();
+                let placing = self.map_showing() && !comparing;
                 // The thumbnail fills what the name and stars leave of the
                 // tile, at 13:8 (126 × 111 at the usual height).
                 let tile_height = ui.available_height().floor().max(90.);
-                let image_size = egui::vec2((tile_height - 47.) * 1.625, tile_height - 47.);
-                let tile = Vec2::new(image_size.x + 22., tile_height);
+                // The keywords take a line from the thumbnail; in a strip
+                // too low for that, they are left out.
+                let keywords = self.settings.preferences.tile_keywords
+                    && tile_height - tile::Tiles::below(true) >= tile::KEYWORDS_LEAVE;
+                let below = tile::Tiles::below(keywords);
+                let tiles = tile::Tiles {
+                    image: egui::vec2((tile_height - below) * 1.625, tile_height - below),
+                    draggable: placing,
+                    request: true,
+                    keywords,
+                };
+                let tile = tiles.size();
+                let mut events = tile::TileEvents::default();
                 let scroll_to = std::mem::take(&mut self.scroll_to_current);
                 // The strip only scrolls sideways, so the plain mouse wheel
                 // scrolls it too, not just Shift+wheel or a touchpad swipe:
@@ -2440,213 +2784,39 @@ impl PhotoApp {
                     .id_salt("filmstrip-scroll")
                     .show_viewport(ui, |ui, viewport| {
                         let origin = ui.min_rect().min;
-                        ui.set_min_size(egui::vec2(paths.len() as f32 * tile.x, tile.y));
+                        ui.set_min_size(egui::vec2(count as f32 * tile.x, tile.y));
                         if scroll_to {
-                            if let Some(index) = current
+                            if let Some(index) = self
+                                .current
                                 .as_ref()
-                                .and_then(|p| paths.iter().position(|x| x == p))
+                                .and_then(|p| self.visible.iter().position(|x| x == p))
                             {
                                 let rect = Rect::from_min_size(
                                     origin + egui::vec2(index as f32 * tile.x, 0.),
                                     tile,
                                 );
-                                ui.scroll_to_rect(rect, Some(Align::Center));
+                                // As in Lightroom, only as far as needed, unless
+                                // the photo is to stay in the middle.
+                                let centred = self.settings.preferences.filmstrip_centred;
+                                ui.scroll_to_rect(rect, centred.then_some(Align::Center));
                             }
                         }
                         let start = (viewport.min.x / tile.x).floor().max(0.) as usize;
-                        let end = ((viewport.max.x / tile.x).ceil() as usize + 2).min(paths.len());
-                        for index in start.saturating_sub(1)..end {
-                            let path = &paths[index];
+                        let end = ((viewport.max.x / tile.x).ceil() as usize + 2).min(count);
+                        // The strip may still be scrolled to where a longer
+                        // list (the folder shown before) had photos.
+                        let first = start.saturating_sub(1).min(end);
+                        let shown = self.visible[first..end].to_vec();
+                        for (index, path) in (first..).zip(&shown) {
                             let rect = Rect::from_min_size(
                                 origin + egui::vec2(index as f32 * tile.x, 0.),
                                 tile,
                             )
                             .shrink(3.);
-                            let response =
-                                ui.interact(rect, Id::unique(("photo-tile", path)), Sense::click());
-                            let is_selected = current.as_ref() == Some(path);
-                            // Selected beside the active photo (Ctrl/Shift+click).
-                            let also_selected = !is_selected && self.selection.contains(path);
-                            let color = if is_selected {
-                                pal().thumb_selected
-                            } else if also_selected {
-                                pal().thumb_marked
-                            } else if response.hovered() {
-                                pal().thumb_hover
-                            } else {
-                                pal().window
-                            };
-                            ui.painter().rect_filled(rect, 5., color);
-                            if is_selected {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    5.,
-                                    Stroke::new(1.5_f32, pal().accent),
-                                    egui::StrokeKind::Inside,
-                                );
-                            } else if also_selected {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    5.,
-                                    Stroke::new(1.0_f32, pal().accent.gamma_multiply(0.55)),
-                                    egui::StrokeKind::Inside,
-                                );
-                            } else if candidate.as_ref() == Some(path) {
-                                // The compare view's candidate: outlined, not filled.
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    5.,
-                                    Stroke::new(1.5_f32, pal().text_soft),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            let image_rect = Rect::from_min_size(rect.min + egui::vec2(7., 6.), image_size);
-                            ui.painter()
-                                .rect_filled(image_rect, 2., pal().well);
-                            if let Some(texture) = self.ensure_thumb(path) {
-                                let size = self
-                                    .loader
-                                    .thumbnail(path)
-                                    .map(|d| egui::vec2(d.width as f32, d.height as f32))
-                                    .unwrap_or(egui::vec2(3., 2.));
-                                let scale =
-                                    (image_rect.width() / size.x).min(image_rect.height() / size.y);
-                                ui.painter().image(
-                                    texture,
-                                    Rect::from_center_size(image_rect.center(), size * scale),
-                                    Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
-                                    theme::NO_TINT,
-                                );
-                            }
-                            // Lightroom's thumbnail badge: the photo has a GPS
-                            // position (the one the map and the filter read).
-                            // Always the same corner of the thumbnail's box, so
-                            // portrait and landscape photos line up in the strip.
-                            let badge = gps_markers
-                                && self.metadata.get(path).and_then(crate::filters::coordinates).is_some();
-                            let badge_rect = Rect::from_min_size(
-                                image_rect.right_top() + egui::vec2(-GPS_BADGE_SIZE - 3., 3.),
-                                Vec2::splat(GPS_BADGE_SIZE),
-                            );
-                            if badge {
-                                paint_gps_badge(ui.painter(), badge_rect);
-                            }
-                            let response = if badge && ui.rect_contains_pointer(badge_rect) {
-                                response.on_hover_text(t("map.has_position"))
-                            } else {
-                                response
-                            };
-                            let name = elide(&file_name(path), 20);
-                            ui.painter().text(
-                                egui::pos2(rect.min.x + 8., rect.max.y - 33.),
-                                egui::Align2::LEFT_TOP,
-                                name,
-                                FontId::proportional(10.5),
-                                if is_selected {
-                                    pal().thumb_text_selected
-                                } else if also_selected {
-                                    pal().thumb_text_marked
-                                } else {
-                                    pal().muted
-                                },
-                            );
-                            let rating = self.reviews.rating(path);
-                            for star in 0..5 {
-                                let center = egui::pos2(rect.min.x + 13. + star as f32 * 11., rect.max.y - 11.);
-                                if star < rating {
-                                    paint_star(ui.painter(), center, 4.5, pal().accent);
-                                } else {
-                                    ui.painter().circle_filled(
-                                        center,
-                                        1.1,
-                                        pal().faint,
-                                    );
-                                }
-                            }
-                            // Same 9 px height and centre line as the stars.
-                            // Unflagged photos show no marker in the strip.
-                            let flag = self.reviews.flag(path);
-                            if flag != "none" {
-                                paint_flag(
-                                    ui.painter(),
-                                    egui::pos2(rect.right() - 13., rect.max.y - 11.),
-                                    flag,
-                                    9.,
-                                    if flag == "pick" { pal().pick } else { pal().reject },
-                                );
-                            }
-                            // Rated or flagged out of the filter: it stays, dimmed,
-                            // until another photo is selected.
-                            let response = if self.fui.held.as_ref() == Some(path) {
-                                ui.painter().rect_filled(rect, 5., theme::held_veil());
-                                response.on_hover_text(t("filter.held"))
-                            } else {
-                                response
-                            };
-                            let held = ui.input(|i| i.modifiers);
-                            let click = Click { ctrl: held.ctrl || held.command, shift: held.shift };
-                            // egui counts any two quick clicks as a double-click;
-                            // the photo view opens only when both hit this photo,
-                            // so quick Ctrl+clicks on several photos only select.
-                            if response.double_clicked()
-                                && click == Click::default()
-                                && self.last_tile_click.as_ref() == Some(path)
-                            {
-                                focus = true
-                            }
-                            if response.clicked() || response.double_clicked() {
-                                selected = Some((path.clone(), click));
-                                self.last_tile_click = Some(path.clone());
-                            }
-                            // Right-click: copy or move the selection (or this
-                            // photo, when it is outside the selection).
-                            if response.secondary_clicked() {
-                                if comparing {
-                                    self.menu_targets = vec![path.clone()];
-                                } else {
-                                    let active = self.selection.secondary_click(current.as_ref(), path);
-                                    self.menu_targets = self.selection.selected(&paths, Some(&active));
-                                    secondary = Some(active);
-                                }
-                            }
-                            response.context_menu(|ui| {
-                                ui.set_min_width(220.);
-                                if self.menu_item(ui, t("command.copy-to-folder"), Some(Command::CopyToFolder), false) {
-                                    menu_action = Some(transfer::Mode::Copy);
-                                }
-                                if self.menu_item(ui, t("command.move-to-folder"), Some(Command::MoveToFolder), false) {
-                                    menu_action = Some(transfer::Mode::Move);
-                                }
-                                ui.separator();
-                                if self.menu_item(ui, t("menu.explorer"), None, false) {
-                                    reveal = true;
-                                }
-                            });
+                            self.photo_tile(ui, rect, path, &tiles, &mut events);
                         }
                     });
-                if let Some((path, click)) = selected {
-                    if self.comparing() {
-                        self.compare_pick(path)
-                    } else {
-                        let active = self.selection.click(&self.visible, self.current.as_ref(), &path, click);
-                        self.select(active)
-                    }
-                }
-                if let Some(path) = secondary {
-                    self.select(path);
-                }
-                if focus {
-                    self.focus()
-                }
-                if let Some(mode) = menu_action {
-                    let targets = std::mem::take(&mut self.menu_targets);
-                    self.transfer(mode, targets);
-                }
-                if reveal {
-                    if let Some(path) = self.menu_targets.first() {
-                        reveal_in_explorer(path);
-                    }
-                }
+                self.tile_events(events);
             });
         self.filmstrip_rect = Some(panel.response.rect);
     }
@@ -2688,12 +2858,7 @@ impl PhotoApp {
         // While comparing, the panel describes the active side's photo.
         let target = self.review_target();
         if let Some(path) = &target {
-            if !self.information_cache.contains_key(path)
-                && self.information_pending.as_ref() != Some(path)
-                && self.information_request.send(path.clone()).is_ok()
-            {
-                self.information_pending = Some(path.clone());
-            }
+            self.want_information(path);
         }
         // Set from a value's right-click menu; applied once the panel is drawn.
         let mut filter_request: Option<(String, String, &'static str)> = None;
@@ -2732,13 +2897,20 @@ impl PhotoApp {
                             .collect()
                     })
                     .unwrap_or_default();
-                ui.label(
-                    RichText::new(t("info.title"))
-                        .size(10.)
-                        .strong()
-                        .color(pal().muted),
-                );
+                self.side_tabs(ui);
                 ui.add_space(5.);
+                if self.side_tab != place::SideTab::Information {
+                    // The tab takes the height the rating row leaves.
+                    let height = (ui.available_height() - self.rating_block_height).max(100.);
+                    ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                        ui.set_min_height(height);
+                        if self.side_tab == place::SideTab::Keywords {
+                            self.keywords_tab(ui);
+                        } else {
+                            self.location_tab(ui);
+                        }
+                    });
+                } else {
                 let show_empty = &mut self.settings.preferences.show_empty_metadata;
                 if ui.checkbox(show_empty, t("info.show_empty")).changed() {
                     self.save_settings();
@@ -2768,10 +2940,15 @@ impl PhotoApp {
                     .max_height((ui.available_height() - self.rating_block_height).max(100.))
                     .show(ui, |ui| {
                         if query.is_empty() {
-                            egui::CollapsingHeader::new(t("info.histogram"))
+                            let wheel = self.settings.preferences.tones == "wheel";
+                            egui::CollapsingHeader::new(t(if wheel { "info.wheel" } else { "info.histogram" }))
                                 .id_salt("metadata-histogram")
                                 .default_open(true)
                                 .show(ui, |ui| {
+                                    if self.tones_switch(ui) {
+                                        self.tone_wheel(ui, data.as_deref());
+                                        return;
+                                    }
                                     let (rect, _) = ui.allocate_exact_size(
                                         egui::vec2(ui.available_width(), 65.),
                                         Sense::hover(),
@@ -2952,6 +3129,7 @@ impl PhotoApp {
                             );
                         }
                     });
+                }
                 let block_top = ui.min_rect().bottom();
                 ui.add_space(2.);
                 ui.separator();
@@ -3061,13 +3239,40 @@ impl PhotoApp {
     }
     /// A menu entry with its current shortcut shown on the right.
     fn menu_item(&self, ui: &mut egui::Ui, label: &str, command: Option<Command>, selected: bool) -> bool {
-        let mut button = egui::Button::new(label)
-            .selected(selected)
-            .min_size(egui::vec2(ui.available_width(), 0.));
+        self.menu_entry(ui, label, command, selected, true)
+    }
+    /// A menu entry that can be greyed out. It fills the menu's width, once
+    /// that is known: while egui first measures a new menu, the width on
+    /// offer is its default of 600 points, and an entry that took it made
+    /// a right-click menu that wide.
+    pub(super) fn menu_entry(&self, ui: &mut egui::Ui, label: &str, command: Option<Command>, selected: bool, enabled: bool) -> bool {
+        self.menu_entry_with_hint(ui, label, command, selected, enabled, None)
+    }
+    /// A menu entry with a tooltip that says more than its label.
+    pub(super) fn menu_entry_with_hint(
+        &self,
+        ui: &mut egui::Ui,
+        label: &str,
+        command: Option<Command>,
+        selected: bool,
+        enabled: bool,
+        hint: Option<&str>,
+    ) -> bool {
+        let width = if ui.is_sizing_pass() { 0. } else { ui.available_width() };
+        let mut button = egui::Button::new(label).selected(selected).min_size(egui::vec2(width, 0.));
         if let Some(key) = command.and_then(|c| self.keymap.label(c)) {
-            button = button.shortcut_text(key);
+            // On a lit entry the shortcut's faint grey would all but vanish
+            // (in the dark appearance it is nearly the light's own grey).
+            // Lit as egui decides it: by the last frame.
+            let lit = enabled
+                && ui.ctx().read_response(ui.next_auto_id()).is_some_and(|last| last.hovered() || last.is_pointer_button_down_on());
+            button = if lit { button.shortcut_text(RichText::new(key).color(pal().text_soft)) } else { button.shortcut_text(key) };
         }
-        let clicked = ui.add(button).clicked();
+        let mut response = menu_button(ui, enabled, button);
+        if let Some(hint) = hint {
+            response = response.on_hover_text(hint);
+        }
+        let clicked = response.clicked();
         if clicked {
             ui.close();
         }
@@ -3138,6 +3343,9 @@ impl PhotoApp {
             }
         }
         ui.separator();
+        if self.menu_item(ui, t("command.location"), Some(Command::Location), false) {
+            self.open_location_editor(Vec::new());
+        }
         if self.menu_item(ui, t("command.copy-to-folder"), Some(Command::CopyToFolder), false) {
             self.transfer(transfer::Mode::Copy, self.transfer_targets());
         }
@@ -3257,13 +3465,24 @@ impl PhotoApp {
     }
     fn canvas(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
-        let other = if self.focused { FolderView::Photo } else { self.folder_view };
+        // With nothing opened yet, the grid has nothing to say that the
+        // welcome does not say better.
+        let nothing_open = self.current.is_none() && self.paths.is_empty() && !self.empty_folder;
+        let other = if self.focused || (nothing_open && self.folder_view == FolderView::Grid) {
+            FolderView::Photo
+        } else {
+            self.folder_view
+        };
         // Photos lie on the background chosen in the preferences; the charts'
         // cards on a recessed surface of the appearance in use.
         let background = match other {
             FolderView::Statistics => pal().well,
+            FolderView::Grid => pal().window,
             FolderView::Photo | FolderView::Map => parse_color(&self.settings.preferences.background),
         };
+        if other != FolderView::Grid {
+            self.grid_hidden();
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(background).inner_margin(0))
             .show(root, |ui| {
@@ -3282,6 +3501,10 @@ impl PhotoApp {
                         self.map_canvas(ui, area);
                         return;
                     }
+                    FolderView::Grid => {
+                        self.grid_canvas(ui, area);
+                        return;
+                    }
                     FolderView::Photo => {}
                 }
                 // The photo area is dark in both appearances; what is drawn on it
@@ -3292,17 +3515,18 @@ impl PhotoApp {
                         return;
                     }
                     self.view.update_scale(area.size());
+                    self.overlay_frame();
                     if let Some(texture) = &self.texture {
                         paint_photo(ui.painter(), texture.id(), area, &self.view);
+                        self.paint_overlay(ui, area);
                         if self.first_painted.is_none() {
                             self.first_painted =
                                 Some(self.current_started.elapsed().as_secs_f64() * 1000.);
                         }
                         if self.full_pending {
-                            let label = Rect::from_min_size(
-                                area.min + egui::vec2(12., 12.),
-                                egui::vec2(114., 26.),
-                            );
+                            // In the other corner when the info overlay has this one.
+                            let corner = if self.overlay_on_left() { egui::pos2(area.right() - 126., area.top() + 12.) } else { area.min + egui::vec2(12., 12.) };
+                            let label = Rect::from_min_size(corner, egui::vec2(114., 26.));
                             ui.painter()
                                 .rect_filled(label, 4., theme::LABEL_SCRIM);
                             ui.painter().text(
@@ -3313,6 +3537,14 @@ impl PhotoApp {
                                 theme::LABEL_TEXT,
                             );
                         }
+                    } else if self.current.is_none() && self.paths.is_empty() && self.empty_folder {
+                        ui.painter().text(
+                            area.center(),
+                            egui::Align2::CENTER_CENTER,
+                            t("grid.empty"),
+                            FontId::proportional(14.),
+                            theme::LABEL_TEXT,
+                        );
                     } else if self.current.is_none() && self.paths.is_empty() {
                         ui.scope_builder(
                             egui::UiBuilder::new().max_rect(Rect::from_center_size(
@@ -3460,6 +3692,7 @@ impl PhotoApp {
         lang::set_language(&self.settings.preferences.language, lang::directory().as_deref());
         lang::set_formats(&self.settings.preferences.date_format, &self.settings.preferences.number_format);
         self.ctx.set_theme(theme::preference(&self.settings.preferences.appearance));
+        crate::caption::set_merged(self.settings.preferences.merge_title_bar);
         if self.focused || self.fullscreen {
             self.view.sizing = self.preferred_sizing();
         }
@@ -3473,6 +3706,7 @@ impl PhotoApp {
                     prefs.shortcuts = self.settings.preferences.shortcuts.clone();
                     prefs.show_filter_bar = self.settings.preferences.show_filter_bar;
                     prefs.gps_markers = self.settings.preferences.gps_markers;
+                    prefs.tile_keywords = self.settings.preferences.tile_keywords;
                     let reading_files = !self.settings.preferences.write_xmp && prefs.write_xmp;
                     self.settings.preferences = prefs;
                     self.preferences_changed();
@@ -3567,6 +3801,7 @@ impl PhotoApp {
         }
     }
     fn render(&mut self, root: &mut egui::Ui) {
+        let frame_started = Instant::now();
         let ctx = &root.ctx().clone();
         theme::follow(ctx);
         // The title bar takes the top bar's colour. Windows may refuse (before
@@ -3579,6 +3814,10 @@ impl PhotoApp {
             }
         }
         self.poll();
+        self.poll_paste();
+        self.escape_from_typing();
+        self.guard_close(ctx);
+        self.location_editor_frame();
         self.finish_startup(ctx);
         self.track_window(ctx);
         // Previews are decoded for the screen size, not a fixed 1920 pixels.
@@ -3611,15 +3850,27 @@ impl PhotoApp {
             self.pointer_at = Instant::now();
         }
         let focused = self.focused || self.fullscreen;
-        let bar_shown = !focused && !self.distraction && self.settings.preferences.show_filter_bar;
+        // The location editor has the map, its list and its details; the
+        // filter, the filmstrip and the side panels belong to browsing.
+        let editing = self.location_editing();
+        let bar_shown = !focused && !editing && !self.distraction && self.settings.preferences.show_filter_bar;
         self.filmstrip_rect = None;
+        if focused && self.merged() {
+            self.caption_strip(root);
+        }
         if !focused {
             self.top_bar(root);
-            if !self.distraction {
+            if editing {
+                self.location_details(root);
+                self.location_list(root);
+            } else if !self.distraction {
                 if bar_shown {
                     self.filter_bar(root);
                 }
-                self.filmstrip(root);
+                // The grid shows the same tiles, all of them.
+                if self.folder_view != FolderView::Grid {
+                    self.filmstrip(root);
+                }
             }
         }
         if !bar_shown {
@@ -3635,9 +3886,12 @@ impl PhotoApp {
         if if focused {
             self.viewer_info
         } else {
-            self.info && !self.distraction
+            self.info && !self.distraction && !editing
         } {
             self.sidebar(root);
+        }
+        if !focused && !self.distraction && !editing && self.folders_showing() {
+            self.folders_panel(root);
         }
         self.canvas(root);
         self.filmstrip_edge(ctx);
@@ -3649,6 +3903,13 @@ impl PhotoApp {
             self.chrome_more_rect = None;
             self.chrome_menu_open = false;
         }
+        // Photos dragged from the filmstrip are dropped, on the map or not,
+        // when the button is let go.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.place.dragged = None;
+        }
+        self.positions_dialog(ctx);
+        self.keyword_dialog(ctx);
         self.rule_editor_popup(ctx);
         self.presets_menu(ctx);
         self.palette(ctx);
@@ -3693,6 +3954,8 @@ impl PhotoApp {
         if let Some(measurement) = self.measurement.as_mut() {
             measurement.frame(ctx, self.stage, self.image.as_deref());
         }
+        self.grid_timing_frame(ctx, frame_started.elapsed().as_secs_f64() * 1000.);
+        self.caption_probe_frame(ctx);
         let delay = if self
             .image
             .as_ref()
@@ -3705,6 +3968,8 @@ impl PhotoApp {
             || self.measurement.is_some()
         {
             Duration::from_millis(8)
+        } else if self.grid_timing.is_some() {
+            Duration::ZERO
         } else {
             Duration::from_millis(100)
         };
@@ -3716,7 +3981,19 @@ impl eframe::App for PhotoApp {
         self.render(ui)
     }
     /// Verification screenshots can show a pointer resting on a control.
-    fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
+        if let Some(capture) = self.capture.as_mut() {
+            match capture.hover_popup {
+                Some((popup, offset)) => {
+                    if let Some(rect) = ctx.memory(|memory| memory.area_rect(Id::unique(popup))) {
+                        raw_input.events.push(egui::Event::PointerMoved(rect.min + offset));
+                        capture.pointer_parked = true;
+                    }
+                }
+                None if std::mem::take(&mut capture.pointer_parked) => raw_input.events.push(egui::Event::PointerGone),
+                None => {}
+            }
+        }
         if let Some(offset) = self.capture.as_ref().and_then(|capture| capture.hover_editor) {
             if let Some(icon) = self.fui.done_icon {
                 raw_input
@@ -3823,6 +4100,18 @@ enum IslandIcon {
     MapPin,
     /// A framed picture: the photo view.
     Photo,
+    /// Four tiles: the thumbnail grid.
+    Grid,
+    /// Lines growing or shrinking: the order, descending when true.
+    Sort(bool),
+    /// A folder with a plus: add one to the tree.
+    FolderPlus,
+    /// A window with a side panel: the folder tree.
+    Sidebar,
+    /// A small tree: a folder's photos come with those of its subfolders.
+    Subfolders,
+    /// A tag with a plus: a new keyword.
+    TagPlus,
 }
 
 fn island_control(
@@ -3969,6 +4258,13 @@ impl IslandIcon {
             Self::Chart => icons::CHART_BAR,
             Self::MapPin => icons::MAP_PIN,
             Self::Photo => icons::PHOTO,
+            Self::Grid => icons::LAYOUT_GRID,
+            Self::Sort(false) => icons::SORT_ASCENDING,
+            Self::Sort(true) => icons::SORT_DESCENDING,
+            Self::FolderPlus => icons::FOLDER_PLUS,
+            Self::Sidebar => icons::LAYOUT_SIDEBAR,
+            Self::Subfolders => icons::SUBTASK,
+            Self::TagPlus => icons::TAG_PLUS,
         }
     }
 }
@@ -4071,6 +4367,7 @@ fn text_field(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
 #[derive(Clone, Copy)]
 enum PanelEdge {
     Left,
+    Right,
     Top,
     Bottom,
 }
@@ -4081,6 +4378,7 @@ fn panel_padding(x: i8, y: i8, edge: PanelEdge) -> egui::Margin {
     let mut margin = egui::Margin::symmetric(x, y);
     match edge {
         PanelEdge::Left => margin.left -= 1,
+        PanelEdge::Right => margin.right -= 1,
         PanelEdge::Top => margin.top -= 1,
         PanelEdge::Bottom => margin.bottom -= 1,
     }
@@ -4113,6 +4411,37 @@ fn popup_style(ui: &mut egui::Ui, min_width: f32) {
     ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
     ui.spacing_mut().button_padding = egui::vec2(10., 6.);
     ui.style_mut().visuals.button_frame = false;
+}
+/// How far the light behind a menu entry reaches past the entry.
+const MENU_LIGHT: egui::Vec2 = egui::vec2(4., 3.);
+/// A popup menu's entry, lit while the pointer is on it.
+fn menu_button(ui: &mut egui::Ui, enabled: bool, button: egui::Button<'_>) -> egui::Response {
+    let backdrop = ui.painter().add(egui::Shape::Noop);
+    let response = ui.add_enabled(enabled, button);
+    light_menu_entry(ui, backdrop, &response, false);
+    response
+}
+/// The light behind an entry of a frameless menu (`popup_style`), where
+/// egui paints no background at all, not even under the pointer. It is
+/// painted at `backdrop`, a place kept before the entry was drawn: while the
+/// pointer is on the entry, while it is pressed, and while its submenu is
+/// `open`. A framed menu's entries egui lights itself, in the same colours.
+fn light_menu_entry(ui: &egui::Ui, backdrop: egui::layers::ShapeIdx, response: &egui::Response, open: bool) {
+    if ui.visuals().button_frame || !response.enabled() {
+        return;
+    }
+    let fill = if response.is_pointer_button_down_on() {
+        pal().button_active
+    } else if response.hovered() || open {
+        pal().button_hover
+    } else {
+        return;
+    };
+    // It reaches into the menu's margin, past a scrolling menu's edge.
+    let clip = ui.clip_rect().expand2(egui::vec2(MENU_LIGHT.x, 0.));
+    ui.painter()
+        .with_clip_rect(clip)
+        .set(backdrop, egui::Shape::rect_filled(response.rect.expand2(MENU_LIGHT), 3., fill));
 }
 fn island_separator(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(9., 28.), Sense::hover());
@@ -4167,7 +4496,7 @@ fn paint_star(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32
 /// Flag marker `height` points tall, centred on `center` like a star of the
 /// same height: a flag for picks, a cross for rejects.
 /// A solid map pin on a dark rounded square, readable on bright and dark photos.
-fn paint_gps_badge(painter: &egui::Painter, rect: Rect) {
+fn paint_gps_badge(painter: &egui::Painter, rect: Rect, pin: Color32) {
     painter.rect_filled(rect, 4., theme::BADGE_SCRIM);
     // A teardrop: the head's circle and the two tangents that meet at the tip.
     let scale = rect.height() / 16.;
@@ -4182,7 +4511,7 @@ fn paint_gps_badge(painter: &egui::Painter, rect: Rect) {
         let angle = down + spread + (std::f32::consts::TAU - 2. * spread) * step as f32 / steps as f32;
         points.push(head + radius * egui::vec2(angle.cos(), angle.sin()));
     }
-    painter.add(egui::Shape::convex_polygon(points, theme::BADGE_PIN, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(points, pin, Stroke::NONE));
     painter.circle_filled(head, 1.45 * scale, theme::BADGE_HOLE);
 }
 fn paint_flag(painter: &egui::Painter, center: Pos2, flag: &str, height: f32, color: Color32) {
@@ -4360,6 +4689,12 @@ struct Capture {
     /// Rest the pointer on the open rule editor's icons: this far right of
     /// the "done" icon's centre.
     hover_editor: Option<f32>,
+    /// Rest the pointer this far inside an open popup, named by its id, so
+    /// the entry under it shows lit.
+    hover_popup: Option<(&'static str, egui::Vec2)>,
+    /// The pointer was put into a popup; the next step takes it away again,
+    /// so the steps after it see no pointer, as before.
+    pointer_parked: bool,
     step: usize,
     prepared: bool,
     waiting: bool,
@@ -4377,6 +4712,8 @@ impl Capture {
             output,
             paths,
             hover_editor: None,
+            hover_popup: None,
+            pointer_parked: false,
             step: 0,
             prepared: false,
             waiting: false,
@@ -4422,6 +4759,7 @@ impl PhotoApp {
             self.fui.editing = None;
             self.fui.done_icon = None;
             cap.hover_editor = None;
+            cap.hover_popup = None;
             let photo_count = cap.paths.len();
             if cap.step < photo_count {
                 self.open_paths(vec![cap.paths[cap.step].clone()], true);
@@ -4529,8 +4867,10 @@ impl PhotoApp {
                         self.start_editing(0);
                     }
                     18 => {
+                        // The View menu, with the pointer on its third entry.
                         self.clear_filter();
                         egui::Popup::open_id(ctx, Id::unique(VIEW_POPUP));
+                        cap.hover_popup = Some((VIEW_POPUP, egui::vec2(60., 64.)));
                     }
                     19 => {
                         // The filter search with rules as tokens and typed text.
@@ -4638,6 +4978,7 @@ impl PhotoApp {
                         self.settings.preferences.filmstrip_height = 150.;
                         self.browser();
                         self.capture_sample_metadata();
+                        self.positions_rev += 1;
                         if let Some(data) = self.paths.get(1).and_then(|second| self.metadata.get_mut(second)) {
                             data.remove("latitude");
                             data.remove("longitude");
@@ -4669,8 +5010,179 @@ impl PhotoApp {
                         };
                         egui::Popup::open_id(ctx, Id::unique(popup));
                     }
+                    37 | 38 => {
+                        // The Keywords tab: for one photo, and for a selection
+                        // of two with a keyword being typed.
+                        egui::Popup::close_all(ctx);
+                        self.browser();
+                        self.info = true;
+                        self.side_tab = place::SideTab::Keywords;
+                        self.capture_sample_keywords();
+                        let shown = self.visible.clone();
+                        self.selection.clear();
+                        // The first sample photo is a GIF, which holds no keywords.
+                        if let Some(photo) = shown.get(1) {
+                            self.select(photo.clone());
+                        }
+                        if mode == 38 && shown.len() >= 3 {
+                            let active = self.selection.click(&shown, self.current.as_ref(), &shown[2], Click { ctrl: true, shift: false });
+                            self.select(active);
+                            self.capture_keyword_entry("b");
+                        }
+                    }
+                    39 | 40 => {
+                        // Placing: a photo given a new place on the map, which
+                        // waits for Apply; then the Location tab beside it.
+                        // Isolated settings; no files change.
+                        egui::Popup::close_all(ctx);
+                        self.selection.clear();
+                        self.browser();
+                        self.capture_sample_metadata();
+                        self.settings.preferences.write_xmp = true;
+                        self.settings.preferences.map_layer = "builtin".into();
+                        self.map.route = false;
+                        self.map.fitted = None;
+                        self.discard_positions();
+                        self.show_folder_view(FolderView::Map);
+                        let shown = self.visible.clone();
+                        if let Some(photo) = shown.get(1) {
+                            self.select(photo.clone());
+                            self.place(&[photo.clone()], crate::gps::Position::new(64.9, -18.6));
+                        }
+                        self.info = mode == 40;
+                        self.side_tab = place::SideTab::Location;
+                    }
+                    41 | 42 => {
+                        // The thumbnail grid, with two photos selected; then
+                        // its menu of orders, newest capture first.
+                        egui::Popup::close_all(ctx);
+                        self.discard_positions();
+                        self.capture_sample_metadata();
+                        self.info = true;
+                        self.side_tab = place::SideTab::Information;
+                        self.show_home(FolderView::Grid);
+                        self.settings.browsing.tile = 168.;
+                        let shown = self.visible.clone();
+                        if let (Some(first), Some(third)) = (shown.first(), shown.get(2)) {
+                            self.select(first.clone());
+                            self.selection.click(&shown, Some(first), third, Click { ctrl: true, shift: false });
+                        }
+                        if mode == 42 {
+                            self.sort_by(sorting::SortKey::Captured, true);
+                            egui::Popup::open_id(ctx, Id::unique("grid-sort-menu"));
+                        }
+                    }
+                    43 => {
+                        // The folder tree beside the grid.
+                        egui::Popup::close_all(ctx);
+                        self.selection.clear();
+                        self.sort_by(sorting::SortKey::Name, false);
+                        self.capture_sample_folders();
+                        self.info = false;
+                    }
+                    44 => {
+                        // The tree beside the photo and its filmstrip.
+                        self.show_home(FolderView::Photo);
+                        self.info = true;
+                    }
+                    45 => {
+                        // The tree beside the map.
+                        self.settings.preferences.map_layer = "builtin".into();
+                        self.map.fitted = None;
+                        self.show_folder_view(FolderView::Map);
+                        self.info = false;
+                    }
+                    47 | 48 => {
+                        // The info overlay over the photo, set 1 at the top
+                        // left and set 2 at the top right, and the colour
+                        // wheel in the information panel.
+                        self.discard_positions();
+                        self.place.editor = None;
+                        self.capture_sample_metadata();
+                        self.show_home(FolderView::Photo);
+                        let shown = self.visible.clone();
+                        if let Some(photo) = shown.get(1) {
+                            self.select(photo.clone());
+                        }
+                        self.info = true;
+                        self.side_tab = place::SideTab::Information;
+                        self.settings.preferences.tones = "wheel".into();
+                        self.settings.preferences.overlay.shown = if mode == 47 { 1 } else { 2 };
+                        self.settings.preferences.overlay.right = mode == 48;
+                    }
+                    49 | 50 => {
+                        // Keywords under the grid's thumbnails, with the
+                        // keyword tree beside; then the dialog that asks
+                        // before a keyword is deleted. No files change.
+                        egui::Popup::close_all(ctx);
+                        self.place.editor = None;
+                        self.settings.preferences.overlay.shown = 0;
+                        self.settings.preferences.tones = "histogram".into();
+                        self.capture_sample_keywords();
+                        self.capture_keyword_entry("");
+                        self.settings.preferences.tile_keywords = true;
+                        self.show_home(FolderView::Grid);
+                        self.info = true;
+                        self.side_tab = place::SideTab::Keywords;
+                        let shown = self.visible.clone();
+                        self.selection.clear();
+                        if let Some(photo) = shown.get(1) {
+                            self.select(photo.clone());
+                        }
+                        if mode == 50 {
+                            let keyword = vec!["Bauwerk".to_owned()];
+                            let below = self.kw.list.count_below(&keyword);
+                            self.kw.confirm = Some(keyword_panel::Confirm::Delete { keyword, photos: 3, below });
+                        }
+                    }
+                    51..=53 | 55 | 56 => {
+                        // The preferences' other sections, in the smallest
+                        // window the program allows.
+                        egui::Popup::close_all(ctx);
+                        self.kw.confirm = None;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(960., 640.)));
+                        self.dialogs.open_preferences(&self.settings.preferences);
+                        use crate::dialogs::Section;
+                        self.dialogs.section = match mode {
+                            51 => Section::Appearance,
+                            52 => Section::Overlay,
+                            53 => Section::System,
+                            55 => Section::Viewing,
+                            _ => Section::Files,
+                        };
+                    }
+                    54 => {
+                        // The keyword lists' menu, with a second list made.
+                        self.dialogs = Dialogs::default();
+                        let _ = self.kw.list.create_list("Tiere");
+                        self.kw.list.use_list(0);
+                        egui::Popup::open_id(ctx, Id::unique("keyword-list-menu"));
+                    }
+                    46 => {
+                        // The location editor: the map, the list of photos
+                        // with one that has no position and one that waits,
+                        // and the picked row's details. No files change.
+                        self.settings.browsing.folders = false;
+                        self.settings.preferences.write_xmp = true;
+                        self.capture_sample_metadata();
+                        let shown = self.visible.clone();
+                        if let Some(data) = shown.get(2).and_then(|third| self.metadata.get_mut(third)) {
+                            data.remove("latitude");
+                            data.remove("longitude");
+                        }
+                        self.browser();
+                        if let Some(photo) = shown.get(1) {
+                            self.select(photo.clone());
+                        }
+                        self.open_location_editor(Vec::new());
+                        if let Some(photo) = shown.get(3) {
+                            self.place(&[photo.clone()], crate::gps::Position::new(64.9, -18.6));
+                        }
+                    }
                     _ => {
                         egui::Popup::close_all(ctx);
+                        // Nothing waits when the window closes.
+                        self.discard_positions();
                         let _ = std::fs::write(
                             cap.output.join("verification.json"),
                             serde_json::to_vec_pretty(&cap.records).unwrap(),
@@ -4708,6 +5220,7 @@ impl PhotoApp {
             }
         }
         self.facets_dirty = true;
+        self.positions_rev += 1;
     }
     fn capture_after(&mut self, ctx: &Context) {
         let Some(cap) = self.capture.as_mut() else {
@@ -4731,7 +5244,7 @@ impl PhotoApp {
             let settle_ms = match cap.step - photos {
                 2 | 3 | 10 => 1700,
                 // The metadata index feeds the search, the slider and the calendar.
-                17 | 19 | 21 | 24 | 25 | 26 | 36 => 1200,
+                17 | 19 | 21 | 24 | 25 | 26 | 36 | 41..=50 => 1200,
                 27..=30 | 33 => 1500,
                 // Street tiles come over the internet.
                 31 => 6000,
@@ -4790,6 +5303,26 @@ impl PhotoApp {
                     "bar-file-menu",
                     "bar-zoom-menu",
                     "viewer-zoom-menu",
+                    "keywords-tab",
+                    "keywords-selection",
+                    "map-placing",
+                    "location-tab",
+                    "grid",
+                    "grid-sort",
+                    "folders",
+                    "folders-photo",
+                    "folders-map",
+                    "location-editor",
+                    "overlay-wheel",
+                    "overlay-right",
+                    "grid-keywords",
+                    "keyword-dialog",
+                    "preferences-appearance",
+                    "preferences-overlay",
+                    "preferences-system",
+                    "keyword-lists",
+                    "preferences-viewing",
+                    "preferences-files",
                 ];
                 let mode = modes[cap.step - photos];
                 cap.records.push(serde_json::json!({"mode":mode,"ok":true,"focused":self.focused,"fullscreen":self.fullscreen,"show_ribbon":self.settings.preferences.show_ribbon,"island":self.chrome_rect.map(|r|[r.left(),r.top(),r.width(),r.height()]),"canvas":[self.canvas_rect.left(),self.canvas_rect.top(),self.canvas_rect.width(),self.canvas_rect.height()]}));
@@ -4828,7 +5361,11 @@ pub fn run() {
         }
         return;
     }
-    let measure_mode = arguments.first().is_some_and(|a| a == "--measure");
+    // `--measure-grid <record.json> <folder>`: a timed run of the grid.
+    let grid_mode = arguments.first().is_some_and(|a| a == "--measure-grid");
+    // `--probe-caption <record.json>`: a check of the merged title bar.
+    let probe_mode = arguments.first().is_some_and(|a| a == "--probe-caption");
+    let measure_mode = grid_mode || probe_mode || arguments.first().is_some_and(|a| a == "--measure");
     let capture_mode = arguments
         .first()
         .is_some_and(|a| a == "--verify" || a == "--capture");
@@ -4922,7 +5459,10 @@ pub fn run() {
             rgba: icon.into_raw(),
         });
     }
-    let measurement = measure_output.map(crate::measurement::Measurement::new);
+    let grid_timing = measure_output.clone().filter(|_| grid_mode).map(crate::measurement::GridTiming::new);
+    let reads_files = grid_mode && arguments.iter().any(|a| a == "--read-files");
+    let caption_probe = measure_output.clone().filter(|_| probe_mode).map(crate::caption::Probe::new);
+    let measurement = measure_output.filter(|_| !grid_mode && !probe_mode).map(crate::measurement::Measurement::new);
     let capture = capture_output.map(|output| Capture::new(output, paths.clone()));
     let initial_paths = if capture.is_some() { Vec::new() } else { paths };
     let files_writable = !isolated_mode;
@@ -4939,8 +5479,20 @@ pub fn run() {
                 capture,
             );
             app.files_writable = files_writable;
+            app.reads_files = reads_files;
             app.measurement = measurement;
+            if grid_timing.is_some() {
+                app.home = FolderView::Grid;
+            }
+            app.grid_timing = grid_timing;
+            if caption_probe.is_some() {
+                app.settings.preferences.merge_title_bar = true;
+            }
+            app.caption_probe = caption_probe;
             app.startup = Some(Startup::new(maximize));
+            // While the window is still out of sight, so it is first seen
+            // as it will stay.
+            crate::caption::install(app.settings.preferences.merge_title_bar);
             if !initial_paths.is_empty() {
                 app.open_paths(initial_paths, true);
             }
@@ -5033,12 +5585,32 @@ fn verify_codecs(arguments: &[std::ffi::OsString]) {
     }
 }
 
+#[path = "caption_bar.rs"]
+mod caption_bar;
 #[path = "compare.rs"]
 mod compare;
+#[path = "folders.rs"]
+mod folders;
+#[path = "grid.rs"]
+mod grid;
+#[path = "sorting.rs"]
+mod sorting;
+#[path = "keyword_panel.rs"]
+mod keyword_panel;
 #[path = "map.rs"]
 mod map;
+#[path = "place.rs"]
+mod place;
+#[path = "place_list.rs"]
+mod place_list;
+#[path = "overlay.rs"]
+mod overlay;
+#[path = "scope.rs"]
+mod scope;
 #[path = "stats.rs"]
 mod stats;
+#[path = "tile.rs"]
+mod tile;
 #[path = "filter_bar.rs"]
 mod filter_bar;
 #[path = "filter_palette.rs"]
@@ -5115,6 +5687,7 @@ mod tests {
             path: path.into(),
             token,
             stage,
+            quick: false,
             result: Ok(pixels()),
         };
         assert!(!app.accepts_completion(&event("previous.jpg", 79, Stage::Full)));
@@ -5188,8 +5761,23 @@ mod tests {
             path: "last.jpg".into(),
             token: 40,
             stage: Stage::Full,
+            quick: false,
             result: Ok(pixels())
         }));
+    }
+    /// A photo's embedded picture is shown until its thumbnail comes: the
+    /// thumbnail is still asked for, and replaces it; a picture that comes
+    /// late does not replace a thumbnail.
+    #[test]
+    fn a_quick_picture_stands_in_until_the_thumbnail_comes() {
+        let mut app = app();
+        let path = PathBuf::from("camera.jpg");
+        app.store_quick_thumb(path.clone(), &pixels());
+        assert!(app.thumb(&path).is_some() && app.thumb_quick.contains(&path));
+        app.store_thumb(path.clone(), &pixels());
+        assert!(app.thumb(&path).is_some() && !app.thumb_quick.contains(&path));
+        app.store_quick_thumb(path.clone(), &pixels());
+        assert!(!app.thumb_quick.contains(&path), "a late quick picture is dropped");
     }
     #[test]
     fn failed_detail_decode_is_not_retried_every_frame() {
@@ -5369,6 +5957,196 @@ mod tests {
         thread::sleep(Duration::from_millis(400));
         isolated.poll();
         assert_eq!(review_xmp::read_review(&path).unwrap(), expected);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn positions_reach_the_photo_files_and_a_refused_one_is_put_back() {
+        use crate::gps::Position;
+        let mut first = app();
+        let folder = first.settings.path.parent().unwrap().join("placed");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (good, bad) = (folder.join("good.jpg"), folder.join("bad.jpg"));
+        image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150])).save(&good).unwrap();
+        // The same picture with EXIF data that cannot be followed.
+        let plain = std::fs::read(&good).unwrap();
+        let block = b"Exif\0\0II*\0\xff\xff\xff\x7f not a directory";
+        let mut broken = plain[..2].to_vec();
+        broken.extend([0xFF, 0xE1]);
+        broken.extend(((block.len() + 2) as u16).to_be_bytes());
+        broken.extend(block);
+        broken.extend(&plain[2..]);
+        std::fs::write(&bad, &broken).unwrap();
+        first.files_writable = true;
+        first.settings.preferences.write_xmp = true;
+        first.paths = vec![good.clone(), bad.clone()];
+        first.visible = first.paths.clone();
+        first.current = Some(good.clone());
+        for photo in [&good, &bad] {
+            first.metadata.insert(photo.clone(), decode::read_metadata_full(photo).unwrap());
+        }
+        let written = |app: &mut PhotoApp| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.writes_waiting.get() > 0 && Instant::now() < deadline {
+                app.poll();
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(app.writes_waiting.get(), 0, "the writer answered");
+        };
+        let in_file = |photo: &Path| place::position_in(&decode::read_metadata_full(photo).unwrap());
+
+        // Placed: nothing is written while it waits.
+        let target = Position::new(52.5165, 13.3777).unwrap().with_altitude(Some(63.));
+        assert_eq!(first.place(&[good.clone(), bad.clone()], Some(target)), 2);
+        assert_eq!(first.position_of(&good), Some(target));
+        thread::sleep(Duration::from_millis(300));
+        first.poll();
+        assert_eq!(std::fs::read(&good).unwrap(), plain);
+        assert_eq!(first.writes_waiting.get(), 0);
+
+        // Applied: one photo takes it; the other refuses, is reported, and
+        // shows what its file says again.
+        assert!(first.apply_positions());
+        assert!(!first.positions_wait());
+        assert_eq!(first.writes_waiting.get(), 2);
+        assert_eq!(first.stored_position(&bad), Some(target), "shown at once");
+        written(&mut first);
+        assert_eq!(in_file(&good), Some(target));
+        assert_eq!(first.stored_position(&good), Some(target));
+        assert!(image::open(&good).is_ok());
+        assert_eq!(std::fs::read(&bad).unwrap(), broken);
+        assert_eq!(first.stored_position(&bad), None, "put back");
+        assert_eq!(first.positions_not_written().len(), 1);
+        assert_eq!(first.positions_not_written()[0].0, "bad.jpg");
+
+        // Moved (the altitude goes), rated in the same breath, then removed.
+        let moved = Position::new(-33.8568, 151.2153).unwrap();
+        first.place(&[good.clone()], Some(moved));
+        first.apply_positions();
+        first.set_rating(3);
+        written(&mut first);
+        assert_eq!(in_file(&good), Some(moved));
+        assert_eq!(review_xmp::read_review(&good).unwrap().rating, Some(3));
+        first.place(&[good.clone()], None);
+        first.apply_positions();
+        written(&mut first);
+        assert_eq!(in_file(&good), None);
+        assert_eq!(first.stored_position(&good), None);
+        assert_eq!(review_xmp::read_review(&good).unwrap().rating, Some(3));
+        assert!(image::open(&good).is_ok());
+
+        // Tests and verification runs never touch photo files.
+        let mut isolated = app();
+        isolated.settings.preferences.write_xmp = true;
+        isolated.metadata.insert(good.clone(), Metadata::new());
+        let untouched = std::fs::read(&good).unwrap();
+        isolated.place(&[good.clone()], Some(target));
+        isolated.apply_positions();
+        thread::sleep(Duration::from_millis(400));
+        isolated.poll();
+        assert_eq!(std::fs::read(&good).unwrap(), untouched);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn keywords_reach_the_photo_files_and_a_new_session_reads_them() {
+        use crate::keywords::tests::{path as keyword, set};
+        use crate::keywords::{KeywordSet, Step};
+        let mut first = app();
+        let folder = first.settings.path.parent().unwrap().join("tagged");
+        std::fs::create_dir_all(&folder).unwrap();
+        let photos: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.bmp"].iter().map(|name| folder.join(name)).collect();
+        for photo in &photos {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150])).save(photo).unwrap();
+        }
+        let (a, b, c) = (photos[0].clone(), photos[1].clone(), photos[2].clone());
+        let untouched = std::fs::read(&c).unwrap();
+        first.files_writable = true;
+        first.paths = photos.clone();
+        first.visible = photos.clone();
+        first.current = Some(a.clone());
+        // Nothing can be changed before the photos' keywords are known.
+        first.change_keywords(vec![Step::Add(keyword("Wald"))]);
+        assert!(first.kw.photos.is_empty());
+        for photo in [&a, &b] {
+            first.keywords_read(photo.clone(), KeywordSet::default());
+        }
+        // One keyword for the whole selection, a second for one photo, and a
+        // rating in between: all through the same queue.
+        for photo in [&b, &c] {
+            let active = first.selection.click(&photos, first.current.as_ref(), photo, Click { ctrl: true, shift: false });
+            first.current = Some(active);
+        }
+        first.change_keywords(vec![Step::Add(keyword("Bauwerk/Turm"))]);
+        first.selection.clear();
+        first.current = Some(a.clone());
+        first.set_rating(3);
+        first.change_keywords(vec![Step::Add(keyword("Wald"))]);
+        let both = set(&["Bauwerk", "Bauwerk/Turm"]);
+        let three = set(&["Bauwerk", "Bauwerk/Turm", "Wald"]);
+        assert_eq!(first.kw.photos[&a], three, "shown at once");
+        let settle = |app: &mut PhotoApp, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() && Instant::now() < deadline {
+                app.poll();
+                thread::sleep(Duration::from_millis(10));
+            }
+            app.poll();
+        };
+        // A read may fall into the moment a file is being replaced.
+        let in_file = |photo: &PathBuf| {
+            (0..50)
+                .find_map(|_| {
+                    let read = review_xmp::read_keywords(photo).ok();
+                    if read.is_none() {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    read
+                })
+                .expect("the photo can be read")
+        };
+        settle(&mut first, &|| in_file(&a) == three && in_file(&b) == both);
+        assert_eq!((in_file(&a), in_file(&b)), (three.clone(), both.clone()));
+        settle(&mut first, &|| review_xmp::read_review(&a).is_ok_and(|review| review.rating == Some(3)));
+        assert_eq!(std::fs::read(&c).unwrap(), untouched, "a format without room for keywords");
+        assert!(!first.kw.photos.contains_key(&c));
+        assert!(image::open(&a).is_ok());
+        let listed: Vec<String> = first.kw.list.paths().iter().map(|p| p.join("/")).collect();
+        assert_eq!(listed, ["Bauwerk", "Bauwerk/Turm", "Wald"]);
+        assert!(first.settings.path.with_file_name("keywords.json").exists());
+
+        // Ctrl+Z takes back the last change, in the file too.
+        first.undo_keywords();
+        assert_eq!(first.kw.photos[&a], both);
+        settle(&mut first, &|| in_file(&a) == both);
+        assert_eq!(in_file(&a), both);
+        assert!((0..50).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            review_xmp::read_review(&a).is_ok_and(|review| review.rating == Some(3))
+        }));
+
+        // Renaming changes the list and the photos of the open folder.
+        first.rename_keyword(&keyword("Bauwerk/Turm"), "Wachturm");
+        let renamed = set(&["Bauwerk", "Bauwerk/Wachturm"]);
+        settle(&mut first, &|| in_file(&a) == renamed && in_file(&b) == renamed);
+        assert!(in_file(&a).same_keywords(&renamed) && in_file(&b).same_keywords(&renamed));
+        assert!(!first.kw.list.contains(&keyword("Bauwerk/Turm")));
+
+        // Another session reads them from the files and knows the names.
+        let mut other = app();
+        other.files_writable = true;
+        other.paths = photos.clone();
+        other.keywords_folder_changed();
+        other.import_file_reviews();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (other.kw.photos.len() < 2 || other.review_import_running) && Instant::now() < deadline {
+            other.poll();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(other.kw.photos[&a].same_keywords(&renamed) && other.kw.photos[&b].same_keywords(&renamed));
+        // What the photos carry does not join its list by itself; asked, it does.
+        assert!(!other.kw.list.contains(&keyword("Bauwerk/Wachturm")));
+        other.add_shown_keywords();
+        assert!(other.kw.list.contains(&keyword("Bauwerk/Wachturm")));
+        assert_eq!(other.reviews.rating(&a), 3);
         std::fs::remove_dir_all(folder).unwrap();
     }
     /// Moving the selection, the shown photo included: the photos leave the

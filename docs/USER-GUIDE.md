@@ -18,12 +18,24 @@ executable for normal opening without that shell.
 
 The folder view has a single toolbar. It starts with three menus:
 
-- **File**: the folder you are in, **Open folder…**, **Open images…**, the last eight
+- **File**: the folder you are in, **Open folder…**, **Open images…**, the last five
   folders you opened, copying or moving photos to a folder, **Show in Explorer**, and
   the CSV export.
-- **View**: the four views, photo information, the filter bar, GPS badges, zoom,
-  rotation, fullscreen, and the slideshow.
-- **Tools**: preferences and keyboard shortcuts.
+- **View**: the four views, photo information, the info overlay, keywords, the
+  location editor, the folder tree and **Include subfolders**, the filter bar, GPS
+  badges, zoom, rotation, fullscreen, and the slideshow.
+
+**Open folder…** shows the folder's photos together with those of all its subfolders,
+however deep. **View → Include subfolders** (also the subfolder switch, the small
+tree icon at the top of the folder tree) switches that off and on; the choice is
+remembered. Hidden and system
+folders are left out, and a subfolder that cannot be read is skipped. A photo opened
+from Explorer still comes with the photos of its own folder only.
+- **Tools**: preferences, keyboard shortcuts, and reading keywords from a folder.
+  The preferences list their sections on the left (General, Appearance, Viewing,
+  Info overlay, Files, Keyboard, System) and each setting as a row that says what it
+  does. A click anywhere on a switch's row turns it on or off; nothing changes until
+  **Save preferences**.
 
 With one menu open, moving the pointer onto another opens that one. Next come the
 photo position, the **Filter** button that shows or hides the filter bar, and one
@@ -53,8 +65,8 @@ and choose **Open in new Photo viewer window** (on Windows 11 it is under **Show
 options**). Ratings and flags set in several windows at once are all kept. The
 executable accepts `--new-window` for the same behavior.
 
-To enable double-click opening in Explorer, open **Tools → Preferences…** and choose
-**Set up double-click opening…**. Choose Photo viewer in Windows Default apps for the
+To enable double-click opening in Explorer, open **Tools → Preferences… → System** and
+choose **Set up double-click opening…**. Choose Photo viewer in Windows Default apps for the
 image types you want. Registration applies to your account and leaves Windows'
 default-app choice under your control. Keep the portable folder at its final location
 before registering it. The executable also accepts `--setup-defaults` for this setup.
@@ -74,9 +86,11 @@ the image.
 
 The filmstrip scrolls with the mouse wheel, one thumbnail per notch. Drag its top
 edge to make it taller or smaller; the thumbnails grow with it, and the height is
-kept. Double-click a filmstrip thumbnail (or press **E**) to open the focused photo
-view;
-**G** returns to the folder. As in ImageGlass, double-clicking the photo shows actual
+kept. When you step through the photos with the keys, the filmstrip stays where it is
+until the photo would leave it, and then moves only as far as it must, as in
+Lightroom. **Preferences → Viewing → Keep the shown photo in the middle of the
+filmstrip** centres the photo every time instead. Double-click a thumbnail (or press **E**) to open the focused photo
+view; **Esc** returns to the folder. As in ImageGlass, double-clicking the photo shows actual
 pixels at the spot you clicked, and double-clicking again (also after zooming with the
 wheel) returns to the whole photo. **F** shows only the photo, fullscreen (Lightroom's
 full-screen preview). **F11** makes the window itself fullscreen, as in browsers and
@@ -97,19 +111,47 @@ already showing at the current window width. Right-click the image for the full 
 
 Preferences remember the opening view, **Keep the floating toolbar visible**,
 fullscreen, Fit/Fill choice, background shade, and slideshow interval.
-**Appearance** chooses a light or a dark window; **As Windows** follows the Windows
-setting and changes with it. Photos always lie on the background shade you chose, and
+**Appearance → Color mode** chooses a light or a dark window; **As Windows** follows the
+Windows setting and changes with it. Photos always lie on the background shade you chose, and
 the floating toolbar and everything drawn on a photo stay dark. Focused photos
 use Fill by default; choose Fit in preferences to keep every edge of the photo visible.
 
+**Top row in place of the title bar (trial)** in the preferences removes the window's
+title bar: minimize, maximize and close move to the right end of the top row, and the
+window is moved by the empty stretch of that row. The focused photo view gets a slim
+strip with the photo's name instead. In a narrow window the row drops the zoom steps
+and the rotate button to keep that stretch (both stay in **View**). The window keeps
+its Windows frame, so snapping, resizing, the shadow and the rounded corners are
+Windows' own. It is off by default; switch it off again if the window does not move,
+resize or snap as usual.
+
 The viewer includes 0–5 star ratings, pick/reject flags, CSV export, an organized
-metadata panel, an RGB histogram, GIF playback, and a slideshow. Rate with **0–5** or
+metadata panel, an RGB histogram or a color wheel, GIF playback, and a slideshow. Rate with **0–5** or
 the stars in the information panel (click the current star again to clear it), and flag
 with **P**, **X**, and **U** or the pick, unflagged, and reject flags below the stars,
 as in Lightroom Classic. Holding **Shift** with a rating or flag key also moves to
 the next photo, as in Lightroom Classic.
 
-Press **I** for photo information. It lists every metadata field the file contains,
+Press **I** for the info overlay, as in Lightroom: a few lines about the photo over
+its top left corner. Each press goes on: set 1 (file name, date and time taken,
+dimensions), set 2 (shutter speed, aperture and ISO; focal length and lens; camera),
+nothing. **Preferences → Info overlay** chooses the three lines of each set from file
+name, folder, date and time, dimensions, file size, the exposure values together or
+one by one, focal length, lens, camera, keywords, GPS position, title and
+description, and moves the overlay to the top right corner. A line the photo has
+nothing for is left out, and a line longer than the photo area ends in "…". In the
+focused photo view the lines move below the toolbar when it is pinned and would
+cover them. The overlay is not drawn in the compare view.
+
+Press **Ctrl+I** (or the round **i** button) for photo information. At its top,
+**Histogram** and **Color wheel** switch between the RGB histogram and a color wheel
+of the kind video scopes draw: gray lies in the middle, stronger colors further out,
+and the direction is the hue (red at the top left, blue at the right, yellow at the
+left). The dots on the rim are the pure colors, the short marks three quarters of
+the way to them, and the solid line is where skin tones fall. A color cast shows as
+a cloud that sits off the middle.
+
+The panel lists every metadata field the file contains,
 grouped into File and image, Camera and lens, Exposure, Date and time, Location, Color
 and rendering, and Author and rights, followed by collapsible raw EXIF, XMP, IPTC, RAW,
 and PNG sections. **Show empty fields** adds the standard rows this photo leaves blank;
@@ -121,6 +163,68 @@ many photos the filter now shows. Embedded
 ICC profiles are converted to sRGB where supported. The histogram describes the
 displayed rendering; it is not a linear RAW sensor histogram. This is a viewer and
 culling tool, with no image editing or RAW development controls.
+
+### Thumbnail grid
+
+A folder is browsed in one of two ways, chosen in the top row or in **View**: **Grid**
+(**G**) fills the window with thumbnails, **Photo** (**Shift+G**) shows one photo above
+the filmstrip. The viewer remembers which one you used last and opens folders in it;
+a photo opened from Explorer is always shown as a photo. **Esc** in the statistics,
+the map, the compare view or the focused photo view comes back to it.
+
+In the grid, **Left** and **Right** move by one photo, **Up** and **Down** by a row,
+**Page Up** and **Page Down** by a screenful, **Home** and **End** to the first and
+the last photo. The slider at the top right sets the size of the thumbnails; it is
+remembered. Selecting, the right-click menu, stars, flags and badges work as in the
+filmstrip. Double-click a thumbnail, or press **E** or **Enter**, for the focused
+photo view. Only the thumbnails of the rows in view are loaded, so a large folder
+opens as quickly as a small one. A large camera JPEG first shows the small picture the
+camera stored inside it, so the rows fill at once even from a hard disk, and turns
+sharp when its real thumbnail is ready.
+
+### Sorting
+
+**Sort by**, at the top of the grid and in **View**, puts the folder in order of file
+name, capture date, date modified, rating or file type. The button beside it (in
+**View**: **Descending**) turns the order round. The order holds for the grid, the
+filmstrip and the Left and Right keys, and it is remembered. Photos without a capture
+date come last either way round; photos with the same value are in order of their
+names.
+
+Capture dates and ratings are read from the photos first. Until that is done a note
+says so, and the folder is put in order once it is. A rating you give afterwards does
+not move the photo; choose the order again (or open the folder again) for that, so a
+photo does not jump away while you are culling.
+
+### Folder tree
+
+**Ctrl+B**, the button at the left end of the top row or **View → Folder tree** shows
+a panel of folders on the left. Add the folder that holds your photos with the folder
+button at the top right of the panel; its subfolders appear under it, and lines link
+each folder to the one it is in. The arrow in front of a folder (or a double-click)
+opens and closes it in the tree, a click on its name shows its photos, with those of
+its subfolders while the subfolder switch beside the folder button (the small tree
+icon) is lit (the folders that are shown along are tinted). **Ctrl+click** adds another
+folder to what is shown, or takes one away again, so several folders can be looked at
+together. **Ctrl+click** on a folder inside a shown one leaves that folder (and what
+is inside it) out, and the tint goes; the same again brings it back. A plain click on
+a folder always shows it whole. **Shift+click** shows the folders from the one you
+clicked last down (or up) to this one, as the tree lists them; **Ctrl+Shift+click**
+adds them to what is shown. The view you are in stays while you add and take away
+folders. Right-click a folder for **Show its photos**, **Show its photos as well** or
+**No longer show its photos**, **Show in Explorer** and,
+for a folder you added, **Remove from the tree** (which removes the entry, never the
+folder). Drag the panel's edge to make it wider or narrower. The panel is not shown
+in the focused photo view.
+
+Nothing is read when the viewer starts. A folder's subfolders are listed when you
+open it in the tree, in the background, and listed again each time you open it there;
+hidden and system folders are left out, and a folder that cannot be read then (a
+drive that is not plugged in) turns grey. A folder you open with **File → Open
+folder…**, a recent folder, one you drop on the window or open from Explorer joins the
+tree, shown open; if it lies inside a folder that is in the tree already, the tree
+opens down to it instead. A photo opened on its own does not add its folder. Folders you click in the tree are not added to the recent
+folders in **File**. As with every way of opening a folder, the filter is cleared.
 
 ### Select several photos, copy or move them
 
@@ -150,6 +254,74 @@ folder dialog starts where you last copied or moved photos to.
   shown. Until a move is done, its photos cannot be rated or flagged.
 - Ratings kept only in Photo viewer (for example for WebP or GIF, or with saving to
   files switched off) follow the photos to their new place.
+
+### Keywords
+
+The right panel has three tabs, **Information**, **Keywords** and **Location** (see
+[Place photos on the map](#place-photos-on-the-map)); **Ctrl+K** opens the second
+one. Keywords are stored in the photo files themselves, in the fields that
+Lightroom Classic and digiKam use, so they travel with the photos and need no database.
+
+- **Give a keyword**: type in **Add a keyword…**. The list below the box offers the
+  keywords that fit; **Up** and **Down** choose one and **Enter** gives it to the photo.
+  A name that is not in the list yet is offered as **Create “…”**. `Parent / Child`
+  makes a keyword below another, and giving a photo the child gives it the parent too.
+- **Take one away**: click the × on its chip, or its tick in the tree. Taking a parent
+  away takes its children along.
+- **The tree** lists the keywords of the list in use, with lines that link each one to the
+  group it is in, and the number of photos in the open folder that carry it. A click
+  on that number shows only those photos (the keyword filter rule). **Search the
+  keyword list** narrows the tree. Right-click a keyword for **New keyword below…**,
+  **Rename…**, **Move to the top level**, **Delete…**, and **Remove from the list**
+  (the photos keep the keyword).
+- **New keywords**: the tag button beside **Search the keyword list** makes one at the
+  top level, **New keyword below…** one inside another; type the name and press
+  **Enter** (**Esc** leaves it). A new keyword is only a name in the list until you
+  give it to a photo.
+- **Lists**: **List** above the tree switches between keyword lists, for example one
+  for animals and one for people. Its menu makes, renames and deletes lists. Each list
+  has its own tree, the type-ahead offers the keywords of the list in use, and a new
+  list starts empty. Right-click a keyword for **Move to list** to move it, with those
+  below it, into another list. Lists only hold names: deleting one, or moving a keyword
+  between lists, leaves every photo as it is.
+- **Groups**: drag a keyword onto another to move it, with everything below it, into
+  that group, as in digiKam. While you drag, the search row reads **Drop here: to the
+  top level**; drop it there (or use **Move to the top level**) to take it out of
+  every group. If the group already has a keyword of that name, the two become one.
+  The photos that carry the keyword get it in its new place, and a group they no
+  longer need is taken off them. **Esc** cancels the drag.
+- **Delete…** takes the keyword, and those below it, out of the list and off the
+  photos that carry it.
+- **Several photos**: with a selection in the filmstrip, the tab works on all of it.
+  A box with a dash, and a chip with an outline, mark a keyword that only some of the
+  selected photos have; one click gives it to all of them.
+- **Ctrl+Z** takes back the last keyword change, in the files too, and puts back a
+  keyword that was moved, renamed, deleted or removed from the list.
+- **Rename…**, moving and **Delete…** change the list and the photos in the folders
+  shown now, also those the filter hides. Before moving or deleting changes photos, a
+  dialog says how many and asks. Photos in other folders keep the keyword as it was;
+  to bring it back into the list, show them and choose **List → Add the keywords of
+  the folders shown**.
+  To change all of them, first show the folder they are all in, with its subfolders;
+  there is no library-wide database that could do it for you. Right after a folder
+  opens, these wait until the viewer has read the photos' keywords.
+- **Keywords under the thumbnails**: **View → Keywords under thumbnails** writes each
+  photo's keywords under its name in the grid and the filmstrip, the last part of each
+  (`Buche` for `Natur / Wald / Buche`); point at the line for the full paths. A
+  filmstrip too low for the extra line leaves them out.
+
+Keywords that are already in your photos do not join the list by themselves, so a
+folder full of keywords does not crowd the tree; the chips above it still show a
+photo's own. **List → Add the keywords of the folders shown** adds those of the photos
+shown to the list in use, and **Tools → Read keywords from a folder and its
+subfolders…** collects them from a whole tree of folders at once, in the background,
+without changing a file.
+
+The tab says so when it cannot change a photo: WebP, GIF, BMP and similar formats have
+no place for keywords, and with **Save ratings, flags, keywords and positions in the
+photo files** switched off the tab only shows what the files contain. A photo whose metadata the
+viewer cannot change safely is left exactly as it was, and a note names it and the
+reason.
 
 ### GPS badges
 
@@ -207,9 +379,11 @@ were taken. Positions come from the photos' GPS data, including Lightroom's XMP
 sidecars for RAW files (positions set in Lightroom's Map module reach the viewer
 once Lightroom saves metadata to the file).
 
-- Photos close together share a numbered marker. Point at a marker to see the photo;
-  click it to select the photo, or to zoom into a group. Double-click a photo's
-  marker to open it.
+- Each photo is a small picture of itself on the map; photos close together share one
+  marker with their number. With more than about 60 markers in view they become dots,
+  until you zoom in. Point at a marker to see the photo larger; click it to select
+  the photo, or to zoom into a group. Double-click a photo's marker to open it.
+- Selecting a photo in the filmstrip moves the map to it when it is out of view.
 - Drag to move the map, use the wheel to zoom. **Show all** zooms to every photo with
   a position, and **Route** joins the photos in the order they were taken.
 - **Filter to this area**, or holding **Shift** and dragging a box, adds a
@@ -222,6 +396,76 @@ once Lightroom saves metadata to the file).
   built-in map. The areas you look at are downloaded from tile.openstreetmap.org or
   tiles.maps.eox.at and kept on this computer for 30 days. Both stay off until you
   switch one on.
+
+### Edit locations
+
+**Ctrl+G**, **View → Edit location…** or **Edit location…** in a photo's right-click
+menu opens the location editor, laid out like digiKam's geolocation editor: the map,
+a list of photos below it, and the position of the photo you clicked at the right.
+
+- **Which photos**: the photos you selected before (Ctrl+click or Shift+click in the
+  filmstrip or grid). With one photo selected, the list holds every photo the filter
+  shows and starts at that photo.
+- **The list** says for each photo whether it has a position: a pin, latitude,
+  longitude and altitude, or **No position**, or that its format cannot take one.
+- **Click a photo** in the list and the map goes to its place; double-click to go
+  there close up. **Up** and **Down** walk the list, **Ctrl+click** and **Shift+click**
+  select several rows, **Ctrl+A** all of them.
+- **Give or correct a position**: drag the selected rows onto the map, drag a marker
+  to the right place, right-click the map for **Place the selected photo here**, or
+  type latitude, longitude and altitude at the right. **Copy**, **Paste** and
+  **Remove** are there and in a row's right-click menu.
+- **Nothing is written until Apply.** A changed row turns blue and says **Changed,
+  not applied**. **Apply** writes the positions into the photo files, **Discard**
+  puts the rows back to what the files say, and **Close** (or **Esc**) leaves the
+  editor and asks first when positions still wait.
+
+The rest of this section applies to the editor and to the ordinary map alike.
+Positions are stored in the photo files themselves, where
+digiKam, Lightroom, Windows and phones read them: in the EXIF GPS fields of JPEG, TIFF
+and DNG files, in the XMP of a PNG, and in the `.xmp` sidecar of a camera RAW or
+HEIC/HEIF file.
+
+- **Give a position**: drag a photo from the filmstrip onto the map and let go where it
+  was taken. A photo that is part of a selection takes the whole selection along. Or
+  right-click the place on the map and choose **Place the selected photo here**.
+- **Correct a position**: drag the photo's marker to the right place. Dragging a
+  numbered marker moves all of its photos.
+- **Copy and paste**: right-click a photo in the filmstrip, or its marker, for
+  **Copy coordinates**, **Paste coordinates** and **Remove coordinates**. Copying puts
+  `52.5165, 13.3777` on the clipboard; pasting goes to every selected photo and
+  understands what map programs and websites put there: decimal degrees, degrees with
+  minutes and seconds, `geo:` addresses and map links. **Copy the coordinates of this
+  place** in the map's right-click menu copies any point of the map.
+- **Nothing is written at once.** A changed position shows in blue, on the map and as
+  a blue pin in the filmstrip, and **N positions not applied yet** appears with
+  **Apply** and **Discard**. Apply writes the positions into the photo files; Discard
+  shows the photos where their files have them. Closing the window or opening another
+  folder asks first, and photos with a waiting position cannot be moved to another
+  folder.
+- **The Location tab** of the right panel shows latitude, longitude and altitude of
+  the selected photo, or of the selection when its photos share one position. Type
+  other values and press **Enter**; a pair such as `52.5165, 13.3777` can go into the
+  first field. **Copy**, **Paste** and **Remove** work as in the menus, and **Edit on
+  the map…** opens the location editor for these photos.
+- **Photos without a position** on the map shows only the photos still to place (it is
+  the **GPS position is empty** filter rule). Applied photos leave that list.
+
+Good to know:
+
+- A photo that is moved loses its altitude: it belonged to the old place. Type the
+  new one in the Location tab if you know it.
+- Positions are shown and copied to six decimals of a degree, about a decimetre.
+- A RAW file is never changed. Its position goes into the sidecar and replaces the
+  camera's own for every program that reads sidecars; removing it there makes the
+  camera's own position show again.
+- WebP, GIF, BMP and similar formats have no place for a position. A photo whose EXIF
+  data the viewer cannot change safely is left exactly as it was; a note and the
+  Location tab name it and the reason.
+- Everything else in the file stays as it is: the picture, the camera's own data, and
+  other GPS fields such as time and direction.
+- With **Save ratings, flags, keywords and positions in the photo files** switched off
+  in the preferences, positions can be looked at but not changed.
 
 ## Filters and presets
 
@@ -305,9 +549,10 @@ and **Export presets…** read and write a file; when an imported preset has the
 an existing one with other rules, you choose **Replace** or **Keep both**. Favorites
 saved by earlier versions appear as presets.
 
-**Preferences → Move settings to another computer** exports and imports preferences,
-shortcuts, and presets together. Recent folders, the window's place, and ratings are
-not part of the file. Before an import replaces the preferences, the current settings
+**Preferences → System → Move settings to another computer** exports and imports preferences,
+shortcuts, and presets together. Recent folders, the folders of the tree, the order
+and the size of the thumbnails, the window's place, and ratings are not part of the
+file. Before an import replaces the preferences, the current settings
 are copied to `settings.before-import.json` beside the settings file.
 
 ### While culling
@@ -330,7 +575,7 @@ exclusion (such as "Camera is not …").
 ## Languages and formats
 
 The interface is available in English (built in) and German. Choose the language
-under **Preferences → Language**; it applies as soon as the preferences are saved.
+under **Preferences → General → Language**; it applies as soon as the preferences are saved.
 A file `lang\<code>.toml` beside `Photo viewer.exe` adds a language: copy
 `lang\en.toml`, translate the texts in quotes, and keep the `{placeholders}`. A text a
 file leaves out is shown in English. Key names follow the language too (Ctrl is
@@ -338,7 +583,7 @@ shown as Strg in German); stored shortcuts, filters, and presets use internal na
 and work in every language.
 
 The language does not decide how dates and numbers are written. **Preferences →
-Date format** and **Number format** follow the language by default ("As the
+General → Date format** and **Number format** follow the language by default ("As the
 language: 28.11.2026") and can be set separately: dates as `2026-11-28`,
 `28.11.2026`, `28/11/2026`, or `11/28/2026`, and numbers as `1,234.5`, `1.234,5`, or
 `1 234,5`. So German texts can be combined with ISO dates, or English texts with
@@ -362,7 +607,7 @@ the camera's embedded JPEG preview at every stage, including fullscreen and 100%
 the photo keeps the camera's own color and contrast and never changes look while you
 browse or zoom. Many cameras embed a full-size preview; Photo viewer does not apply
 Lightroom or other XMP develop settings. When a camera's preview is small, **Preferences
-→ Develop RAW sensor data when zooming past the camera preview** trades that
+→ Files → Develop RAW sensor data when zooming past the camera preview** trades that
 consistency for detail: zooming beyond the preview then shows LibRaw's neutral
 development, which looks flatter than the camera rendering. The information panel's
 **RAW rendering** row says which one is shown.
@@ -380,8 +625,13 @@ the current photo, so stepping at a normal pace shows each photo sharp immediate
 (a 24 MP JPEG takes about 0.1 s to prepare). When you flip faster than that, it shows
 a cached small image first and refines it once you pause. Queued work is replaced by
 the latest selection and late results for older selections are ignored. Full
-resolution is decoded separately when you zoom in further. Thumbnail and preview
-caches are bounded at 64 MiB and 320 MiB respectively; display textures and active
+resolution is decoded separately when you zoom in further. In the grid and the
+filmstrip, a camera JPEG of 3 MB or more first shows the small picture stored in its
+EXIF data, read from the first kilobytes of the file; the real thumbnail needs the
+whole file and replaces it moments later. On a hard disk this is what makes a folder
+of large camera photos appear at once: one screen of 24-megapixel thumbnails means
+reading several hundred megabytes. Thumbnail and preview caches are bounded at
+128 MiB and 320 MiB respectively; display textures and active
 decoder buffers require additional memory.
 
 The interface, scheduling, filtering, persistence, and rendering are Rust code.
@@ -404,7 +654,32 @@ and Capture One read. Existing sidecars keep all their other content, such as Li
 develop settings. Only the XMP packet changes; image data and other metadata are
 copied byte for byte, and the file is replaced atomically while keeping its creation
 date. Other formats (WebP, GIF, BMP, and so on) keep their review only in Photo viewer.
-Turn this off under **Preferences → Save ratings and flags in the photo files**.
+Turn this off under **Preferences → Files → Save ratings, flags, keywords and positions
+in the photo files**.
+
+Keywords are written to the same XMP packet. A photo always gets `dc:subject` (the
+plain names, read by nearly every program), `lr:hierarchicalSubject` (Lightroom's tree,
+`Parent|Child`) and `digiKam:TagsList` (`Parent/Child`). Where a photo already has
+`MicrosoftPhoto:LastKeywordXMP`, `mediapro:CatalogSets`, `acdsee:categories` or IPTC
+keywords, as photos tagged by digiKam do, or the EXIF field `XPKeywords` that Windows
+Explorer's **Tags** write, those are kept in step; they are never added to a photo
+that lacks them. A keyword found only in the IPTC block or only in Windows' field
+counts as the photo's keyword and joins the others at the first change. Keywords already in a photo keep their place and spelling,
+new ones are added at the end, and a change that changes nothing does not touch the
+file. Unlike ratings, keywords have no second home in Photo viewer: they are in the
+files or nowhere.
+
+A photo is left untouched, with a note, when changing it could lose or contradict
+something: metadata spread over several XMP blocks, a second place for keywords outside
+the main packet, IPTC keywords in an unnamed character set, a TIFF that keeps keywords
+in an IPTC block or in Windows' field, a name with a semicolon for a photo that has
+Windows' field, or metadata that would outgrow what a JPEG can hold. The extra XMP
+block that phones add for depth maps and motion photos is not in the way; it is copied
+as it is.
+
+The keyword lists are kept in `%LOCALAPPDATA%\Photo viewer\keywords.json`. They only
+remember names for the tree and the type-ahead; deleting the file loses no keyword in
+any photo.
 
 When a folder opens, ratings and flags already stored in its files (for example by
 Lightroom with "Automatically write changes into XMP") are read in the background and
@@ -422,15 +697,18 @@ before replacement. Saving preferences never touches photo files.
 
 ## Keyboard
 
-Defaults follow Lightroom Classic. Change any of them under **Preferences → Keyboard
-shortcuts…** (or **Customize shortcuts…** in the **F1** list): click **+** and press
+Defaults follow Lightroom Classic. Change any of them under **Preferences → Keyboard →
+Change…** (or **Customize shortcuts…** in the **F1** list): click **+** and press
 the new key, or click a key to remove it. A key already in use moves to the new
 command. **Reset to Lightroom Classic defaults** restores everything.
 
 | Key | Action |
 | --- | --- |
 | Left / Right, Home / End | Previous / next, first / last photo |
-| E or Enter / G | Photo view (Loupe) / browse folder (Grid) |
+| E or Enter | Photo view (Loupe) |
+| G / Shift+G | Thumbnail grid / one photo with the filmstrip |
+| Up / Down, Page Up / Page Down | In the grid: a row, a screenful up or down |
+| Ctrl+B | Folder tree |
 | C | Compare view (Left / Right: candidate; Up: make select; Down: swap) |
 | Ctrl+Shift+S / Ctrl+Shift+M | Statistics / map |
 | F | Fullscreen photo |
@@ -440,7 +718,11 @@ command. **Reset to Lightroom Classic defaults** restores everything.
 | Ctrl+= / Ctrl+− | Zoom in / out |
 | Ctrl+0 / Ctrl+Alt+0 / Ctrl+1 | Fit / Fill / actual pixels |
 | Ctrl+] / Ctrl+[ | Rotate clockwise / counterclockwise |
-| I | Photo information |
+| I | Info overlay over the photo: set 1, set 2, off |
+| Ctrl+I | Photo information |
+| Ctrl+K | Keywords tab |
+| Ctrl+G | Location editor (Up / Down: the list; Esc: close) |
+| Ctrl+Z | Undo the last keyword change |
 | Tab | Hide or show panels |
 | T or F10 | Keep the floating toolbar visible |
 | Ctrl+Enter | Slideshow (pauses an animation) |
@@ -453,7 +735,7 @@ command. **Reset to Lightroom Classic defaults** restores everything.
 | Ctrl+Up / Ctrl+Down | Raise / lower flag |
 | Ctrl+O / Ctrl+Shift+I | Open images / folder (Ctrl+Shift+O also works) |
 | Ctrl+A / Ctrl+D | Select all photos the filter shows / back to one photo |
-| (none; assign one) | Copy to folder, move to folder, GPS badges on thumbnails |
+| (none; assign one) | Copy to folder, move to folder, GPS badges on thumbnails, keywords under thumbnails, include subfolders |
 | Ctrl+F | Filter search |
 | Ctrl+Shift+F | Show or hide the filter bar |
 | Ctrl+L | Switch the filter off or on |

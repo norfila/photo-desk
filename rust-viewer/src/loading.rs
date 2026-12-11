@@ -6,10 +6,18 @@
 //! ImageGlass's ImageBooster, lane 4 decodes the photos next to the current
 //! one at screen size while it is being looked at, so stepping through a
 //! folder at a normal pace shows each photo sharp immediately.
+//!
+//! The thumbnail grid has a lane of its own (6) with several workers: it
+//! asks for all the rows in view at once, and what scrolled away is dropped.
+//!
+//! In the grid and the filmstrip, a large camera JPEG first shows the small
+//! picture in its EXIF block ("quick"): it is read from the first kilobytes,
+//! while the real thumbnail needs the whole file. Every quick picture asked
+//! for comes before any full decode, so a screen fills at once.
 use crate::{decode, types::Decoded};
 use eframe::egui;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -22,6 +30,11 @@ use std::{
 
 /// Long edge, in physical pixels, that a screen-sized preview needs.
 pub const DEFAULT_DISPLAY_EDGE: u32 = 1920;
+
+/// Workers that decode the thumbnail grid's rows in view.
+const GRID_WORKERS: usize = 3;
+/// The most thumbnails the grid can have waiting: more than any window shows.
+const RANGE_JOBS: usize = 1024;
 
 /// A preview is good enough when it is the whole image or covers the screen.
 pub fn covers(data: &Decoded, edge: u32) -> bool {
@@ -47,6 +60,9 @@ pub struct Completion {
     pub path: PathBuf,
     pub token: u64,
     pub stage: Stage,
+    /// The embedded picture that stands in until the real thumbnail is
+    /// there; it is never cached as the thumbnail.
+    pub quick: bool,
     pub result: Result<Arc<Decoded>, String>,
 }
 #[derive(Clone)]
@@ -54,11 +70,15 @@ struct Job {
     path: PathBuf,
     token: u64,
     stage: Stage,
+    quick: bool,
 }
 struct Queue {
     jobs: Mutex<VecDeque<Job>>,
     wake: Condvar,
     closed: AtomicBool,
+    /// For a queue several workers share: what they are decoding right now
+    /// (and whether quick), so that asking again does not start it twice.
+    busy: Option<Mutex<HashSet<(PathBuf, bool)>>>,
 }
 impl Queue {
     fn new() -> Self {
@@ -66,6 +86,29 @@ impl Queue {
             jobs: Mutex::new(VecDeque::new()),
             wake: Condvar::new(),
             closed: AtomicBool::new(false),
+            busy: None,
+        }
+    }
+    fn shared() -> Self {
+        Self { busy: Some(Mutex::new(HashSet::new())), ..Self::new() }
+    }
+    /// The grid's rows in view: all of them, in place of what was asked
+    /// before. Photos a worker is already decoding are not queued again.
+    fn replace_range(&self, jobs: impl IntoIterator<Item = Job>) {
+        let mut q = self.jobs.lock().unwrap();
+        q.clear();
+        match &self.busy {
+            Some(busy) => {
+                let busy = busy.lock().unwrap();
+                q.extend(jobs.into_iter().filter(|job| !busy.contains(&(job.path.clone(), job.quick))).take(RANGE_JOBS));
+            }
+            None => q.extend(jobs.into_iter().take(RANGE_JOBS)),
+        }
+        self.wake.notify_all();
+    }
+    fn done(&self, job: &Job) {
+        if let Some(busy) = &self.busy {
+            busy.lock().unwrap().remove(&(job.path.clone(), job.quick));
         }
     }
     fn replace(&self, jobs: impl IntoIterator<Item = Job>) {
@@ -74,10 +117,14 @@ impl Queue {
         q.extend(jobs.into_iter().take(24));
         self.wake.notify_one();
     }
+    /// One more job, unless it is waiting or being done already. A quick
+    /// picture goes before every full decode that waits.
     fn append(&self, job: Job) {
         let mut q = self.jobs.lock().unwrap();
-        if q.len() < 24 && !q.iter().any(|j| j.path == job.path) {
-            q.push_back(job);
+        let busy = self.busy.as_ref().is_some_and(|busy| busy.lock().unwrap().contains(&(job.path.clone(), job.quick)));
+        if q.len() < 48 && !busy && !q.iter().any(|j| j.path == job.path && j.quick == job.quick) {
+            let at = if job.quick { q.iter().position(|j| !j.quick).unwrap_or(q.len()) } else { q.len() };
+            q.insert(at, job);
             self.wake.notify_one();
         }
     }
@@ -88,6 +135,9 @@ impl Queue {
                 return None;
             }
             if let Some(j) = q.pop_front() {
+                if let Some(busy) = &self.busy {
+                    busy.lock().unwrap().insert((j.path.clone(), j.quick));
+                }
                 return Some(j);
             }
             q = self.wake.wait(q).unwrap();
@@ -179,7 +229,9 @@ pub struct Loader {
 impl Loader {
     pub fn new(ctx: egui::Context) -> Self {
         let (sender, receiver) = mpsc::channel();
-        let thumbs = Arc::new(Mutex::new(Cache::new(64 * 1024 * 1024)));
+        // About 330 thumbnails of 384 × 256: the rows of a large grid in
+        // view and those around them.
+        let thumbs = Arc::new(Mutex::new(Cache::new(128 * 1024 * 1024)));
         // Room for the current photo, its preloaded neighbors, and recent ones
         // at screen size (a 2880 × 1920 preview is about 22 MB).
         let previews = Arc::new(Mutex::new(Cache::new(320 * 1024 * 1024)));
@@ -189,7 +241,9 @@ impl Loader {
         // photo; 3 filmstrip thumbnails; 4 neighbor previews; 5 the compare
         // view's candidate.
         for lane in 0..6 {
-            let queue = Arc::new(Queue::new());
+            // The filmstrip's lane is asked again every frame for what it
+            // shows, so it, too, keeps track of what is being decoded.
+            let queue = Arc::new(if lane == 3 { Queue::shared() } else { Queue::new() });
             queues.push(queue.clone());
             let tx = sender.clone();
             let context = ctx.clone();
@@ -198,6 +252,17 @@ impl Loader {
             let edge = display_edge.clone();
             thread::Builder::new()
                 .name(format!("photo-decode-{lane}"))
+                .spawn(move || worker(queue, tx, context, t, p, edge))
+                .expect("image worker");
+        }
+        // Lane 6: the grid's thumbnails, shared by several workers.
+        let grid = Arc::new(Queue::shared());
+        queues.push(grid.clone());
+        for number in 0..GRID_WORKERS {
+            let (queue, tx, context) = (grid.clone(), sender.clone(), ctx.clone());
+            let (t, p, edge) = (thumbs.clone(), previews.clone(), display_edge.clone());
+            thread::Builder::new()
+                .name(format!("photo-decode-grid-{number}"))
                 .spawn(move || worker(queue, tx, context, t, p, edge))
                 .expect("image worker");
         }
@@ -239,6 +304,7 @@ impl Loader {
                 path: p.clone(),
                 token: 0,
                 stage: Stage::Preview,
+                quick: false,
             })
             .collect();
         self.queues[4].replace(jobs);
@@ -273,6 +339,7 @@ impl Loader {
                 path: path.into(),
                 token,
                 stage: Stage::Thumbnail,
+                quick: false,
             }]
         } else {
             vec![]
@@ -289,6 +356,7 @@ impl Loader {
                     path: p.clone(),
                     token: 0,
                     stage: Stage::Thumbnail,
+                    quick: false,
                 }),
         );
     }
@@ -297,6 +365,7 @@ impl Loader {
             path: path.into(),
             token,
             stage: Stage::Preview,
+            quick: false,
         }]);
     }
     pub fn request_full(&self, path: &Path, token: u64) {
@@ -304,16 +373,25 @@ impl Loader {
             path: path.into(),
             token,
             stage: Stage::Full,
+            quick: false,
         }]);
     }
-    pub fn request_thumbnail(&self, path: &Path) {
+    /// A filmstrip thumbnail; `quick`: nothing is shown for it yet, so the
+    /// embedded picture is wanted first.
+    pub fn request_thumbnail(&self, path: &Path, quick: bool) {
         if self.thumbnail(path).is_none() {
-            self.queues[3].append(Job {
-                path: path.into(),
-                token: 0,
-                stage: Stage::Thumbnail,
-            });
+            let job = |quick| Job { path: path.into(), token: 0, stage: Stage::Thumbnail, quick };
+            if quick && decode::quick::worth_trying(path) {
+                self.queues[3].append(job(true));
+            }
+            self.queues[3].append(job(false));
         }
+    }
+    /// The grid's thumbnails that are missing, nearest the middle of the
+    /// view first, each with whether nothing is shown for it yet (so its
+    /// embedded picture is wanted first). Replaces what was asked before.
+    pub fn request_range(&self, paths: impl IntoIterator<Item = (PathBuf, bool)>) {
+        self.queues[6].replace_range(range_jobs(paths.into_iter().collect()));
     }
     /// Decode the compare view's candidate on its own lane, so the selected
     /// photo's lanes are not disturbed. Replaces earlier candidate work.
@@ -322,6 +400,7 @@ impl Loader {
             path: path.into(),
             token,
             stage: *stage,
+            quick: false,
         }));
     }
     pub fn cancel_candidate(&self) {
@@ -340,6 +419,14 @@ impl Drop for Loader {
         }
     }
 }
+/// The grid's jobs: every quick picture first, then every thumbnail, each
+/// in the order asked for.
+fn range_jobs(paths: Vec<(PathBuf, bool)>) -> Vec<Job> {
+    let job = |path: &PathBuf, quick| Job { path: path.clone(), token: 0, stage: Stage::Thumbnail, quick };
+    let quick = paths.iter().filter(|(path, quick)| *quick && decode::quick::worth_trying(path)).map(|(path, _)| job(path, true));
+    let full = paths.iter().map(|(path, _)| job(path, false));
+    quick.chain(full).collect()
+}
 fn worker(
     queue: Arc<Queue>,
     sender: Sender<Completion>,
@@ -349,6 +436,23 @@ fn worker(
     display_edge: Arc<AtomicU32>,
 ) {
     while let Some(job) = queue.pop() {
+        if job.quick {
+            // Not once the real thumbnail is there.
+            let cached = thumbs.lock().unwrap().get(&job.path).is_some();
+            let quick = if cached { None } else { decode::quick::embedded(&job.path) };
+            queue.done(&job);
+            if queue.closed.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Some(data) = quick {
+                let completion = Completion { path: job.path, token: job.token, stage: job.stage, quick: true, result: Ok(Arc::new(data)) };
+                if sender.send(completion).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+            continue;
+        }
         let edge = display_edge.load(Ordering::Relaxed);
         let cached = match job.stage {
             Stage::Thumbnail => thumbs.lock().unwrap().get(&job.path),
@@ -371,6 +475,7 @@ fn worker(
             )
             .map(Arc::new)
         });
+        queue.done(&job);
         if queue.closed.load(Ordering::Relaxed) {
             break;
         }
@@ -386,6 +491,7 @@ fn worker(
                 path: job.path,
                 token: job.token,
                 stage: job.stage,
+                quick: false,
                 result,
             })
             .is_err()
@@ -406,11 +512,13 @@ mod tests {
             path: "old.jpg".into(),
             token: 1,
             stage: Stage::Full,
+            quick: false,
         }]);
         q.replace([Job {
             path: "new.jpg".into(),
             token: 2,
             stage: Stage::Full,
+            quick: false,
         }]);
         assert_eq!(q.pop().unwrap().path, PathBuf::from("new.jpg"));
         assert!(q.jobs.lock().unwrap().is_empty());
@@ -423,6 +531,7 @@ mod tests {
                 path: "same.jpg".into(),
                 token: 0,
                 stage: Stage::Thumbnail,
+                quick: false,
             });
         }
         assert_eq!(q.jobs.lock().unwrap().len(), 1);
@@ -431,9 +540,44 @@ mod tests {
                 path: format!("{i}.jpg").into(),
                 token: 0,
                 stage: Stage::Thumbnail,
+                quick: false,
             });
         }
-        assert_eq!(q.jobs.lock().unwrap().len(), 24);
+        assert_eq!(q.jobs.lock().unwrap().len(), 48);
+    }
+    #[test]
+    fn quick_pictures_come_before_every_full_decode() {
+        let jobs = range_jobs(vec![("a.jpg".into(), true), ("b.png".into(), true), ("c.jpg".into(), false), ("d.JPG".into(), true)]);
+        let order: Vec<(String, bool)> = jobs.iter().map(|job| (job.path.display().to_string(), job.quick)).collect();
+        let expected = [("a.jpg", true), ("d.JPG", true), ("a.jpg", false), ("b.png", false), ("c.jpg", false), ("d.JPG", false)];
+        assert_eq!(order, expected.map(|(name, quick)| (name.to_owned(), quick)));
+        // The filmstrip's lane: a quick picture asked for later still goes
+        // ahead of the full decodes that wait, and one being done is not
+        // queued again.
+        let q = Queue::shared();
+        let job = |name: &str, quick| Job { path: name.into(), token: 0, stage: Stage::Thumbnail, quick };
+        q.append(job("a.jpg", false));
+        q.append(job("b.jpg", false));
+        q.append(job("c.jpg", true));
+        assert_eq!(q.pop().map(|job| (job.path, job.quick)), Some(("c.jpg".into(), true)));
+        q.append(job("c.jpg", true));
+        assert_eq!(q.jobs.lock().unwrap().len(), 2);
+    }
+    #[test]
+    fn a_range_replaces_the_one_before_and_skips_what_is_being_decoded() {
+        let job = |name: &str| Job { path: name.into(), token: 0, stage: Stage::Thumbnail, quick: false };
+        let q = Queue::shared();
+        q.replace_range((0..100).map(|i| job(&format!("{i}.jpg"))));
+        assert_eq!(q.jobs.lock().unwrap().len(), 100);
+        // A worker takes the first; the view scrolls on by one photo.
+        assert_eq!(q.pop().unwrap().path, PathBuf::from("0.jpg"));
+        q.replace_range((0..3).map(|i| job(&format!("{i}.jpg"))));
+        let waiting: Vec<PathBuf> = q.jobs.lock().unwrap().iter().map(|job| job.path.clone()).collect();
+        assert_eq!(waiting, [PathBuf::from("1.jpg"), PathBuf::from("2.jpg")]);
+        // Decoded: it can be asked for again (after its file changed, say).
+        q.done(&job("0.jpg"));
+        q.replace_range([job("0.jpg")]);
+        assert_eq!(q.jobs.lock().unwrap().len(), 1);
     }
     #[test]
     fn close_drops_pending_work() {
@@ -442,6 +586,7 @@ mod tests {
             path: "old.jpg".into(),
             token: 1,
             stage: Stage::Full,
+            quick: false,
         }]);
         q.close();
         assert!(q.pop().is_none());

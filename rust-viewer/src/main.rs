@@ -1,11 +1,17 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod app;
+mod caption;
 mod charts;
 mod chrome;
 mod decode;
+mod exif_gps;
 mod dialogs;
 mod filters;
+mod gps;
 mod icons;
+mod iptc;
+mod keyword_list;
+mod keywords;
 mod lang;
 mod library;
 mod loading;
@@ -22,9 +28,11 @@ mod shortcuts;
 mod theme;
 mod tiles;
 mod transfer;
+mod tree_lines;
 mod types;
 mod view;
 mod world;
+mod xp_keywords;
 fn main() {
     app::run();
 }

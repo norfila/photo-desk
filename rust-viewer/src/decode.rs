@@ -476,6 +476,14 @@ pub fn read_metadata_full(path: &Path) -> Result<Metadata, String> {
     // Lightroom writes RAW files' metadata, including a GPS position set in
     // its Map module, to an XMP sidecar beside the photo.
     metadata_extra::scan_sidecar(&crate::review_xmp::sidecar_path(path), &mut metadata);
+    // Where a position's home is XMP (a sidecar, a PNG), one that is there
+    // replaces the camera's own.
+    let in_xmp = ["XMP/exif:GPSLatitude", "XMP/exif:GPSLongitude"].iter().all(|key| metadata.contains_key(*key));
+    if in_xmp && crate::review_xmp::position_lives_in_xmp(path) {
+        for key in ["latitude", "longitude", "altitude"] {
+            metadata.remove(key);
+        }
+    }
     metadata_extra::summarize_embedded(&mut metadata);
     Ok(metadata)
 }
@@ -746,7 +754,7 @@ fn gps_summary(exif: &exif::Exif) -> Vec<(&'static str, String)> {
             } else {
                 positive
             };
-            summary.push((key, format!("{value:.6}° {hemisphere}")));
+            summary.push((key, crate::gps::degrees_text(value, hemisphere)));
         }
     }
     if let Some(field) = exif.get_field(exif::Tag::GPSAltitude, exif::In::PRIMARY) {
@@ -757,7 +765,7 @@ fn gps_summary(exif: &exif::Exif) -> Vec<(&'static str, String)> {
                     .and_then(|field| field.value.get_uint(0))
                     == Some(1);
                 let metres = value.to_f64() * if below { -1.0 } else { 1.0 };
-                summary.push(("altitude", format!("{metres:.1} m")));
+                summary.push(("altitude", crate::gps::altitude_text(metres)));
             }
         }
     }
@@ -1172,6 +1180,8 @@ mod heif;
 mod metadata_extra;
 #[path = "decode/raw.rs"]
 mod raw;
+#[path = "decode/quick.rs"]
+pub mod quick;
 
 #[cfg(test)]
 mod tests {

@@ -178,26 +178,10 @@ pub(super) fn rule_chip(ui: &mut egui::Ui, key: &str, parts: &Parts, selected: b
     }
 }
 
-/// The on/off switch at the start of the bar.
-fn switch(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(36., 28.), if enabled { Sense::click() } else { Sense::hover() });
-    let track = Rect::from_center_size(rect.center(), egui::vec2(28., 15.));
-    let (fill, knob) = if !enabled {
-        (pal().tint(10), pal().disabled)
-    } else if on {
-        (pal().accent_tint(90), pal().accent)
-    } else {
-        (pal().tint(if response.hovered() { 34 } else { 22 }), pal().text_soft)
-    };
-    ui.painter().rect_filled(track, 7.5, fill);
-    let x = if on && enabled { track.right() - 7.5 } else { track.left() + 7.5 };
-    ui.painter().circle_filled(egui::pos2(x, track.center().y), 5.5, knob);
-    response
-}
-
 /// A menu row as wide as the menu.
 fn menu_row(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, selected: bool) -> egui::Response {
-    ui.add(egui::Button::new(label).selected(selected).min_size(egui::vec2(ui.available_width(), 0.)))
+    let width = ui.available_width();
+    menu_button(ui, true, egui::Button::new(label).selected(selected).min_size(egui::vec2(width, 0.)))
 }
 
 impl PhotoApp {
@@ -405,7 +389,7 @@ impl PhotoApp {
         } else {
             t("filter.switch.off")
         };
-        let response = switch(ui, self.filter.enabled, has_rules).on_hover_text(self.hint(label, Command::FilterToggle));
+        let response = crate::dialogs::switch(ui, self.filter.enabled, has_rules).on_hover_text(self.hint(label, Command::FilterToggle));
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, has_rules, self.filter.enabled, label));
         if response.clicked() {
             self.toggle_filter();

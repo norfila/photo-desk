@@ -120,6 +120,43 @@ pub fn natural_compare(left: &str, right: &str) -> Ordering {
         .then_with(|| left.cmp(right))
 }
 
+/// A folder as the program lists it: not a hidden or a system folder.
+pub fn listed_folder(entry: &fs::DirEntry) -> bool {
+    let folder = entry.file_type().is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()));
+    #[cfg(windows)]
+    let shown = {
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+        entry.metadata().is_ok_and(|data| data.file_attributes() & HIDDEN_OR_SYSTEM == 0)
+    };
+    #[cfg(not(windows))]
+    let shown = !entry.file_name().to_string_lossy().starts_with('.');
+    folder && shown
+}
+
+/// Whether a folder's photos are shown, of the folders that were chosen to
+/// be shown and those inside them that were left out again: the nearest of
+/// the folder itself and the folders around it decides. Without
+/// subfolders (`inside`), only a chosen folder itself is shown.
+pub fn folder_shown(folder: &Path, chosen: &[PathBuf], left_out: &[PathBuf], inside: bool) -> bool {
+    if !inside {
+        return chosen.iter().any(|shown| shown == folder);
+    }
+    for at in folder.ancestors() {
+        if left_out.iter().any(|left| left == at) {
+            return false;
+        }
+        if chosen.iter().any(|shown| shown == at) {
+            return true;
+        }
+    }
+    false
+}
+/// The photos in `folder`, in order of name; with `recursive`, those in its
+/// folders too. Of the folders inside, the ones the folder tree shows are
+/// read (not hidden or system folders, and no links to folders, which could
+/// lead back to where they are); one that cannot be read is left out. Only
+/// `folder` itself failing is an error.
 pub fn discover_images(folder: &Path, recursive: bool) -> io::Result<Vec<PathBuf>> {
     let directory = absolute_path(folder)?;
     if !directory.is_dir() {
@@ -137,8 +174,10 @@ pub fn discover_images(folder: &Path, recursive: bool) -> io::Result<Vec<PathBuf
             let entry = entry?;
             let kind = entry.file_type()?;
             let path = entry.path();
-            if kind.is_dir() && recursive {
-                scan(&path, true, output)?;
+            if kind.is_dir() {
+                if recursive && listed_folder(&entry) {
+                    let _ = scan(&path, true, output);
+                }
             } else if is_image(&path) && (kind.is_file() || (kind.is_symlink() && path.is_file())) {
                 output.push(path);
             }
@@ -588,6 +627,15 @@ mod tests {
             ["image01.png", "image2.NEF", "Image10.JPG"]
         );
         assert_eq!(discover_images(&dir, true).unwrap().len(), 4);
+        // A hidden folder is not gone into, as the folder tree does not show it.
+        fs::create_dir(dir.join("sub/kept away")).unwrap();
+        fs::write(dir.join("sub/kept away/image4.jpg"), b"").unwrap();
+        #[cfg(windows)]
+        {
+            let hidden = std::process::Command::new("attrib").arg("+h").arg(dir.join("sub/kept away")).status();
+            assert!(hidden.is_ok_and(|status| status.success()));
+            assert_eq!(discover_images(&dir, true).unwrap().len(), 4);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

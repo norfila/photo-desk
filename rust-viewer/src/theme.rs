@@ -300,6 +300,15 @@ pub const MARKER: Color32 = Color32::from_rgb(213, 160, 121);
 pub const MARKER_HOVER: Color32 = Color32::from_rgb(236, 190, 156);
 pub const MARKER_OUTLINE: Color32 = Color32::from_rgb(20, 22, 26);
 pub const MARKER_RING: Color32 = Color32::WHITE;
+/// A marker whose position waits to be written.
+pub const MARKER_PENDING: Color32 = Color32::from_rgb(96, 176, 255);
+/// The info overlay's lines over a photo, and the dark edge around them.
+pub const OVERLAY_TEXT: Color32 = Color32::WHITE;
+pub const OVERLAY_EDGE: Color32 = Color32::from_black_alpha(140);
+/// Text about positions that wait to be written.
+pub fn pending() -> Color32 {
+    if pal().dark { MARKER_PENDING } else { Color32::from_rgb(20, 104, 196) }
+}
 pub fn route() -> Color32 {
     translucent(213, 160, 121, 170)
 }
