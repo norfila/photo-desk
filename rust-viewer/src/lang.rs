@@ -116,6 +116,12 @@ pub fn tn(key: &str, count: usize) -> String {
     let form = if count == 1 { "one" } else { "other" };
     fill(t(&format!("{key}.{form}")), &[("count", &self::count(count))])
 }
+/// A counted text with more placeholders: `key.one` or `key.other` by
+/// `count`, with `{count}` and the `arguments` filled in.
+pub fn tnf(key: &str, count: usize, arguments: &[(&str, &str)]) -> String {
+    let form = if count == 1 { "one" } else { "other" };
+    fill(&fill(t(&format!("{key}.{form}")), &[("count", &self::count(count))]), arguments)
+}
 fn grouped(value: usize, separator: &str) -> String {
     let digits = value.to_string();
     let mut output = String::new();
@@ -385,12 +391,13 @@ mod tests {
             include_str!("stats.rs"),
             include_str!("charts.rs"),
             include_str!("map.rs"),
+            include_str!("map_panel.rs"),
             include_str!("transfer.rs"),
             include_str!("selection.rs"),
         ];
         let mut checked = 0;
         for source in sources {
-            for call in ["t(\"", "tf(\"", "tn(\"", "try_t(\""] {
+            for call in ["t(\"", "tf(\"", "tn(\"", "tnf(\"", "try_t(\""] {
                 for (at, _) in source.match_indices(call) {
                     // `t(` itself, not the end of another name such as `event(`.
                     let own_name = !source[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
@@ -401,7 +408,7 @@ mod tests {
                         continue;
                     }
                     checked += 1;
-                    let counted = call == "tn(\"";
+                    let counted = call == "tn(\"" || call == "tnf(\"";
                     let defined = if counted {
                         english().contains_key(&format!("{key}.one")) && english().contains_key(&format!("{key}.other"))
                     } else {

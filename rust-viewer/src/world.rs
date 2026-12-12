@@ -248,30 +248,145 @@ pub fn outlines(view: &MapView, rect: Rect, step: f32) -> Vec<Vec<Pos2>> {
     lines
 }
 
-/// Photos close together on screen, as one marker: where to draw it and
-/// which photos (indices into the given positions) it stands for.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cluster {
-    pub at: Pos2,
-    pub members: Vec<usize>,
+/// The finest level photos are grouped for. Beyond it the map shows the
+/// groups of this level; photos taken on the same spot stay together.
+pub const FINEST_GROUPS: usize = MAX_LEVEL as usize;
+
+/// Photos near one another, grouped once for every whole zoom level, in
+/// world positions rather than on the screen: the groups stay as they are
+/// while the map moves, and change only when it passes a whole level. (A
+/// grid on the screen, as before, regrouped photos at every step of a zoom
+/// or pan, and the markers hopped.)
+pub struct Groups {
+    /// The groups of each level, from 0 to `FINEST_GROUPS`.
+    levels: Vec<Vec<Group>>,
+    /// For each level, the group each photo belongs to.
+    photo_group: Vec<Vec<u32>>,
 }
-/// Group positions that fall into the same `cell`-point square of the
-/// screen. Each group is drawn at the average of its members.
-pub fn cluster(positions: &[Pos2], cell: f32) -> Vec<Cluster> {
-    let mut groups: std::collections::HashMap<(i32, i32), Vec<usize>> = std::collections::HashMap::new();
-    for (index, p) in positions.iter().enumerate() {
-        groups.entry(((p.x / cell).floor() as i32, (p.y / cell).floor() as i32)).or_default().push(index);
+/// One group of one level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Group {
+    /// The middle of its photos.
+    pub at: [f64; 2],
+    pub count: u32,
+    /// The photo its marker shows: the first of its photos in the order of
+    /// preference the groups were made with.
+    pub cover: u32,
+    /// The group one level coarser that takes this one in.
+    pub parent: u32,
+}
+impl Groups {
+    /// Groups `positions` (world positions) for every level: photos within
+    /// `reach` points of one another at a level share a group there.
+    /// `preference` ranks the photos (lower first) to choose each group's
+    /// cover. Worked out once for the photos shown, about linear in their
+    /// number.
+    pub fn build(positions: &[[f64; 2]], preference: &[u32], reach: f64) -> Self {
+        let photos = positions.len();
+        let mut levels: Vec<Vec<Group>> = vec![Vec::new(); FINEST_GROUPS + 1];
+        let mut photo_group: Vec<Vec<u32>> = vec![Vec::new(); FINEST_GROUPS + 1];
+        // The finest level starts from the photos themselves, the others
+        // from the groups of the level below them.
+        let mut items: Vec<Group> = (0..photos)
+            .map(|i| Group { at: positions[i], count: 1, cover: i as u32, parent: 0 })
+            .collect();
+        for level in (0..=FINEST_GROUPS).rev() {
+            let cell = reach / (TILE_SIZE * 2f64.powi(level as i32));
+            let (groups, parents) = merge(&items, cell, preference);
+            photo_group[level] = if level == FINEST_GROUPS {
+                parents
+            } else {
+                let below = &mut levels[level + 1];
+                for (group, parent) in below.iter_mut().zip(&parents) {
+                    group.parent = *parent;
+                }
+                photo_group[level + 1].iter().map(|&g| parents[g as usize]).collect()
+            };
+            items.clone_from(&groups);
+            levels[level] = groups;
+        }
+        Self { levels, photo_group }
     }
-    let mut clusters: Vec<Cluster> = groups
-        .into_values()
-        .map(|members| {
-            let sum = members.iter().fold(Vec2::ZERO, |sum, &i| sum + positions[i].to_vec2());
-            Cluster { at: (sum / members.len() as f32).to_pos2(), members }
-        })
-        .collect();
-    // Larger groups on top; a stable order keeps markers from flickering.
-    clusters.sort_by(|a, b| a.members.len().cmp(&b.members.len()).then(a.members[0].cmp(&b.members[0])));
-    clusters
+    /// The groups shown at whole `level` (finer levels show the finest).
+    pub fn level(&self, level: usize) -> &[Group] {
+        &self.levels[level.min(FINEST_GROUPS)]
+    }
+    /// The group `photo` belongs to at `level`.
+    pub fn group_of(&self, level: usize, photo: usize) -> u32 {
+        self.photo_group[level.min(FINEST_GROUPS)][photo]
+    }
+    /// The photos of group `group` of `level`, in the order they were given.
+    pub fn members(&self, level: usize, group: u32) -> Vec<usize> {
+        let groups = &self.photo_group[level.min(FINEST_GROUPS)];
+        (0..groups.len()).filter(|&photo| groups[photo] == group).collect()
+    }
+    /// The photos of every group of `level`, each list in the order of
+    /// `order` (all photos, in the order wanted): one pass over them.
+    pub fn members_in_order(&self, level: usize, order: &[usize]) -> Vec<Vec<usize>> {
+        let level = level.min(FINEST_GROUPS);
+        let mut members = vec![Vec::new(); self.levels[level].len()];
+        for &photo in order {
+            members[self.photo_group[level][photo] as usize].push(photo);
+        }
+        members
+    }
+    /// The group of the coarser level `to` that holds group `group` of `from`.
+    pub fn ancestor(&self, from: usize, group: u32, to: usize) -> u32 {
+        let (mut level, mut group) = (from.min(FINEST_GROUPS), group);
+        while level > to {
+            group = self.levels[level][group as usize].parent;
+            level -= 1;
+        }
+        group
+    }
+}
+/// One level's grouping: each item in turn (larger first) takes in the
+/// items not yet taken within `cell` of it, found through a grid of
+/// `cell`-sized squares. Returns the groups and, for each item, its group.
+fn merge(items: &[Group], cell: f64, preference: &[u32]) -> (Vec<Group>, Vec<u32>) {
+    let square = |at: [f64; 2]| ((at[0] / cell).floor() as i64, (at[1] / cell).floor() as i64);
+    let mut grid: std::collections::HashMap<(i64, i64), Vec<u32>> = std::collections::HashMap::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        grid.entry(square(item.at)).or_default().push(index as u32);
+    }
+    // Larger groups first; among equals the order given. The result
+    // depends only on the items, never on hash order.
+    let mut order: Vec<u32> = (0..items.len() as u32).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(items[i as usize].count));
+    let mut parent = vec![u32::MAX; items.len()];
+    let mut groups = Vec::new();
+    for &seed in &order {
+        if parent[seed as usize] != u32::MAX {
+            continue;
+        }
+        let made = groups.len() as u32;
+        let first = items[seed as usize];
+        parent[seed as usize] = made;
+        let (mut sum, mut count, mut cover) = ([first.at[0] * f64::from(first.count), first.at[1] * f64::from(first.count)], first.count, first.cover);
+        let (sx, sy) = square(first.at);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let Some(near) = grid.get(&(sx + dx, sy + dy)) else { continue };
+                for &other in near {
+                    let item = items[other as usize];
+                    let close = (item.at[0] - first.at[0]).hypot(item.at[1] - first.at[1]) <= cell;
+                    if parent[other as usize] != u32::MAX || !close {
+                        continue;
+                    }
+                    parent[other as usize] = made;
+                    sum[0] += item.at[0] * f64::from(item.count);
+                    sum[1] += item.at[1] * f64::from(item.count);
+                    count += item.count;
+                    if preference[item.cover as usize] < preference[cover as usize] {
+                        cover = item.cover;
+                    }
+                }
+            }
+        }
+        let weight = f64::from(count);
+        groups.push(Group { at: [sum[0] / weight, sum[1] / weight], count, cover, parent: 0 });
+    }
+    (groups, parent)
 }
 
 /// The street tiles covering the view at whole `level`: (x, y) tile numbers.
@@ -348,13 +463,151 @@ mod tests {
         assert_eq!(at(55., 3.), 0, "North Sea");
     }
 
+    /// Three spots: two a few hundred metres apart, one 40 km away.
+    fn three_spots() -> Vec<[f64; 2]> {
+        let mut photos = Vec::new();
+        for (lat, lon, count) in [(64.0480, -16.1810, 3), (64.0510, -16.1750, 2), (64.2500, -15.2000, 4)] {
+            for i in 0..count {
+                photos.push(project(lat + f64::from(i) * 1e-6, lon));
+            }
+        }
+        photos
+    }
+
     #[test]
-    fn nearby_photos_share_a_marker() {
-        let positions = [Pos2::new(10., 10.), Pos2::new(14., 12.), Pos2::new(200., 200.)];
-        let clusters = cluster(&positions, 40.);
-        assert_eq!(clusters.len(), 2);
-        let big = clusters.iter().find(|c| c.members.len() == 2).unwrap();
-        assert_eq!(big.at, Pos2::new(12., 11.));
+    fn nearby_photos_share_a_group_until_the_map_comes_close() {
+        let photos = three_spots();
+        let groups = Groups::build(&photos, &(0..photos.len() as u32).collect::<Vec<_>>(), 40.);
+        let counts = |level: usize| {
+            let mut counts: Vec<u32> = groups.level(level).iter().map(|g| g.count).collect();
+            counts.sort_unstable();
+            counts
+        };
+        assert_eq!(counts(4), [9], "the whole trip, seen from afar");
+        assert_eq!(counts(9), [4, 5], "the two near spots together");
+        assert_eq!(counts(16), [2, 3, 4], "close up, each spot apart");
+        // Photos taken on the same spot are never pulled apart.
+        assert_eq!(counts(19), [2, 3, 4]);
+        assert_eq!(groups.level(25).len(), 3, "past the finest level, the finest");
+    }
+
+    #[test]
+    fn every_level_holds_every_photo_once_and_its_groups_nest() {
+        let photos = three_spots();
+        let preference: Vec<u32> = (0..photos.len() as u32).rev().collect();
+        let groups = Groups::build(&photos, &preference, 40.);
+        for level in 0..=FINEST_GROUPS {
+            let all: usize = groups.level(level).iter().map(|g| g.count as usize).sum();
+            assert_eq!(all, photos.len(), "level {level}");
+            for (index, group) in groups.level(level).iter().enumerate() {
+                let members = groups.members(level, index as u32);
+                assert_eq!(members.len(), group.count as usize);
+                assert_eq!(groups.members_in_order(level, &(0..photos.len()).collect::<Vec<_>>())[index], members);
+                // The cover is the most preferred photo of the group.
+                let best = members.iter().copied().min_by_key(|&m| preference[m]).unwrap();
+                assert_eq!(group.cover as usize, best);
+                if level > 0 {
+                    // Its parent holds all its photos.
+                    let parent = group.parent;
+                    assert!(members.iter().all(|&m| groups.group_of(level - 1, m) == parent));
+                    assert_eq!(groups.ancestor(level, index as u32, level - 1), parent);
+                }
+            }
+        }
+    }
+
+    /// How the map grouped photos before: by a grid fixed to the screen,
+    /// worked out again for every frame.
+    fn screen_grid(positions: &[Pos2], cell: f32) -> Vec<Vec<usize>> {
+        let mut cells: std::collections::BTreeMap<(i32, i32), Vec<usize>> = std::collections::BTreeMap::new();
+        for (index, p) in positions.iter().enumerate() {
+            cells.entry(((p.x / cell).floor() as i32, (p.y / cell).floor() as i32)).or_default().push(index);
+        }
+        let mut groups: Vec<Vec<usize>> = cells.into_values().collect();
+        groups.sort();
+        groups
+    }
+
+    /// The cause of the markers hopping while zooming or panning: with the
+    /// grid on the screen, the groups change in almost every frame; groups
+    /// made in world positions change only when a whole level is passed.
+    #[test]
+    fn groups_hold_still_while_the_map_moves() {
+        // A trip: spots strung along a coast, a few photos at each.
+        let mut photos = Vec::new();
+        for spot in 0..40 {
+            let (lat, lon) = (63.4 + f64::from(spot % 7) * 0.11, -21.0 + f64::from(spot) * 0.17);
+            for shot in 0..6 {
+                photos.push(project(lat + f64::from(shot) * 2e-4, lon + f64::from(shot % 3) * 3e-4));
+            }
+        }
+        let groups = Groups::build(&photos, &(0..photos.len() as u32).collect::<Vec<_>>(), 40.);
+        let rect = Rect::from_min_size(Pos2::new(0., 125.), Vec2::new(1410., 925.));
+        let mut view = MapView::default();
+        view.fit(project(64.2, -21.2), project(63.3, -14.2), rect, 15.);
+        // Steady groups: the level shown, held a little past each whole
+        // level so that a zoom resting there does not flicker.
+        let mut shown = view.level().floor() as usize;
+        let mut steady = |view: &MapView| {
+            let level = view.level();
+            if level < shown as f64 - 0.1 || level >= shown as f64 + 1.1 {
+                shown = level.floor() as usize;
+            }
+            (shown, groups.level(shown).len())
+        };
+        let grid = |view: &MapView| screen_grid(&photos.iter().map(|&p| view.to_screen(p, rect)).collect::<Vec<_>>(), 44.);
+        let (mut grid_changes, mut steady_changes) = (0, 0);
+        let (mut last_grid, mut last_steady) = (grid(&view), steady(&view));
+        // Zoom in by three levels, in the small steps of a mouse wheel.
+        let anchor = view.to_screen(project(63.9, -17.0), rect);
+        for _ in 0..240 {
+            view.zoom_at(2f64.powf(3. / 240.), anchor, rect);
+            let (now_grid, now_steady) = (grid(&view), steady(&view));
+            grid_changes += usize::from(now_grid != last_grid);
+            steady_changes += usize::from(now_steady != last_steady);
+            (last_grid, last_steady) = (now_grid, now_steady);
+        }
+        println!("zooming in: the screen grid regrouped in {grid_changes} of 240 steps, the steady groups {steady_changes} times");
+        assert!(grid_changes > 100, "the screen grid regrouped in {grid_changes} of 240 steps");
+        assert!(steady_changes <= 3, "the steady groups changed {steady_changes} times");
+        // Pan slowly, three points a step.
+        let (mut grid_changes, mut steady_changes) = (0, 0);
+        for _ in 0..150 {
+            view.pan(Vec2::new(-3., 0.), rect);
+            let (now_grid, now_steady) = (grid(&view), steady(&view));
+            grid_changes += usize::from(now_grid != last_grid);
+            steady_changes += usize::from(now_steady != last_steady);
+            (last_grid, last_steady) = (now_grid, now_steady);
+        }
+        println!("panning: the screen grid regrouped in {grid_changes} of 150 steps, the steady groups {steady_changes} times");
+        assert!(grid_changes > 50, "the screen grid regrouped in {grid_changes} of 150 steps");
+        assert_eq!(steady_changes, 0);
+    }
+
+    /// A folder with a whole library's photos is grouped in a moment.
+    #[test]
+    fn grouping_fifty_thousand_photos_is_quick() {
+        let mut seed = 12345u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 1_000_000) as f64 / 1_000_000.
+        };
+        // Clustered like real trips: a few hundred places, photos around each.
+        let places: Vec<[f64; 2]> = (0..300).map(|_| project(35. + random() * 30., -10. + random() * 40.)).collect();
+        let photos: Vec<[f64; 2]> = (0..50_000)
+            .map(|i| {
+                let place = places[i % places.len()];
+                [place[0] + (random() - 0.5) * 1e-4, place[1] + (random() - 0.5) * 1e-4]
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let groups = Groups::build(&photos, &(0..photos.len() as u32).collect::<Vec<_>>(), 40.);
+        let took = started.elapsed();
+        println!("50,000 photos grouped in {took:?}");
+        assert_eq!(groups.level(0).iter().map(|g| g.count).sum::<u32>(), 50_000);
+        assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
     }
 
     #[test]

@@ -221,6 +221,7 @@ impl PhotoApp {
             let today = crate::filters::today();
             if !self.filter.matches(&self.photo(&held), &today) {
                 self.visible.retain(|p| *p != held);
+                self.positions_rev += 1;
             }
         }
         let cached = self.loader.cached(&path);

@@ -171,29 +171,49 @@ north = "N"
 south = "S"
 east = "E"
 west = "W"
-# "128 of 412 photos have a GPS position"
-located = "{located} of {total} photos have a GPS position"
-none = "None of these photos has a GPS position. Drag photos from the filmstrip onto the map to place them."
+# {key}: the location editor's shortcut, "Ctrl+G"
+none = "None of these photos has a GPS position. To place them, choose Place… or press {key}."
+none_no_key = "None of these photos has a GPS position. To place them, choose Place…"
 none_list = "None of these photos has a GPS position. Drag photos from the list onto the map to place them."
-unplaced = "Photos without a position"
-unplaced_hint = "Show only the photos that have no position yet, to place them. Click again to show all."
 copy_place = "Copy the coordinates of this place"
 reading = "Reading GPS positions…"
-fit = "Show all"
-fit_hint = "Zoom to all photos with a position"
 route = "Route"
-route_hint = "Draw a line through the photos in the order they were taken"
+route_hint = "A line through the places in the order the photos were taken"
 filter_area = "Filter to this area"
 filter_area_hint = "Show only the photos taken in the part of the map you see. Shift+drag draws the area."
-streets = "Street map"
-streets_hint = "Street map from OpenStreetMap. The parts you look at are downloaded from tile.openstreetmap.org and kept on this computer for 30 days. Off: the built-in map, which works offline."
+streets = "Streets"
+streets_hint = "Online, from OpenStreetMap"
 satellite = "Satellite"
-satellite_hint = "Satellite images from EOX (Sentinel-2 cloudless), sharp enough for landscapes and towns. The parts you look at are downloaded from tiles.maps.eox.at and kept on this computer for 30 days. Off: the built-in map, which works offline."
+satellite_hint = "Online, from EOX (Sentinel-2 cloudless), sharp enough for landscapes and towns"
 online_unavailable = "Online map unavailable; showing the built-in map."
 zoom_in = "Click to zoom in"
 rule_hint = "Change the area on the map: drag a box with Shift held."
 show_area = "Show on the map"
 has_position = "Has a GPS position"
+# The buttons in the map's top-right corner, and the popup of the last one.
+closer = "Zoom in"
+farther = "Zoom out"
+show_all = "Show all photos"
+layers = "Map and route"
+builtin = "Built-in"
+builtin_hint = "Works offline"
+tiles_note = "Streets: OpenStreetMap, from tile.openstreetmap.org. Satellite: EOX Sentinel-2 cloudless, from tiles.maps.eox.at. The parts you look at are kept on this computer for 30 days. Built-in works offline."
+# The line in the map's bottom-left corner: "23 without a position · Place…"
+place = "Place…"
+place_hint = "Open the location editor with the photos that have no position"
+# The panel beside the map: the places in view, or the place opened.
+in_view = "In view"
+open_hint = "Click a group or a place to open it"
+group_hint = "Click a group to see its photos. Double-click zooms in."
+# "3 of 12": a photo of the open place, or a place of all of them
+step_of = "{n} of {count}"
+previous_place = "Previous place (PageUp)"
+next_place = "Next place (PageDown)"
+zoom_to_place = "Zoom to this place"
+photo_only = "Photo only"
+close = "Close"
+zoom_to_them = "Zoom in on them"
+back_to_map = "Back to the map"
 
 [review]
 pick = "Pick"
@@ -908,6 +928,25 @@ files-and-app = "Files and app"
 one = "Place the selected photo here"
 other = "Place the {count} selected photos here"
 
+# "412 of 435 photos on the map"; {count} is all photos shown.
+[map.on_map]
+one = "{located} of {count} photo on the map"
+other = "{located} of {count} photos on the map"
+
+[map.all_on_map]
+one = "{count} photo on the map"
+other = "{count} photos on the map"
+
+# "37 photos in 4 places": those in the part of the map in view;
+# {photos} is "37 photos".
+[map.photos_in_places]
+one = "{photos} in {count} place"
+other = "{photos} in {count} places"
+
+[map.open_photos]
+one = "Open this photo"
+other = "Open these {count} photos"
+
 [position]
 title = "Location"
 latitude = "Latitude"
@@ -947,7 +986,9 @@ clipboard_empty = "The clipboard holds no coordinates"
 unsaved_title = "Positions not applied"
 apply_first = "Apply or discard the changed positions before moving these photos"
 waits = "Position changed, not applied yet"
-hint = "Drag photos from the filmstrip onto the map, or drag a photo on the map to correct its place. A photo that is moved loses its altitude, which belonged to the old place. Nothing is written until you choose Apply."
+# {key}: the location editor's shortcut, "Ctrl+G"
+hint = "To place photos or correct their place, open the location editor: Edit on the map… or {key}."
+hint_no_key = "To place photos or correct their place, open the location editor: Edit on the map…"
 
 [position.pending]
 one = "{count} position not applied yet"
@@ -1022,8 +1063,12 @@ captured = "Capture date"
 modified = "Date modified"
 rating = "Rating"
 type = "File type"
-ascending = "Ascending"
-descending = "Descending"
+oldest_first = "Oldest first"
+newest_first = "Newest first"
+lowest_first = "Lowest first"
+highest_first = "Highest first"
+a_to_z = "A to Z"
+z_to_a = "Z to A"
 reading = "Reading what the order needs…"
 
 [folders]

@@ -204,11 +204,11 @@ before, even after a restart, the real thumbnails are there at once.
 ### Sorting
 
 **Sort by**, at the top of the grid and of the filmstrip, puts the folder in order of
-file name, capture date, date modified, rating or file type. The button beside it in
-the grid (in the filmstrip's list: **Descending**) turns the order round. The order holds for the grid, the
-filmstrip and the Left and Right keys, and it is remembered. Photos without a capture
-date come last either way round; photos with the same value are in order of their
-names.
+file name, capture date, date modified, rating or file type. The arrow beside it turns
+the order round; pointing at it says which way it runs, such as *Newest first* or
+*A to Z*. The order holds for the grid, the filmstrip and the Left and Right keys, and
+it is remembered. Photos without a capture date come last either way round; photos
+with the same value are in order of their names.
 
 Capture dates and ratings are read from the photos first. Until that is done a note
 says so, and the folder is put in order once it is. A rating you give afterwards does
@@ -414,22 +414,45 @@ sidecars for RAW files (positions set in Lightroom's Map module reach the viewer
 once Lightroom saves metadata to the file).
 
 - Each photo is a small picture of itself on the map; photos close together share one
-  marker with their number. With more than about 60 markers in view they become dots,
-  until you zoom in. Point at a marker to see the photo larger; click it to select
-  the photo, or to zoom into a group. Double-click a photo's marker to open it.
-- Selecting a photo in the filmstrip moves the map to it when it is out of view.
-- Drag to move the map, use the wheel to zoom. **Show all** zooms to every photo with
-  a position, and **Route** joins the photos in the order they were taken.
-- **Filter to this area**, or holding **Shift** and dragging a box, adds a
+  marker with their number. Zooming in parts the groups and zooming out joins them;
+  the markers do not jump about while you zoom. With more than about 60 markers in
+  view they become dots, until you zoom in. Drag to move the map, use the wheel to zoom.
+- **The panel beside the map** lists the places in view, in the order the photos were
+  taken: each with its name, its days or where it is, and a line of its photos.
+  Pointing at a place lights its marker; pointing at a marker lights its place.
+- **Click a marker or a place** to open its photos in the panel: one photo large, its
+  name, date, rating and flag, and all the photos of the place below it. The map stays
+  where it is, and the place's markers get a ring. Click a thumbnail to show it large;
+  **Left** and **Right** (or the arrows on the large photo), **Home** and **End** step
+  through the place's photos only, and so do the ratings and flags that move on
+  (**Shift+0–5**, **Shift+P**, …). Pointing at a thumbnail marks its spot on the map.
+- **Page Up** and **Page Down**, or the arrows beside **2 of 7** at the top of the
+  panel, open the place before or after it in the order taken, and the map follows.
+  The target button zooms to the place; **×** or **Esc** closes it, and so does a
+  photo picked elsewhere, in the grid for instance. A photo that leaves the map
+  (hidden by the filter, moved to another folder, its position taken away) leaves
+  the open place too.
+- **Double-click** the large photo, a thumbnail or a single photo's marker, or press
+  **E** or **Enter**, for the photo alone; **Esc** or **Back** returns to the map with
+  the place still open. Double-clicking a group comes closer until its photos part.
+- A place is named after the **City** of its photos, the two most frequent; without
+  one, after its days. Nothing is looked up online.
+- **Right-click a marker** for **Open these N photos**, **Zoom in on them**, and its
+  coordinates (see below). **Show all photos** in the map's corner zooms to every photo
+  with a position.
+- **Filter to this area** (the filter button at the top of the panel, or the map's
+  right-click menu), or holding **Shift** and dragging a box, adds a
   **GPS position in …** rule to the filter. In the filter search, **GPS position**
   also finds every photo with (or, with **is empty**, without) a position.
-- The built-in map (Natural Earth country outlines) works offline and sends nothing
-  anywhere. **Street map** switches to OpenStreetMap's street map, **Satellite** to
-  cloud-free satellite images (Sentinel-2 cloudless by EOX: 10 m per pixel, sharp for
-  landscapes and towns, not for single streets). Click the lit one again for the
-  built-in map. The areas you look at are downloaded from tile.openstreetmap.org or
-  tiles.maps.eox.at and kept on this computer for 30 days. Both stay off until you
-  switch one on.
+- The line in the map's bottom-left corner counts the photos on the map. **Place…**
+  there opens the location editor with the photos that have no position.
+- The last corner button chooses the map and **Route**, a line through the places in
+  the order the photos were taken. **Built-in** (Natural Earth country outlines) works
+  offline and sends nothing anywhere. **Streets** is OpenStreetMap's street map,
+  **Satellite** cloud-free satellite images (Sentinel-2 cloudless by EOX: 10 m per
+  pixel, sharp for landscapes and towns, not for single streets). The areas you look
+  at are downloaded from tile.openstreetmap.org or tiles.maps.eox.at and kept on this
+  computer for 30 days. Both stay off until you choose one.
 
 ### Edit locations
 
@@ -439,7 +462,10 @@ a list of photos below it, and the position of the photo you clicked at the righ
 
 - **Which photos**: the photos you selected before (Ctrl+click or Shift+click in the
   filmstrip or grid). With one photo selected, the list holds every photo the filter
-  shows and starts at that photo.
+  shows and starts at that photo. **Place…** on the map opens it with just the photos
+  that have no position.
+- **The other photos** the filter shows are faint dots on the editor's map, to find
+  your way; while no photo of the list has a position, the map shows where they are.
 - **The list** says for each photo whether it has a position: a pin, latitude,
   longitude and altitude, or **No position**, or that its format cannot take one.
 - **Click a photo** in the list and the map goes to its place; double-click to go
@@ -460,13 +486,14 @@ digiKam, Lightroom, Windows and phones read them: in the EXIF GPS fields of JPEG
 and DNG files, in the XMP of a PNG, and in the `.xmp` sidecar of a camera RAW or
 HEIC/HEIF file.
 
-- **Give a position**: drag a photo from the filmstrip onto the map and let go where it
-  was taken. A photo that is part of a selection takes the whole selection along. Or
-  right-click the place on the map and choose **Place the selected photo here**.
-- **Correct a position**: drag the photo's marker to the right place. Dragging a
-  numbered marker moves all of its photos.
-- **Copy and paste**: right-click a photo in the filmstrip, or its marker, for
-  **Copy coordinates**, **Paste coordinates** and **Remove coordinates**. Copying puts
+- **Give a position**: in the location editor, drag photos from its list onto the map
+  and let go where they were taken. On either map, right-click the place and choose
+  **Place the selected photo here**.
+- **Correct a position**: in the location editor, drag the photo's marker to the right
+  place; dragging a numbered marker moves all of its photos. Outside the editor a drag
+  always moves the map, so no photo is moved by accident.
+- **Copy and paste**: right-click a photo's thumbnail (under **Position**), or its
+  marker, for **Copy coordinates**, **Paste coordinates** and **Remove coordinates**. Copying puts
   `52.5165, 13.3777` on the clipboard; pasting goes to every selected photo and
   understands what map programs and websites put there: decimal degrees, degrees with
   minutes and seconds, `geo:` addresses and map links. **Copy the coordinates of this
@@ -482,8 +509,9 @@ HEIC/HEIF file.
   other values and press **Enter**; a pair such as `52.5165, 13.3777` can go into the
   first field. **Copy**, **Paste** and **Remove** work as in the menus, and **Edit on
   the map…** opens the location editor for these photos.
-- **Photos without a position** on the map shows only the photos still to place (it is
-  the **GPS position is empty** filter rule). Applied photos leave that list.
+- **Photos without a position**: the line in the map's bottom-left corner counts them,
+  and **Place…** there opens the location editor with just those. The filter rule
+  **GPS position is empty** shows them in every view.
 
 Good to know:
 
@@ -751,16 +779,17 @@ command. **Reset to Lightroom Classic defaults** restores everything.
 
 | Key | Action |
 | --- | --- |
-| Left / Right, Home / End | Previous / next, first / last photo |
+| Left / Right, Home / End | Previous / next, first / last photo (on the map: of the open place) |
 | E or Enter | Photo only |
 | G / Shift+G | Thumbnail grid / one photo with the filmstrip |
 | Up / Down, Page Up / Page Down | In the grid: a row, a screenful up or down |
+| Page Up / Page Down | On the map: open the place before / after |
 | Ctrl+B | Folder tree |
 | C | Compare view (Left / Right: candidate; Up: make select; Down: swap) |
 | Ctrl+Shift+S / Ctrl+Shift+M | Statistics / map |
 | F | Fullscreen |
 | F11 | Fullscreen with panels (keeps the current layout) |
-| Esc | Back one step: stop the slideshow; leave fullscreen, statistics, map, compare, or the photo view |
+| Esc | Back one step: stop the slideshow; leave fullscreen; from a photo opened on the map, back to the map; close the open place; leave statistics, map, compare, or the photo view |
 | Z or Space | Toggle zoom between fit and 100% |
 | Ctrl+= / Ctrl+− | Zoom in / out |
 | Ctrl+0 / Ctrl+Alt+0 / Ctrl+1 | Fit / Fill / actual pixels |

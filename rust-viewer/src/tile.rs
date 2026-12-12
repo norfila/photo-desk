@@ -6,6 +6,8 @@ use super::*;
 
 /// What is below the thumbnail in a tile (name and stars), with the margins.
 pub(super) const BELOW: f32 = 47.;
+/// What is beside the thumbnail in a tile, with the gap to the next tile.
+pub(super) const BESIDE: f32 = 22.;
 /// The line of keywords under the name, where it is shown.
 pub(super) const KEYWORD_LINE: f32 = 15.;
 /// The least height the filmstrip's thumbnails keep beside the keywords.
@@ -15,8 +17,6 @@ pub(super) const KEYWORDS_LEAVE: f32 = 48.;
 pub(super) struct Tiles {
     /// The box a thumbnail is fitted into.
     pub image: Vec2,
-    /// Tiles can be dragged away (onto the map).
-    pub draggable: bool,
     /// A tile asks the loader for its missing thumbnail. (The grid asks
     /// for all the rows in view at once instead.)
     pub request: bool,
@@ -30,7 +30,7 @@ impl Tiles {
     }
     /// The room one tile takes, with the gap to its neighbours.
     pub fn size(&self) -> Vec2 {
-        egui::vec2(self.image.x + 22., self.image.y + Self::below(self.keywords))
+        egui::vec2(self.image.x + BESIDE, self.image.y + Self::below(self.keywords))
     }
 }
 
@@ -54,7 +54,6 @@ pub(super) struct TileEvents {
     secondary: Option<PathBuf>,
     transfer: Option<transfer::Mode>,
     coordinates: Option<place::Ask>,
-    drag_from: Option<PathBuf>,
     location: bool,
     reveal: bool,
     focus: bool,
@@ -72,12 +71,7 @@ enum Review {
 impl PhotoApp {
     /// Draws the tile of `path` into `rect` and notes what was done to it.
     pub(super) fn photo_tile(&mut self, ui: &mut egui::Ui, rect: Rect, path: &Path, tiles: &Tiles, events: &mut TileEvents) {
-        // On the map, photos are dragged from the strip to their place.
-        let sense = if tiles.draggable { Sense::click_and_drag() } else { Sense::click() };
-        let response = ui.interact(rect, Id::unique(("photo-tile", path)), sense);
-        if response.drag_started() {
-            events.drag_from = Some(path.to_path_buf());
-        }
+        let response = ui.interact(rect, Id::unique(("photo-tile", path)), Sense::click());
         let is_selected = self.current.as_deref() == Some(path);
         // Selected beside the active photo (Ctrl/Shift+click).
         let also_selected = !is_selected && self.selection.contains(path);
@@ -257,11 +251,17 @@ impl PhotoApp {
     }
     /// Acts on what was done to the tiles drawn this frame.
     pub(super) fn tile_events(&mut self, events: TileEvents) {
+        self.tile_events_among(events, None)
+    }
+    /// The same for tiles of some of the photos (a place opened on the
+    /// map): Shift+click selects the run between two of `among`.
+    pub(super) fn tile_events_among(&mut self, events: TileEvents, among: Option<&[PathBuf]>) {
         if let Some((path, click)) = events.selected {
             if self.comparing() {
                 self.compare_pick(path)
             } else {
-                let active = self.selection.click(&self.visible, self.current.as_ref(), &path, click);
+                let list = among.unwrap_or(&self.visible);
+                let active = self.selection.click(list, self.current.as_ref(), &path, click);
                 self.select(active)
             }
         }
@@ -288,11 +288,6 @@ impl PhotoApp {
         if let Some(ask) = events.coordinates {
             let targets = self.menu_targets.clone();
             self.coordinates_asked(ask, &targets);
-        }
-        if let Some(path) = events.drag_from {
-            // A photo of the selection takes the selection along.
-            let chosen = self.selection.selected(&self.visible, self.current.as_ref());
-            self.place.dragged = Some(if chosen.contains(&path) { chosen } else { vec![path] });
         }
         if events.location {
             let targets = self.menu_targets.clone();

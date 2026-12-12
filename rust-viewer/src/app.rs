@@ -781,6 +781,7 @@ impl PhotoApp {
             let today = crate::filters::today();
             if !self.filter.matches(&self.photo(&held), &today) {
                 self.visible.retain(|p| *p != held);
+                self.positions_rev += 1;
             }
         }
         self.current = Some(path.clone());
@@ -824,6 +825,11 @@ impl PhotoApp {
         // As in Lightroom, stepping leaves a multiple selection.
         self.selection.clear();
         self.last_step = step;
+        // In a place opened on the map, among its photos.
+        if let Some(path) = self.place_step(step) {
+            self.select(path);
+            return;
+        }
         let Some(i) = self
             .current
             .as_ref()
@@ -1143,7 +1149,10 @@ impl PhotoApp {
         }
         self.compare_poll();
         if self.slideshow && Instant::now() >= self.slide_due && self.image.is_some() {
-            if let Some(i) = self
+            if let Some(next) = self.place_next_around() {
+                self.selection.clear();
+                self.select(next);
+            } else if let Some(i) = self
                 .current
                 .as_ref()
                 .and_then(|p| self.visible.iter().position(|x| x == p))
@@ -1530,12 +1539,17 @@ impl PhotoApp {
             self.step_candidate(1);
             return;
         }
-        let next = self
-            .current
-            .as_ref()
-            .and_then(|p| self.visible.iter().position(|x| x == p))
-            .and_then(|i| self.visible.get(i + 1))
-            .cloned();
+        // In a place opened on the map, the next of its photos; at its end
+        // the photo stays.
+        let next = match self.place_step(1) {
+            Some(next) => Some(next).filter(|next| self.current.as_ref() != Some(next)),
+            None => self
+                .current
+                .as_ref()
+                .and_then(|p| self.visible.iter().position(|x| x == p))
+                .and_then(|i| self.visible.get(i + 1))
+                .cloned(),
+        };
         self.selection.clear();
         change(self);
         if let Some(next) = next {
@@ -1901,6 +1915,7 @@ impl PhotoApp {
         }
         self.grid_keys();
         self.location_keys();
+        self.map_keys();
         let ctx = self.ctx.clone();
         let keymap = &self.keymap;
         let commands: Vec<Command> = ctx.input_mut(|input| {
@@ -1937,6 +1952,9 @@ impl PhotoApp {
     }
     fn run_command(&mut self, command: Command) {
         if self.location_editing() && !self.location_command(command) {
+            return;
+        }
+        if self.map_command(command) {
             return;
         }
         match command {
@@ -2120,6 +2138,10 @@ impl PhotoApp {
             let at = editor.active.as_ref().and_then(|active| editor.photos.iter().position(|photo| photo == active));
             return (at.map_or(0, |at| at + 1), editor.photos.len());
         }
+        // In a place opened on the map, its photos.
+        if let Some(position) = self.place_position() {
+            return position;
+        }
         let Some(compare) = &self.compare else {
             return self.position();
         };
@@ -2225,16 +2247,15 @@ impl PhotoApp {
         ui.style_mut().visuals.widgets.inactive.corner_radius = 14.into();
         ui.style_mut().visuals.widgets.hovered.corner_radius = 14.into();
         ui.style_mut().visuals.widgets.active.corner_radius = 14.into();
+        let back = if self.map.back_to_map {
+            self.hint(t("map.back_to_map"), Command::Exit)
+        } else {
+            self.hint(t("toolbar.browse"), Command::Grid)
+        };
         ui.horizontal(|ui| {
-            if island_icon(
-                ui,
-                "browse",
-                IslandIcon::Back,
-                &self.hint(t("toolbar.browse"), Command::Grid),
-                true,
-                false,
-            )
-            .clicked()
+            if island_icon(ui, "browse", IslandIcon::Back, &back, true, false).clicked()
+                // Opened from the map: back to it.
+                && !self.return_to_map()
             {
                 self.browser();
             }
@@ -2696,8 +2717,6 @@ impl PhotoApp {
                     });
                 });
                 let count = self.visible.len();
-                let comparing = self.comparing();
-                let placing = self.map_showing() && !comparing;
                 // The thumbnail fills what the name and stars leave of the
                 // tile, at 13:8 (126 × 111 at the usual height).
                 let tile_height = ui.available_height().floor().max(90.);
@@ -2708,7 +2727,6 @@ impl PhotoApp {
                 let below = tile::Tiles::below(keywords);
                 let tiles = tile::Tiles {
                     image: egui::vec2((tile_height - below) * 1.625, tile_height - below),
-                    draggable: placing,
                     request: true,
                     keywords,
                 };
@@ -3072,95 +3090,7 @@ impl PhotoApp {
                 ui.add_space(2.);
                 ui.separator();
                 ui.label(RichText::new(t("info.review")).size(theme::SMALL).color(pal().muted));
-                let rating = target.as_ref().map_or(0, |p| self.reviews.rating(p));
-                let flag = self
-                    .current
-                    .as_ref()
-                    .map(|p| self.reviews.flag(p).to_owned())
-                    .unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.;
-                    let mut hovered = None;
-                    let mut clicked = None;
-                    let mut centers = Vec::new();
-                    for stars in 1..=5u8 {
-                        let (rect, response) =
-                            ui.allocate_exact_size(egui::vec2(27., 30.), Sense::click());
-                        let label = tn("rating.stars", stars as usize);
-                        let mut tip = self.hint(&label, Command::Rate(stars));
-                        if stars == rating {
-                            tip.push_str(t("info.click_clear"));
-                        }
-                        let response = response.on_hover_text(tip);
-                        if response.hovered() {
-                            hovered = Some(stars);
-                        }
-                        if response.clicked() {
-                            clicked = Some(stars);
-                        }
-                        centers.push(rect.center());
-                    }
-                    for (index, center) in centers.into_iter().enumerate() {
-                        let stars = index as u8 + 1;
-                        let color = match hovered {
-                            Some(hover) if stars <= hover => pal().accent.gamma_multiply(0.75),
-                            _ if stars <= rating => pal().accent,
-                            // Unlit, but still seen: 3:1 against the panel.
-                            _ => pal().dim,
-                        };
-                        paint_star(ui.painter(), center, 9.5, color);
-                    }
-                    if let Some(stars) = clicked {
-                        self.set_rating(if stars == rating { 0 } else { stars });
-                    }
-                    // Flags share the star row and the stars' size, as in Lightroom.
-                    ui.add_space(14.);
-                    let (rule, _) = ui.allocate_exact_size(egui::vec2(1., 30.), Sense::hover());
-                    ui.painter().line_segment(
-                        [rule.center_top() + egui::vec2(0., 7.), rule.center_bottom() - egui::vec2(0., 7.)],
-                        Stroke::new(1.0_f32, pal().tint(28)),
-                    );
-                    ui.add_space(8.);
-                    // Picked, unflagged, rejected: Lightroom's three flag states.
-                    for (value, label, color, command) in [
-                        ("pick", t("review.pick"), pal().pick, Command::Pick),
-                        ("none", t("flag.none"), pal().text, Command::Unflag),
-                        ("reject", t("review.reject"), pal().reject, Command::Reject),
-                    ] {
-                        // Unflagged is the absence of a flag: it is never lit.
-                        let active = flag == value && value != "none";
-                        let (rect, response) =
-                            ui.allocate_exact_size(egui::vec2(30., 30.), Sense::click());
-                        let removes = active && value != "none";
-                        let tip = self.hint(
-                            if removes { t("command.unflag") } else { label },
-                            if removes { Command::Unflag } else { command },
-                        );
-                        let response = response.on_hover_text(tip);
-                        if active || response.hovered() {
-                            ui.painter().rect_filled(
-                                rect.shrink(2.),
-                                6.,
-                                if active {
-                                    color.gamma_multiply(0.16)
-                                } else {
-                                    pal().tint(14)
-                                },
-                            );
-                        }
-                        let glyph = if active {
-                            color
-                        } else if response.hovered() {
-                            pal().text_soft
-                        } else {
-                            pal().dim
-                        };
-                        paint_flag(ui.painter(), rect.center(), value, 17., glyph);
-                        if response.clicked() {
-                            self.set_flag(if active { "none" } else { value });
-                        }
-                    }
-                });
+                self.review_row(ui);
                 // Height from the list's bottom to the panel content's bottom,
                 // reserved for this block next frame (it depends on fonts/DPI).
                 // A panel's first (sizing) frame lays out nothing measurable.
@@ -3176,6 +3106,99 @@ impl PhotoApp {
         if let Some((field, value, op)) = filter_request {
             self.filter_by_metadata(&field, &value, op);
         }
+    }
+    /// The photo's rating and flag, which a click sets: in the info panel
+    /// and in the map's panel.
+    pub(super) fn review_row(&mut self, ui: &mut egui::Ui) {
+        let rating = self.review_target().map_or(0, |p| self.reviews.rating(&p));
+        let flag = self
+            .current
+            .as_ref()
+            .map(|p| self.reviews.flag(p).to_owned())
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            let mut hovered = None;
+            let mut clicked = None;
+            let mut centers = Vec::new();
+            for stars in 1..=5u8 {
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(27., 30.), Sense::click());
+                let label = tn("rating.stars", stars as usize);
+                let mut tip = self.hint(&label, Command::Rate(stars));
+                if stars == rating {
+                    tip.push_str(t("info.click_clear"));
+                }
+                let response = response.on_hover_text(tip);
+                if response.hovered() {
+                    hovered = Some(stars);
+                }
+                if response.clicked() {
+                    clicked = Some(stars);
+                }
+                centers.push(rect.center());
+            }
+            for (index, center) in centers.into_iter().enumerate() {
+                let stars = index as u8 + 1;
+                let color = match hovered {
+                    Some(hover) if stars <= hover => pal().accent.gamma_multiply(0.75),
+                    _ if stars <= rating => pal().accent,
+                    // Unlit, but still seen: 3:1 against the panel.
+                    _ => pal().dim,
+                };
+                paint_star(ui.painter(), center, 9.5, color);
+            }
+            if let Some(stars) = clicked {
+                self.set_rating(if stars == rating { 0 } else { stars });
+            }
+            // Flags share the star row and the stars' size, as in Lightroom.
+            ui.add_space(14.);
+            let (rule, _) = ui.allocate_exact_size(egui::vec2(1., 30.), Sense::hover());
+            ui.painter().line_segment(
+                [rule.center_top() + egui::vec2(0., 7.), rule.center_bottom() - egui::vec2(0., 7.)],
+                Stroke::new(1.0_f32, pal().tint(28)),
+            );
+            ui.add_space(8.);
+            // Picked, unflagged, rejected: Lightroom's three flag states.
+            for (value, label, color, command) in [
+                ("pick", t("review.pick"), pal().pick, Command::Pick),
+                ("none", t("flag.none"), pal().text, Command::Unflag),
+                ("reject", t("review.reject"), pal().reject, Command::Reject),
+            ] {
+                // Unflagged is the absence of a flag: it is never lit.
+                let active = flag == value && value != "none";
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(30., 30.), Sense::click());
+                let removes = active && value != "none";
+                let tip = self.hint(
+                    if removes { t("command.unflag") } else { label },
+                    if removes { Command::Unflag } else { command },
+                );
+                let response = response.on_hover_text(tip);
+                if active || response.hovered() {
+                    ui.painter().rect_filled(
+                        rect.shrink(2.),
+                        6.,
+                        if active {
+                            color.gamma_multiply(0.16)
+                        } else {
+                            pal().tint(14)
+                        },
+                    );
+                }
+                let glyph = if active {
+                    color
+                } else if response.hovered() {
+                    pal().text_soft
+                } else {
+                    pal().dim
+                };
+                paint_flag(ui.painter(), rect.center(), value, 17., glyph);
+                if response.clicked() {
+                    self.set_flag(if active { "none" } else { value });
+                }
+            }
+        });
     }
     /// A menu entry with its current shortcut shown on the right; ticked
     /// while `selected`.
@@ -3714,6 +3737,7 @@ impl PhotoApp {
         self.escape_from_typing();
         self.guard_close(ctx);
         self.location_editor_frame();
+        self.map_frame();
         self.finish_startup(ctx);
         self.track_window(ctx);
         // Previews are decoded for the screen size, not a fixed 1920 pixels.
@@ -3765,8 +3789,9 @@ impl PhotoApp {
                 if bar_shown {
                     self.filter_bar(root);
                 }
-                // The grid shows the same tiles, all of them.
-                if self.folder_view != FolderView::Grid && !nothing_open {
+                // The grid shows the same tiles, all of them; the map its
+                // panel, beside it.
+                if !matches!(self.folder_view, FolderView::Grid | FolderView::Map) && !nothing_open {
                     self.filmstrip(root);
                 }
             }
@@ -3787,6 +3812,9 @@ impl PhotoApp {
             self.info && !self.distraction && !editing
         } {
             self.sidebar(root);
+        }
+        if !focused && !self.distraction && !editing && self.folder_view == FolderView::Map && !nothing_open {
+            self.map_panel(root);
         }
         if !focused && !self.distraction && !editing && self.folders_showing() {
             self.folders_panel(root);
@@ -4046,6 +4074,12 @@ enum IslandIcon {
     Overlay,
     /// A clipboard: paste.
     Paste,
+    /// Two sheets stacked: the kind of map and what is drawn on it.
+    Layers,
+    /// A magnifier in a frame: zoom to show everything.
+    ShowAll,
+    /// A cross: close.
+    Close,
 }
 
 fn island_control(
@@ -4214,6 +4248,9 @@ impl IslandIcon {
             Self::Coordinates => icons::CURRENT_LOCATION,
             Self::Overlay => icons::LIST_DETAILS,
             Self::Paste => icons::CLIPBOARD,
+            Self::Layers => icons::STACK_2,
+            Self::ShowAll => icons::ZOOM_SCAN,
+            Self::Close => icons::X,
         }
     }
 }
@@ -5176,6 +5213,30 @@ impl PhotoApp {
                             self.place(&[photo.clone()], crate::gps::Position::new(64.9, -18.6));
                         }
                     }
+                    59 => {
+                        // A place opened on the map: five photos taken
+                        // around one spot, in Reykjavík, beside the map, one
+                        // of them large. Isolated settings; no files change.
+                        self.about = false;
+                        self.selection.clear();
+                        self.set_filter(PhotoFilter::default());
+                        self.browser();
+                        self.capture_sample_metadata();
+                        let spot: Vec<PathBuf> = self.paths.iter().take(5).cloned().collect();
+                        for (i, path) in spot.iter().enumerate() {
+                            if let Some(data) = self.metadata.get_mut(path) {
+                                data.insert("latitude".into(), format!("{:.6}° N", 64.1466 + 0.0004 * i as f64));
+                                data.insert("longitude".into(), format!("{:.6}° W", 21.9426 - 0.0006 * i as f64));
+                                data.insert("city".into(), "Reykjavík".into());
+                            }
+                        }
+                        self.settings.preferences.map_layer = "builtin".into();
+                        self.map.route = true;
+                        self.map.fitted = None;
+                        self.info = false;
+                        self.show_folder_view(FolderView::Map);
+                        self.open_photos(spot);
+                    }
                     57 => {
                         // The Photos menu for a selection of three: the
                         // rating and flag say how many they change.
@@ -5263,7 +5324,7 @@ impl PhotoApp {
                 2 | 3 | 10 => 1700,
                 // The metadata index feeds the search, the slider and the calendar.
                 17 | 19 | 21 | 24 | 25 | 26 | 36 | 41..=50 => 1200,
-                27..=30 | 33 => 1500,
+                27..=30 | 33 | 59 => 1500,
                 // Street tiles come over the internet.
                 31 => 6000,
                 _ => 350,
@@ -5343,6 +5404,7 @@ impl PhotoApp {
                     "preferences-files",
                     "photos-menu",
                     "about",
+                    "map-place",
                 ];
                 let mode = modes[cap.step - photos];
                 cap.records.push(serde_json::json!({"mode":mode,"ok":true,"focused":self.focused,"fullscreen":self.fullscreen,"show_ribbon":self.settings.preferences.show_ribbon,"island":self.chrome_rect.map(|r|[r.left(),r.top(),r.width(),r.height()]),"canvas":[self.canvas_rect.left(),self.canvas_rect.top(),self.canvas_rect.width(),self.canvas_rect.height()]}));
@@ -5629,6 +5691,8 @@ mod sorting;
 mod keyword_panel;
 #[path = "map.rs"]
 mod map;
+#[path = "map_panel.rs"]
+mod map_panel;
 #[path = "place.rs"]
 mod place;
 #[path = "place_list.rs"]

@@ -326,7 +326,7 @@ pub const BADGE_SCRIM: Color32 = Color32::from_black_alpha(170);
 pub const BADGE_PIN: Color32 = Color32::from_rgb(236, 230, 222);
 pub const BADGE_HOLE: Color32 = Color32::from_rgb(40, 40, 42);
 /// Markers on the map: fill, the same hovered, outline and count, the ring
-/// around the shown photo's marker, the route between them.
+/// around the shown photo's marker.
 pub const MARKER: Color32 = Color32::from_rgb(213, 160, 121);
 pub const MARKER_HOVER: Color32 = Color32::from_rgb(236, 190, 156);
 pub const MARKER_OUTLINE: Color32 = Color32::from_rgb(20, 22, 26);
@@ -340,9 +340,11 @@ pub const OVERLAY_EDGE: Color32 = Color32::from_black_alpha(140);
 pub fn pending() -> Color32 {
     if pal().dark { MARKER_PENDING } else { Color32::from_rgb(20, 104, 196) }
 }
-pub fn route() -> Color32 {
-    translucent(213, 160, 121, 170)
-}
+/// The route between the markers: a line in their colour along a dark
+/// edge, which shows on the built-in map, the street map and satellite
+/// images alike.
+pub const ROUTE: Color32 = MARKER;
+pub const ROUTE_EDGE: Color32 = MARKER_OUTLINE;
 
 /// White at this opacity (0 to 255), as egui 0.31 mixed it: the dark set's
 /// see-through layers were chosen with that mixing, which comes out far
@@ -380,7 +382,6 @@ mod tests {
         assert_eq!(white_alpha(255), Color32::WHITE);
         assert_eq!(white_alpha(0), Color32::TRANSPARENT);
         assert_eq!(DARK.accent_tint(40).to_array(), [91, 66, 48, 40]);
-        assert_eq!(route().to_array(), [178, 133, 100, 170]);
         assert_eq!(translucent(27, 29, 33, 150).to_array(), [19, 20, 24, 150]);
         assert_eq!(island_fill().to_array(), [23, 25, 29, 244]);
         assert_eq!(translucent(1, 2, 3, 255), Color32::from_rgb(1, 2, 3));

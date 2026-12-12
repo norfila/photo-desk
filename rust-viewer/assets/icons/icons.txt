@@ -48,3 +48,6 @@ rotate
 current-location
 list-details
 clipboard
+stack-2
+zoom-scan
+x

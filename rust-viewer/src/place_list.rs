@@ -31,6 +31,8 @@ pub(super) struct Editor {
     pub go: Option<bool>,
     /// The rows a right-click menu is for.
     menu_targets: Vec<PathBuf>,
+    /// Opened from the map (Place… there): closing it goes back to the map.
+    from_map: bool,
 }
 
 /// What the list says of a photo's position.
@@ -99,19 +101,27 @@ impl PhotoApp {
     /// next one is a click away; the map goes to it.
     pub(super) fn open_location_editor(&mut self, asked: Vec<PathBuf>) {
         let asked = if asked.is_empty() { self.keyword_targets() } else { asked };
-        let (photos, active, go) = if asked.len() > 1 {
-            let active = self.current.clone().filter(|current| asked.contains(current)).or_else(|| asked.first().cloned());
-            (asked, active, None)
+        if asked.len() > 1 {
+            self.edit_locations_of(asked);
         } else {
             let active = asked.first().cloned().or_else(|| self.current.clone()).or_else(|| self.visible.first().cloned());
-            (self.visible.clone(), active, Some(true))
-        };
+            self.start_location_editor(self.visible.clone(), active, Some(true));
+        }
+    }
+    /// The location editor with just these photos, also with one: Place…
+    /// on the map opens it with the photos that have no position.
+    pub(super) fn edit_locations_of(&mut self, photos: Vec<PathBuf>) {
+        let active = self.current.clone().filter(|current| photos.contains(current)).or_else(|| photos.first().cloned());
+        self.start_location_editor(photos, active, None);
+    }
+    fn start_location_editor(&mut self, photos: Vec<PathBuf>, active: Option<PathBuf>, go: Option<bool>) {
         if photos.is_empty() {
             self.notice(t("keywords.no_photo"));
             return;
         }
+        let from_map = self.map_showing();
         self.show_folder_view(FolderView::Map);
-        self.place.editor = Some(Editor { photos, active, picked: Selection::default(), reveal: true, go, menu_targets: Vec::new() });
+        self.place.editor = Some(Editor { photos, active, picked: Selection::default(), reveal: true, go, menu_targets: Vec::new(), from_map });
         self.map_refit();
     }
     /// Close, as the button and Escape do: what waits is asked about first.
@@ -123,9 +133,9 @@ impl PhotoApp {
         }
     }
     pub(super) fn leave_location_editor(&mut self) {
-        if self.place.editor.take().is_some() {
+        if let Some(editor) = self.place.editor.take() {
             self.map_refit();
-            if self.folder_view == FolderView::Map {
+            if self.folder_view == FolderView::Map && !editor.from_map {
                 self.folder_view = self.home;
                 self.scroll_to_current = true;
             }

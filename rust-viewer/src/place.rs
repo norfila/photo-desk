@@ -651,7 +651,13 @@ impl PhotoApp {
         }
         if editable {
             ui.add_space(10.);
-            ui.label(RichText::new(t(if editing { "position.list_hint" } else { "position.hint" })).size(theme::SMALL).color(pal().muted));
+            // Outside the editor: how to get to it, with its key.
+            let hint = match self.keymap.label(Command::Location) {
+                _ if editing => t("position.list_hint").to_owned(),
+                Some(key) => tf("position.hint", &[("key", &key)]),
+                None => t("position.hint_no_key").to_owned(),
+            };
+            ui.label(RichText::new(hint).size(theme::SMALL).color(pal().muted));
         }
     }
 

@@ -1553,13 +1553,13 @@ fn the_map_groups_nearby_photos_and_filters_to_a_drawn_area() {
     press(&mut app, egui::Key::M, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
     let shown = frame(&mut app, 1280., 0.2, vec![]);
     assert_eq!(app.folder_view, FolderView::Map);
-    assert!(find_text(&shown, "2 of 3 photos have a GPS position").is_some());
+    assert!(find_text(&shown, "2 of 3 photos on the map").is_some());
     // Fitted to both photos, they are far enough apart to show apart.
     assert!(find_text(&shown, "2").is_none(), "two markers, not one group of two");
 
     // Shift-drag a box around the whole view.
     let canvas = app.canvas_rect;
-    let (from, to) = (canvas.min + egui::vec2(20., 110.), canvas.max - egui::vec2(20., 20.));
+    let (from, to) = (canvas.min + egui::vec2(20., 20.), canvas.max - egui::vec2(20., 20.));
     let shifted = |app: &mut PhotoApp, time: f64, events: Vec<Event>| {
         let _ = frame_with(app, 1280., time, Modifiers::SHIFT, events);
     };
@@ -2090,6 +2090,16 @@ fn marker(app: &PhotoApp, name: &str) -> Pos2 {
     app.map.view.to_screen(crate::world::project(position.latitude(), position.longitude()), app.canvas_rect)
 }
 
+/// The same folder in the photo view, with its filmstrip.
+fn in_the_strip() -> PhotoApp {
+    let mut app = located_folder();
+    app.settings.preferences.write_xmp = true;
+    frame(&mut app, 1280., 0., vec![]);
+    frame(&mut app, 1280., 0.2, vec![]);
+    assert_eq!(app.folder_view, FolderView::Photo);
+    app
+}
+
 /// The folder with two located photos and one without, on the map, with
 /// writing to the photo files allowed.
 fn on_the_map() -> PhotoApp {
@@ -2121,35 +2131,44 @@ fn waiting(app: &PhotoApp) -> Vec<String> {
     names
 }
 
-/// As in digiKam: a photo is dragged from the filmstrip onto the map; the
-/// new place waits, shown as such, until Apply writes it or Discard drops it.
+/// The location editor's row of a photo: its name in the list, which is
+/// the lowest place the name is written.
+fn list_row(output: &FullOutput, name: &str) -> Pos2 {
+    find_texts(output, name).into_iter().map(|rect| rect.center()).max_by(|a, b| a.y.total_cmp(&b.y)).expect("the photo's row")
+}
+
+/// As in digiKam: a photo is dragged from the location editor's list onto
+/// the map; the new place waits, shown as such, until Apply writes it or
+/// Discard drops it.
 #[test]
-fn a_photo_dragged_from_the_filmstrip_onto_the_map_waits_for_apply() {
+fn a_photo_dragged_from_the_list_onto_the_map_waits_for_apply() {
     let mut app = on_the_map();
     let photo = PathBuf::from("c.jpg");
     assert_eq!(app.position_of(&photo), None);
-    let from = tile(&mut app, "c.jpg", 0.3);
+    press(&mut app, egui::Key::G, Modifiers::CTRL, 0.25);
+    assert!(app.location_editing());
+    let listed = frame(&mut app, 1280., 0.3, vec![]);
     let to = app.canvas_rect.center() + egui::vec2(120., 90.);
-    let dropped = drag(&mut app, from, to, 0.4);
+    let dropped = drag(&mut app, list_row(&listed, "c.jpg"), to, 0.4);
     assert_eq!(waiting(&app), ["c.jpg"]);
     let placed = app.position_of(&photo).expect("the dragged photo has a place");
     assert!(marker(&app, "c.jpg").distance(to) < 1.5, "where it was let go");
     assert_eq!(app.stored_position(&photo), None, "nothing is in the index, or the file, yet");
     assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")), "dragging does not select");
     assert!(find_text(&dropped, "1 position not applied yet").is_some());
-    assert!(find_text(&dropped, "3 of 3 photos have a GPS position").is_some());
+    assert!(find_text(&dropped, "3 photos on the map").is_some());
 
     // Discard: as it was.
     click(&mut app, 1280., find_text(&dropped, "Discard").expect("Discard beside the count").center(), 0.8);
     assert!(waiting(&app).is_empty());
     assert_eq!(app.position_of(&photo), None);
     let after = frame(&mut app, 1280., 1., vec![]);
-    assert!(find_text(&after, "Apply").is_none(), "nothing waits, nothing to apply");
+    assert!(find_text(&after, "1 position not applied yet").is_none(), "nothing waits");
 
     // Again, and Apply: the index has the position (the files are not
     // written in tests).
-    let from = tile(&mut app, "c.jpg", 1.1);
-    let dropped = drag(&mut app, from, to, 1.2);
+    let listed = frame(&mut app, 1280., 1.1, vec![]);
+    let dropped = drag(&mut app, list_row(&listed, "c.jpg"), to, 1.2);
     let placed_again = app.position_of(&photo).unwrap();
     assert_eq!(placed_again, placed);
     click(&mut app, 1280., find_text(&dropped, "Apply").expect("Apply beside the count").center(), 1.6);
@@ -2158,41 +2177,210 @@ fn a_photo_dragged_from_the_filmstrip_onto_the_map_waits_for_apply() {
     assert_eq!(app.message, "1 position applied");
 }
 
-/// A drag that starts on one of several selected photos takes them all.
-#[test]
-fn dragging_a_selected_photo_places_the_whole_selection() {
-    let mut app = on_the_map();
-    let second = tile(&mut app, "c.jpg", 0.3);
-    frame_with(&mut app, 1280., 0.31, Modifiers::CTRL, vec![Event::PointerMoved(second)]);
-    for (step, pressed) in [(0.32, true), (0.33, false)] {
-        let event = Event::PointerButton { pos: second, button: PointerButton::Primary, pressed, modifiers: Modifiers::CTRL };
-        frame_with(&mut app, 1280., step, Modifiers::CTRL, vec![event]);
-    }
-    frame(&mut app, 1280., 0.4, vec![]);
-    assert_eq!(selected(&app).len(), 2, "two photos are selected");
-    let from = tile(&mut app, "c.jpg", 0.5);
-    let to = app.canvas_rect.center() + egui::vec2(-150., 60.);
-    drag(&mut app, from, to, 0.6);
-    let chosen = selected(&app);
-    assert_eq!(waiting(&app), chosen, "both selected photos wait");
-    let places: HashSet<_> = chosen.iter().map(|name| app.position_of(Path::new(name))).collect();
-    assert_eq!(places.len(), 1, "at the same place");
+/// The names of the photos of the place opened on the map.
+fn opened(app: &PhotoApp) -> Vec<String> {
+    app.map.open.as_ref().map(|open| names(&open.photos)).unwrap_or_default()
 }
 
-/// A photo is dragged on the map to correct its place. It loses its
-/// altitude, which belonged to the old place; the map itself does not move.
+/// A click on a group opens its photos in the panel beside the map, and the
+/// map stays. PageUp and PageDown step from place to place in the order the
+/// photos were taken. Enter shows the photo alone; Esc steps back: to the
+/// map, then the place closes, then the map itself.
 #[test]
-fn a_marker_dragged_on_the_map_moves_its_photo() {
+fn a_click_on_the_map_opens_a_place_beside_it() {
+    let mut app = on_the_map();
+    let first = frame_showing(&mut app, "2 photos in 2 places", 0.3);
+    for text in ["In view", "2 photos in 2 places", "Click a group or a place to open it"] {
+        assert!(find_text(&first, text).is_some(), "{text} in the panel");
+    }
+    assert!(app.filmstrip_rect.is_none(), "the panel takes the filmstrip's place");
+    let view = app.map.view;
+    let a = marker(&app, "a.jpg");
+    click(&mut app, 1280., a, 0.4);
+    let open = frame(&mut app, 1280., 0.5, vec![]);
+    assert_eq!(app.map.view, view, "the map stays");
+    assert_eq!(opened(&app), ["a.jpg"]);
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")));
+    // b.jpg was taken first: a.jpg's is the second of two places.
+    assert!(find_text(&open, "2 of 2").is_some());
+
+    press(&mut app, egui::Key::PageUp, Modifiers::NONE, 0.6);
+    assert_eq!(opened(&app), ["b.jpg"]);
+    assert_eq!(app.current.as_deref(), Some(Path::new("b.jpg")));
+    assert!(find_text(&frame(&mut app, 1280., 0.7, vec![]), "1 of 2").is_some());
+    press(&mut app, egui::Key::PageDown, Modifiers::NONE, 0.8);
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")));
+    press(&mut app, egui::Key::PageDown, Modifiers::NONE, 0.85);
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")), "the last place stays");
+
+    press(&mut app, egui::Key::Enter, Modifiers::NONE, 0.9);
+    assert!(app.focused && app.folder_view == FolderView::Photo, "the photo alone");
+    press(&mut app, egui::Key::Escape, Modifiers::NONE, 1.);
+    assert_eq!(app.folder_view, FolderView::Map);
+    assert!(!app.focused);
+    assert_eq!(opened(&app), ["a.jpg"], "back on the map, the place still open");
+    press(&mut app, egui::Key::Escape, Modifiers::NONE, 1.1);
+    assert!(opened(&app).is_empty());
+    assert_eq!(app.folder_view, FolderView::Map);
+    press(&mut app, egui::Key::Escape, Modifiers::NONE, 1.2);
+    assert_eq!(app.folder_view, app.home);
+}
+
+/// Further out the two photos are one group. A click opens both, in the
+/// order taken, at the group's own photo; the arrows, Home and End step
+/// through them only, and a thumbnail shows its photo large. A
+/// double-click comes closer, until the two part. The photo alone, opened
+/// from the panel, goes back to the map.
+#[test]
+fn a_group_opens_with_all_its_photos() {
+    let mut app = on_the_map();
+    let canvas = app.canvas_rect;
+    app.map.view.zoom_at(1. / 256., canvas.center(), canvas);
+    frame(&mut app, 1280., 0.3, vec![]);
+    let group = marker(&app, "a.jpg");
+    assert!(group.distance(marker(&app, "b.jpg")) < 2., "one marker for both");
+    click(&mut app, 1280., group, 0.4);
+    let open = frame(&mut app, 1280., 0.5, vec![]);
+    assert_eq!(opened(&app), ["b.jpg", "a.jpg"], "in the order taken");
+    // The shown photo is one of them: it stays.
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")));
+    assert!(find_text(&open, "2 of 2").is_some(), "which photo of the place");
+
+    press(&mut app, egui::Key::ArrowRight, Modifiers::NONE, 0.6);
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")), "the last of the place; b.jpg and c.jpg are not after it");
+    press(&mut app, egui::Key::ArrowLeft, Modifiers::NONE, 0.65);
+    assert_eq!(app.current.as_deref(), Some(Path::new("b.jpg")));
+    press(&mut app, egui::Key::End, Modifiers::NONE, 0.7);
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")));
+    press(&mut app, egui::Key::Home, Modifiers::NONE, 0.75);
+    assert_eq!(app.current.as_deref(), Some(Path::new("b.jpg")));
+    // The other thumbnail: its name is written once, under it. Pointed
+    // at, its spot is marked on the map; then a click shows it large.
+    let tiles = frame(&mut app, 1280., 0.8, vec![]);
+    let thumb = find_text(&tiles, "a.jpg").expect("a.jpg's thumbnail").center();
+    frame(&mut app, 1280., 0.82, vec![Event::PointerMoved(thumb)]);
+    assert!(matches!(&app.map.pointed, Some(map::Pointed::Photo(photo)) if photo == Path::new("a.jpg")));
+    click(&mut app, 1280., thumb, 0.85);
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")));
+    // The pointer on the group's marker: the panel knows which.
+    frame(&mut app, 1280., 0.9, vec![Event::PointerMoved(group)]);
+    frame(&mut app, 1280., 0.92, vec![]);
+    assert!(app.map.hovered_group.is_some());
+    assert!(app.map.pointed.is_none(), "nothing in the panel is pointed at");
+
+    // A double-click on the group comes closer, until they part.
+    let level = app.map.view.level();
+    click(&mut app, 1280., group, 1.);
+    click(&mut app, 1280., group, 1.04);
+    frame(&mut app, 1280., 1.3, vec![]);
+    assert!(app.map.view.level() > level + 4., "closer: {} from {level}", app.map.view.level());
+    assert!(marker(&app, "a.jpg").distance(marker(&app, "b.jpg")) > 40., "the two part");
+
+    // A double-click on a thumbnail: the photo alone; Esc returns to the map.
+    let tiles = frame(&mut app, 1280., 1.4, vec![]);
+    let thumb = find_text(&tiles, "b.jpg").expect("b.jpg's thumbnail").center();
+    click(&mut app, 1280., thumb, 1.5);
+    click(&mut app, 1280., thumb, 1.54);
+    assert!(app.focused);
+    assert_eq!(app.current.as_deref(), Some(Path::new("b.jpg")));
+    press(&mut app, egui::Key::Escape, Modifiers::NONE, 1.7);
+    assert_eq!(app.folder_view, FolderView::Map);
+    assert_eq!(opened(&app), ["b.jpg", "a.jpg"]);
+}
+
+/// The open place of both photos, the group further out.
+fn both_opened() -> PhotoApp {
+    let mut app = on_the_map();
+    let canvas = app.canvas_rect;
+    app.map.view.zoom_at(1. / 256., canvas.center(), canvas);
+    frame(&mut app, 1280., 0.3, vec![]);
+    let group = marker(&app, "a.jpg");
+    click(&mut app, 1280., group, 0.4);
+    assert_eq!(opened(&app), ["b.jpg", "a.jpg"]);
+    app
+}
+
+/// A rating or flag that moves on goes to the next photo of the open
+/// place, not of the folder, and at the place's end the photo stays. A
+/// photo the filter then hides leaves the place too.
+#[test]
+fn a_rating_that_moves_on_stays_in_the_place() {
+    let mut app = both_opened();
+    app.set_filter(PhotoFilter::with(vec![rule("flag", "is", &["none"])]));
+    press(&mut app, egui::Key::Home, Modifiers::NONE, 0.5);
+    assert_eq!(app.current.as_deref(), Some(Path::new("b.jpg")));
+    // In the folder c.jpg follows b.jpg; in the place, a.jpg.
+    press(&mut app, egui::Key::X, Modifiers::SHIFT, 0.6);
+    assert_eq!(app.reviews.flag(Path::new("b.jpg")), "reject");
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")));
+    let shown = frame(&mut app, 1280., 0.7, vec![]);
+    assert_eq!(opened(&app), ["a.jpg"], "hidden by the filter, b.jpg left the place");
+    assert!(find_text(&shown, "1 of 1").is_some());
+    press(&mut app, egui::Key::Num3, Modifiers::SHIFT, 0.8);
+    assert_eq!(app.reviews.rating(Path::new("a.jpg")), 3);
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")), "the last of the place stays");
+}
+
+/// A photo picked elsewhere, here in the grid, closes the open place once
+/// the map shows again, so that the map can show where that photo is.
+#[test]
+fn a_photo_picked_elsewhere_closes_the_open_place() {
+    let mut app = both_opened();
+    press(&mut app, egui::Key::G, Modifiers::NONE, 0.5);
+    assert_eq!(app.folder_view, FolderView::Grid);
+    app.select(PathBuf::from("c.jpg"));
+    frame(&mut app, 1280., 0.6, vec![]);
+    assert_eq!(opened(&app), ["b.jpg", "a.jpg"], "kept while the map is not shown");
+    press(&mut app, egui::Key::M, Modifiers::CTRL | Modifiers::SHIFT, 0.7);
+    let shown = frame_showing(&mut app, "In view", 0.8);
+    assert!(app.map.open.is_none());
+    assert_eq!(app.current.as_deref(), Some(Path::new("c.jpg")));
+    assert!(find_text(&shown, "In view").is_some());
+}
+
+/// A photo whose position is taken away leaves the open place. When it was
+/// the one shown large, the place shows its neighbour; with none left, the
+/// place closes.
+#[test]
+fn photos_that_leave_the_map_leave_the_open_place() {
+    let mut app = both_opened();
+    assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")));
+    app.place(&[PathBuf::from("a.jpg")], None);
+    frame(&mut app, 1280., 0.5, vec![]);
+    assert_eq!(opened(&app), ["b.jpg"]);
+    assert_eq!(app.current.as_deref(), Some(Path::new("b.jpg")), "the one before it");
+    app.place(&[PathBuf::from("b.jpg")], None);
+    let shown = frame_showing(&mut app, "In view", 0.6);
+    assert!(app.map.open.is_none(), "none left");
+    assert!(find_text(&shown, "In view").is_some());
+}
+
+/// Outside the location editor a drag always moves the map, also one
+/// that starts on a marker. In the editor a photo is dragged on the map to
+/// correct its place. It loses its altitude, which belonged to the old
+/// place; the map itself does not move.
+#[test]
+fn a_marker_dragged_in_the_editor_moves_its_photo() {
     let mut app = on_the_map();
     let photo = PathBuf::from("a.jpg");
     app.metadata.get_mut(&photo).unwrap().insert("altitude".into(), "35.0 m".into());
     let before = app.stored_position(&photo).unwrap();
     assert_eq!(before.altitude(), Some(35.));
+    let view = app.map.view;
+    let from = marker(&app, "a.jpg");
+    drag(&mut app, from, from + egui::vec2(-140., 70.), 0.3);
+    assert_ne!(app.map.view, view, "on the map, the map moves");
+    assert!(waiting(&app).is_empty(), "and no photo");
+
+    press(&mut app, egui::Key::G, Modifiers::CTRL, 0.6);
+    assert!(app.location_editing());
+    frame(&mut app, 1280., 0.7, vec![]);
+    frame(&mut app, 1280., 0.8, vec![]);
     let other = app.position_of(Path::new("b.jpg"));
     let view = app.map.view;
     let from = marker(&app, "a.jpg");
     let to = from + egui::vec2(-140., 70.);
-    let moved = drag(&mut app, from, to, 0.3);
+    let moved = drag(&mut app, from, to, 0.9);
     assert_eq!(app.map.view, view, "the map stays; the photo moves");
     assert_eq!(waiting(&app), ["a.jpg"]);
     let after = app.position_of(&photo).unwrap();
@@ -2204,9 +2392,31 @@ fn a_marker_dragged_on_the_map_moves_its_photo() {
 
     // Dragging the map beside the markers still moves the map.
     let empty = app.canvas_rect.center() + egui::vec2(0., 150.);
-    drag(&mut app, empty, empty + egui::vec2(60., 0.), 1.);
+    drag(&mut app, empty, empty + egui::vec2(60., 0.), 1.5);
     assert_ne!(app.map.view, view);
     assert_eq!(waiting(&app), ["a.jpg"]);
+}
+
+/// Place… with photos that have no position: the editor's map shows where
+/// the other photos are, as dots that stay where they are.
+#[test]
+fn the_editor_shows_the_other_photos_to_find_ones_way() {
+    let mut app = on_the_map();
+    let status = frame_showing(&mut app, "Place…", 0.3);
+    click(&mut app, 1280., find_text(&status, "Place…").expect("Place… in the status line").center(), 0.4);
+    assert!(app.location_editing());
+    assert_eq!(app.location_rows_listed(), ["c.jpg"]);
+    frame(&mut app, 1280., 0.5, vec![]);
+    frame(&mut app, 1280., 0.6, vec![]);
+    // The view went to the two others, not to the whole world.
+    assert!(app.map.view.level() > 10., "level {}", app.map.view.level());
+    assert!(app.canvas_rect.contains(marker(&app, "a.jpg")) && app.canvas_rect.contains(marker(&app, "b.jpg")));
+    // A drag on one of them moves the map, not the photo.
+    let view = app.map.view;
+    let from = marker(&app, "a.jpg");
+    drag(&mut app, from, from + egui::vec2(-100., 40.), 0.7);
+    assert_ne!(app.map.view, view);
+    assert!(waiting(&app).is_empty());
 }
 
 /// As in Lightroom: I steps through two sets of lines over the photo and
@@ -2387,7 +2597,8 @@ fn the_location_editor_lists_photos_goes_to_their_place_and_waits_for_apply() {
     app.selection.click(&shown, Some(&shown[0]), &shown[2], Click { ctrl: true, shift: false });
     press(&mut app, egui::Key::G, Modifiers::CTRL, 2.2);
     assert_eq!(app.location_rows_listed(), ["a.jpg", "c.jpg"]);
-    let listed = frame_showing(&mut app, "1 of 2 photos have a GPS position", 2.4);
+    let listed = frame_showing(&mut app, "1 of 2 photos on the map", 2.4);
+    assert!(find_text(&listed, "1 of 2 photos on the map").is_some());
     // Close, with nothing waiting, leaves at once.
     click(&mut app, 1280., find_text(&listed, "Close").unwrap().center(), 2.6);
     frame(&mut app, 1280., 2.8, vec![]);
@@ -2478,31 +2689,31 @@ fn the_location_tab_works_on_the_selection() {
     assert!(find_text_ending(&off, "in the preferences.").is_some(), "the tab says how to switch it on");
 }
 
-/// "Photos without a position" lists the photos still to place. Placed and
-/// applied, they leave that list, also when one of them was the shown photo.
+/// The map's status line counts the photos without a position, and Place…
+/// opens the location editor with them. Placed and applied, they leave the
+/// count, and closing the editor goes back to the map.
 #[test]
 fn placed_photos_leave_the_photos_without_a_position() {
     let mut app = on_the_map();
     let shown = frame(&mut app, 1280., 0.3, vec![]);
-    click(&mut app, 1280., find_text(&shown, "Photos without a position").expect("the switch on the map").center(), 0.4);
-    assert_eq!(names(&app.visible), ["c.jpg"]);
-    assert_eq!(app.current.as_deref(), Some(Path::new("c.jpg")));
+    assert!(find_text(&shown, "2 of 3 photos on the map").is_some());
+    assert!(find_text(&shown, "1 without a position").is_some());
+    click(&mut app, 1280., find_text(&shown, "Place…").expect("Place… in the status line").center(), 0.4);
+    assert!(app.location_editing(), "Place… opens the location editor");
+    assert_eq!(app.location_active().map(PathBuf::as_path), Some(Path::new("c.jpg")), "at the photo to place");
     let canvas = app.canvas_rect;
     assert_eq!(app.drop_on_map(&[PathBuf::from("c.jpg")], canvas.center(), canvas), 1);
     let waits = frame(&mut app, 1280., 0.6, vec![]);
-    assert_eq!(names(&app.visible), ["c.jpg"], "it stays in the list while it waits");
     click(&mut app, 1280., find_text(&waits, "Apply").unwrap().center(), 0.7);
     for step in 0..3 {
         frame(&mut app, 1280., 0.9 + step as f64 * 0.05, vec![]);
     }
-    assert!(app.visible.is_empty(), "no photo is left to place");
     assert!(app.stored_position(Path::new("c.jpg")).is_some());
-    // The switch off again: all three, each with a position.
-    let none = frame(&mut app, 1280., 1.2, vec![]);
-    click(&mut app, 1280., find_text(&none, "Photos without a position").unwrap().center(), 1.3);
+    app.close_location_editor();
     let all = frame(&mut app, 1280., 1.5, vec![]);
-    assert_eq!(app.visible.len(), 3);
-    assert!(find_text(&all, "3 of 3 photos have a GPS position").is_some());
+    assert_eq!(app.folder_view, FolderView::Map, "back on the map it was opened from");
+    assert!(find_text(&all, "3 photos on the map").is_some());
+    assert!(find_text(&all, "Place…").is_none(), "no photo is left to place");
 }
 
 /// One frame in which the window is, or is not, asked to close; what the
@@ -2590,7 +2801,7 @@ fn positions_that_wait_are_asked_about_before_they_would_be_lost() {
 /// as text that pastes onto other photos. They are under Position.
 #[test]
 fn coordinates_are_copied_and_pasted_as_text() {
-    let mut app = on_the_map();
+    let mut app = in_the_strip();
     let photo = tile(&mut app, "a.jpg", 0.3);
     let menu = right_click(&mut app, photo, 0.4);
     let position = find_text(&menu, "Position").expect("Position in the menu").center();
@@ -2656,7 +2867,7 @@ fn a_position_survives_the_index_and_the_clipboard() {
 /// typed for, also when the click that ends the typing selects another one.
 #[test]
 fn a_typed_position_goes_to_the_photo_it_was_typed_for() {
-    let mut app = on_the_map();
+    let mut app = in_the_strip();
     app.info = true;
     app.side_tab = place::SideTab::Location;
     let at = |latitude, longitude| crate::gps::Position::new(latitude, longitude).unwrap();
@@ -2678,7 +2889,7 @@ fn a_typed_position_goes_to_the_photo_it_was_typed_for() {
     assert_eq!(app.reviews.rating(&c), rating);
     assert_eq!(waiting(&app), ["c.jpg"]);
 
-    // Escape: what was typed is dropped, and the map stays.
+    // Escape: what was typed is dropped, and the view stays.
     let placed = frame_showing(&mut app, "52.516500", 1.1);
     click(&mut app, 1280., find_text(&placed, "52.516500").unwrap().center(), 1.2);
     press(&mut app, egui::Key::End, Modifiers::NONE, 1.3);
@@ -2686,7 +2897,7 @@ fn a_typed_position_goes_to_the_photo_it_was_typed_for() {
     press(&mut app, egui::Key::Escape, Modifiers::NONE, 1.5);
     frame(&mut app, 1280., 1.6, vec![]);
     assert_eq!(app.position_of(&c), Some(at(52.5165, 13.3777)));
-    assert_eq!(app.folder_view, FolderView::Map);
+    assert_eq!(app.folder_view, FolderView::Photo);
     assert!(!app.position_typed_wrongly());
     let back = frame(&mut app, 1280., 1.7, vec![]);
     assert!(find_text(&back, "52.516500").is_some(), "the field shows the position again");
@@ -2977,6 +3188,31 @@ fn the_folder_is_put_in_the_chosen_order() {
     assert_eq!(names(&app.paths), ["b.jpg", "c.jpg", "a.jpg", "d.png"]);
     app.sort_by(sorting::SortKey::Name, true);
     assert_eq!(names(&app.paths), ["d.png", "c.jpg", "b.jpg", "a.jpg"]);
+}
+
+/// The direction is the arrow after the order, in the filmstrip's line as
+/// in the grid's strip; the menus choose only what to sort by.
+#[test]
+fn the_arrow_beside_the_order_turns_it_round() {
+    let mut app = indexed_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    let line = frame(&mut app, 1280., 0.1, vec![]);
+    let order = find_text(&line, "Sort by File name").expect("the filmstrip's order");
+    let arrow = find_text(&line, &icons::SORT_ASCENDING.to_string()).expect("the direction");
+    assert!(arrow.left() > order.right() && (arrow.center().y - order.center().y).abs() < 3., "after the order, on its line");
+    // Pointed at first, as the pointer comes to it.
+    frame(&mut app, 1280., 0.15, vec![Event::PointerMoved(arrow.center())]);
+    click(&mut app, 1280., arrow.center(), 0.2);
+    assert!(app.settings.browsing.descending);
+    assert_eq!(names(&app.paths), ["c.jpg", "b.jpg", "a.jpg"]);
+    let line = frame(&mut app, 1280., 0.4, vec![]);
+    assert!(find_text(&line, &icons::SORT_DESCENDING.to_string()).is_some());
+    click(&mut app, 1280., order.center(), 0.5);
+    let menu = frame(&mut app, 1280., 0.7, vec![]);
+    assert!(find_text(&menu, "Capture date").is_some(), "the menu is open");
+    assert!(find_text(&menu, "Descending").is_none());
+    assert_eq!(sorting::SortKey::Name.direction_label(true), "Z to A");
+    assert_eq!(sorting::SortKey::Captured.direction_label(true), "Newest first");
 }
 
 /// Capture dates that are still being read: the photos are put in order

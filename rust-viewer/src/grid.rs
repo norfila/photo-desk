@@ -54,7 +54,6 @@ impl PhotoApp {
         let width = self.settings.browsing.tile.clamp(GRID_TILE.0, GRID_TILE.1);
         let tiles = tile::Tiles {
             image: egui::vec2(width, (width / 1.625).round()),
-            draggable: false,
             request: false,
             keywords: self.settings.preferences.tile_keywords,
         };
@@ -163,7 +162,7 @@ impl PhotoApp {
                 self.sort_entries(ui);
             });
             let descending = self.settings.browsing.descending;
-            let hint = t(if descending { "sort.descending" } else { "sort.ascending" });
+            let hint = self.sort_key().direction_label(descending);
             if island_icon(ui, "grid-direction", IslandIcon::Sort(descending), hint, true, false).clicked() {
                 self.sort_by(self.sort_key(), !descending);
             }

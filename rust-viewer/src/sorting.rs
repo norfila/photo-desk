@@ -44,6 +44,17 @@ impl SortKey {
             Self::Kind => "sort.type",
         })
     }
+    /// The direction in words that fit the key: "Newest first", "A to Z".
+    pub fn direction_label(self, descending: bool) -> &'static str {
+        t(match (self, descending) {
+            (Self::Captured | Self::Modified, false) => "sort.oldest_first",
+            (Self::Captured | Self::Modified, true) => "sort.newest_first",
+            (Self::Rating, false) => "sort.lowest_first",
+            (Self::Rating, true) => "sort.highest_first",
+            (Self::Name | Self::Kind, false) => "sort.a_to_z",
+            (Self::Name | Self::Kind, true) => "sort.z_to_a",
+        })
+    }
 }
 
 /// What a photo is ordered by. A photo without the value comes last,
@@ -204,30 +215,32 @@ impl PhotoApp {
             self.sort_data_read();
         }
     }
-    /// The order of the filmstrip, small enough for its header line: the
-    /// direction and the sort key. A click opens the same entries as the
-    /// grid header's menu.
+    /// The order of the filmstrip, small enough for its header line, as in
+    /// the grid's header: the sort key, whose click opens the same entries
+    /// as the grid's menu, and after it the direction, which a click turns
+    /// round.
     pub(super) fn sort_link(&mut self, ui: &mut egui::Ui) {
         let id = Id::unique("filmstrip-sort-menu");
         let open = egui::Popup::is_id_open(ui.ctx(), id);
-        let descending = self.settings.browsing.descending;
+        let (key, descending) = (self.sort_key(), self.settings.browsing.descending);
         let glyph = if descending { icons::SORT_DESCENDING } else { icons::SORT_ASCENDING };
-        let color = if open { pal().lit } else { pal().muted };
-        let text = format!("{} {}", t("sort.title"), self.sort_key().label());
-        let response = ui
+        let text = format!("{} {}", t("sort.title"), key.label());
+        // In the line's right-to-left run: the direction first, at its end.
+        let (direction, response) = ui
             .scope(|ui| {
                 ui.spacing_mut().button_padding = egui::vec2(6., 0.);
-                ui.add(
-                    egui::Button::new((
-                        RichText::new(glyph.to_string()).font(icons::font(13.)).color(color),
-                        RichText::new(text).size(theme::SMALL).color(color),
-                    ))
-                    .frame_when_inactive(false)
-                    .selected(open),
-                )
+                ui.spacing_mut().item_spacing.x = 0.;
+                let direction = ui
+                    .add(egui::Button::new(RichText::new(glyph.to_string()).font(icons::font(13.)).color(pal().muted)).frame_when_inactive(false))
+                    .on_hover_text(key.direction_label(descending));
+                let color = if open { pal().lit } else { pal().muted };
+                let response = ui.add(egui::Button::new(RichText::new(text).size(theme::SMALL).color(color)).frame_when_inactive(false).selected(open));
+                (direction, response)
             })
-            .inner
-            .on_hover_text(t(if descending { "sort.descending" } else { "sort.ascending" }));
+            .inner;
+        if direction.clicked() {
+            self.sort_by(key, !descending);
+        }
         if response.clicked() {
             egui::Popup::toggle_id(ui.ctx(), id);
         }
@@ -237,17 +250,13 @@ impl PhotoApp {
         });
     }
     /// The entries that choose the order, in the grid's and the filmstrip's
-    /// menus.
+    /// menus. (The direction is the button beside them.)
     pub(super) fn sort_entries(&mut self, ui: &mut egui::Ui) {
         let (chosen, descending) = (self.sort_key(), self.settings.browsing.descending);
         for key in SortKey::ALL {
             if self.menu_item(ui, key.label(), None, key == chosen) {
                 self.sort_by(key, descending);
             }
-        }
-        ui.separator();
-        if self.menu_item(ui, t("sort.descending"), None, descending) {
-            self.sort_by(chosen, !descending);
         }
     }
 }

@@ -55,6 +55,9 @@ pub const ROTATE: char = '\u{eb16}';
 pub const CURRENT_LOCATION: char = '\u{ecef}';
 pub const LIST_DETAILS: char = '\u{ef40}';
 pub const CLIPBOARD: char = '\u{ea6f}';
+pub const STACK_2: char = '\u{eef7}';
+pub const ZOOM_SCAN: char = '\u{fcb0}';
+pub const X: char = '\u{eb55}';
 
 /// Every icon above, for the check that the font holds it.
 #[cfg(test)]
@@ -64,7 +67,7 @@ pub const ALL: &[char] = &[
     COLUMNS_2, ARROWS_EXCHANGE, ARROW_BAR_TO_LEFT, LOCK, LOCK_OPEN, CHART_BAR, MAP_PIN, PHOTO,
     LAYOUT_GRID, FOLDER, FOLDER_PLUS, SORT_ASCENDING, SORT_DESCENDING, LAYOUT_SIDEBAR, SUBTASK, TAG_PLUS,
     SETTINGS, HISTORY, FILE_EXPORT, ARROW_BACK_UP, SELECT_ALL, DESELECT, COPY, FOLDER_SYMLINK, EXTERNAL_LINK,
-    KEYBOARD, ROTATE, CURRENT_LOCATION, LIST_DETAILS, CLIPBOARD,
+    KEYBOARD, ROTATE, CURRENT_LOCATION, LIST_DETAILS, CLIPBOARD, STACK_2, ZOOM_SCAN, X,
 ];
 
 /// Make the icon font known to egui under its own family.
