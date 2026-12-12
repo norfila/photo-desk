@@ -30,12 +30,14 @@ const PICTURES_BELOW: usize = 50;
 /// How long the markers slide when the groups change with the zoom level.
 const SLIDE: f64 = 0.22;
 /// The arrowheads that show which way the route runs, one where each leg
-/// reaches its place: how long and wide they are, how far the tip stays
-/// from that place's marker, and how much of the leg at least shows behind
-/// one (a shorter leg has none).
+/// reaches its place: how long and wide they are, how far the tip reaches
+/// under the edge of that place's marker, how far into one its line runs,
+/// and how much of the line at least shows between the ends (a shorter
+/// stretch has no arrowheads).
 const ARROW_LENGTH: f32 = 11.;
 const ARROW_WIDTH: f32 = 12.;
-const ARROW_GAP: f32 = 3.;
+const ARROW_INTO: f32 = 1.;
+const ARROW_LINE_INTO: f32 = 3.;
 const ARROW_TAIL: f32 = 6.;
 /// While a folder's files are read, the photos are grouped again at most
 /// this often (seconds), and never more than a fifth of the time.
@@ -256,40 +258,84 @@ fn marker_at(markers: &[Marker], pictures: bool, pointer: Pos2) -> Option<Marker
     markers.iter().rev().find(|marker| marker_holds(marker, pictures, pointer)).copied()
 }
 /// How far a marker reaches from its middle towards `direction` (of length
-/// 1), its edge included: a dot is round, a photo's frame square.
-fn marker_reach(photos: usize, pictures: bool, direction: Vec2) -> f32 {
+/// 1), its outline included, or its ring's when it has one: a dot is
+/// round, a photo's frame a square with rounded corners (see
+/// `paint_photo_marker` and `paint_dot_marker`).
+fn marker_reach(photos: usize, pictures: bool, ringed: bool, direction: Vec2) -> f32 {
     if pictures {
-        (marker_radius(photos, true) + 3.) / direction.x.abs().max(direction.y.abs())
+        let (half, corner) = if ringed { (PHOTO_MARKER / 2. + 7., 9.) } else { (PHOTO_MARKER / 2. + 3., 5.) };
+        rounded_square_reach(half, corner, direction)
     } else {
-        marker_radius(photos, false) + 1.5
+        marker_radius(photos, false) + if ringed { 5.5 } else { 1.5 }
     }
 }
-/// The arrowheads that show which way the route runs: one at the end of
-/// each leg, the tip just short of the marker the leg leads to, given as
-/// the tip and the two corners behind it. `points` are where the groups of
-/// `line` are on screen, `reach` how far a group's marker reaches towards a
-/// direction. A leg between markers too close for one has none, and a leg
-/// taken again the same way no second one.
-fn route_arrows(line: &[u32], points: &[Pos2], reach: impl Fn(u32, Vec2) -> f32) -> Vec<[Pos2; 3]> {
-    let mut taken = HashSet::new();
-    let mut arrows = Vec::new();
-    for (leg, ends) in line.windows(2).zip(points.windows(2)) {
-        let length = ends[0].distance(ends[1]);
-        if length < ARROW_LENGTH + ARROW_TAIL {
-            continue;
-        }
-        let direction = (ends[1] - ends[0]) / length;
-        let near = reach(leg[1], direction) + ARROW_GAP;
-        let free = length - near - reach(leg[0], -direction);
-        if free < ARROW_LENGTH + ARROW_TAIL || !taken.insert((leg[0], leg[1])) {
-            continue;
-        }
-        let tip = ends[1] - direction * near;
-        let back = tip - direction * ARROW_LENGTH;
-        let side = egui::vec2(-direction.y, direction.x) * (ARROW_WIDTH / 2.);
-        arrows.push([tip, back + side, back - side]);
+/// How far a square reaches from its middle towards `direction` (of length
+/// 1): `half` its side's half, `corner` the radius its corners are rounded
+/// by.
+fn rounded_square_reach(half: f32, corner: f32, direction: Vec2) -> f32 {
+    let (major, minor) = (direction.x.abs().max(direction.y.abs()), direction.x.abs().min(direction.y.abs()));
+    let flat = half / major;
+    // Through the straight part of a side, or else through a corner's arc.
+    if flat * minor <= half - corner {
+        return flat;
     }
-    arrows
+    let middle = (half - corner) * (major + minor);
+    middle + (middle * middle - 2. * (half - corner).powi(2) + corner * corner).max(0.).sqrt()
+}
+/// The route as drawn, for the groups of `line` at `points` on screen:
+/// each stretch between two places once, and an arrowhead where a leg
+/// reaches its place, the tip just under the edge of that place's marker
+/// (`reach` says how far a group's marker reaches towards a direction).
+/// A stretch taken both ways has one at each end; a line ends inside its
+/// arrowheads; a stretch too short for them has none. The arrowheads are
+/// given as the tip and the two corners behind it.
+fn route_shapes(line: &[u32], points: &[Pos2], reach: impl Fn(u32, Vec2) -> f32) -> (Vec<[Pos2; 2]>, Vec<[Pos2; 3]>) {
+    // Each stretch where it was first taken, and whether it was taken the
+    // other way too.
+    let mut stretches: Vec<(usize, bool)> = Vec::new();
+    let mut known: HashMap<(u32, u32), usize> = HashMap::new();
+    for (leg, pair) in line.windows(2).enumerate() {
+        let key = (pair[0].min(pair[1]), pair[0].max(pair[1]));
+        if let Some(&stretch) = known.get(&key) {
+            if line[stretches[stretch].0] != pair[0] {
+                stretches[stretch].1 = true;
+            }
+        } else {
+            known.insert(key, stretches.len());
+            stretches.push((leg, false));
+        }
+    }
+    let mut lines = Vec::with_capacity(stretches.len());
+    let mut arrows = Vec::new();
+    for (leg, back) in stretches {
+        let (from, to) = (points[leg], points[leg + 1]);
+        let (mut start, mut end) = (from, to);
+        let length = from.distance(to);
+        if length >= 1. {
+            let direction = (to - from) / length;
+            let (reach_from, reach_to) = (reach(line[leg], -direction), reach(line[leg + 1], direction));
+            let heads = if back { 2. } else { 1. };
+            if length - reach_from - reach_to - heads * (ARROW_LENGTH - ARROW_INTO) >= ARROW_TAIL {
+                let tip = to - direction * (reach_to - ARROW_INTO);
+                arrows.push(arrowhead(tip, direction));
+                end = tip - direction * (ARROW_LENGTH - ARROW_LINE_INTO);
+                if back {
+                    let tip = from + direction * (reach_from - ARROW_INTO);
+                    arrows.push(arrowhead(tip, -direction));
+                    start = tip + direction * (ARROW_LENGTH - ARROW_LINE_INTO);
+                }
+            }
+        }
+        lines.push([start, end]);
+    }
+    (lines, arrows)
+}
+/// An arrowhead with its tip at `tip`, pointing towards `direction` (of
+/// length 1): the tip and the two corners behind it.
+fn arrowhead(tip: Pos2, direction: Vec2) -> [Pos2; 3] {
+    let back = tip - direction * ARROW_LENGTH;
+    let side = egui::vec2(-direction.y, direction.x) * (ARROW_WIDTH / 2.);
+    [tip, back + side, back - side]
 }
 /// The corners of the smallest box around world positions.
 fn bounds(points: impl Iterator<Item = [f64; 2]>) -> ([f64; 2], [f64; 2]) {
@@ -818,6 +864,24 @@ impl PhotoApp {
         // how far they have come.
         let change = self.map.level_change.filter(|change| change.to == level);
         let progress = change.map(|change| ease_out((now - change.started) / SLIDE) as f32);
+        let current_photo = current.as_ref().and_then(|current| placed.index.get(current).copied());
+        let current_group = current_photo.map(|photo| placed.groups.group_of(level, photo));
+        // The open place's markers are outlined; zoomed in, all its parts.
+        let opened = match self.map.open.clone().filter(|_| !editing) {
+            Some(open) => self.opened_groups(&open, &placed, level),
+            None => Rc::default(),
+        };
+        // The ring around a marker: the open place's in the accent colour;
+        // with none open, the shown photo's in white.
+        let ring_of = |group: u32| {
+            if opened.contains(&group) {
+                Some(pal().accent)
+            } else if opened.is_empty() && current_group == Some(group) {
+                Some(theme::MARKER_RING)
+            } else {
+                None
+            }
+        };
         // The route: the places joined in the order the photos were taken,
         // along a dark edge that keeps it apart from the roads of a map, and
         // an arrowhead where each leg reaches its place, which shows the way
@@ -826,16 +890,25 @@ impl PhotoApp {
             let line = self.route_groups(&placed, level);
             if line.len() > 1 {
                 let points: Vec<Pos2> = line.iter().map(|&group| to_screen(groups[group as usize].at)).collect();
-                let reach = |group: u32, direction: Vec2| marker_reach(groups[group as usize].count as usize, pictures, direction);
-                let arrows = route_arrows(&line, &points, reach);
-                painter.add(egui::Shape::line(points.clone(), Stroke::new(5.0_f32, theme::ROUTE_EDGE)));
-                painter.add(egui::Shape::line(points, Stroke::new(3.0_f32, theme::ROUTE)));
+                let reach = |group: u32, direction: Vec2| {
+                    marker_reach(groups[group as usize].count as usize, pictures, ring_of(group).is_some(), direction)
+                };
+                let (lines, arrows) = route_shapes(&line, &points, reach);
+                let lines: Vec<[Pos2; 2]> = lines.into_iter().filter(|&[start, end]| Rect::from_two_pos(start, end).expand(3.).intersects(area)).collect();
+                let arrows: Vec<[Pos2; 3]> = arrows.into_iter().filter(|arrow| area.expand(ARROW_LENGTH).contains(arrow[0])).collect();
                 // While the markers slide into their places, the arrowheads
                 // that point at them fade in.
                 let opacity = progress.unwrap_or(1.);
-                let (fill, edge) = (theme::ROUTE.gamma_multiply(opacity), Stroke::new(1.0_f32, theme::ROUTE_EDGE.gamma_multiply(opacity)));
-                for arrow in arrows.into_iter().filter(|arrow| area.expand(ARROW_LENGTH).contains(arrow[0])) {
-                    painter.add(egui::Shape::convex_polygon(arrow.to_vec(), fill, edge));
+                // The dark edge of it all first, then the colour over it, so
+                // that a line runs into its arrowhead without a seam.
+                for (width, outline, color) in [(5.0_f32, 2.0_f32, theme::ROUTE_EDGE), (3., 0., theme::ROUTE)] {
+                    for &segment in &lines {
+                        painter.line_segment(segment, Stroke::new(width, color));
+                    }
+                    let faded = color.gamma_multiply(opacity);
+                    for arrow in &arrows {
+                        painter.add(egui::Shape::convex_polygon(arrow.to_vec(), faded, Stroke::new(outline, faded)));
+                    }
                 }
             }
         }
@@ -852,13 +925,6 @@ impl PhotoApp {
         let pointed_group = match &self.map.pointed {
             Some(Pointed::Group(group)) => Some(*group),
             _ => pointed_photo.map(|photo| placed.groups.group_of(level, photo)),
-        };
-        let current_photo = current.as_ref().and_then(|current| placed.index.get(current).copied());
-        let current_group = current_photo.map(|photo| placed.groups.group_of(level, photo));
-        // The open place's markers are outlined; zoomed in, all its parts.
-        let opened = match self.map.open.clone().filter(|_| !editing) {
-            Some(open) => self.opened_groups(&open, &placed, level),
-            None => Rc::default(),
         };
         let waiting: HashSet<u32> =
             placed.located.iter().enumerate().filter(|(_, photo)| photo.waits).map(|(i, _)| placed.groups.group_of(level, i)).collect();
@@ -905,15 +971,7 @@ impl PhotoApp {
             if lifted {
                 continue;
             }
-            // The open place's markers in the accent colour; with none open,
-            // the shown photo's in white.
-            let ring = if opened.contains(&marker.group) {
-                Some(pal().accent)
-            } else if opened.is_empty() && current_group == Some(marker.group) {
-                Some(theme::MARKER_RING)
-            } else {
-                None
-            };
+            let ring = ring_of(marker.group);
             let is_hovered = hovered.is_some_and(|h| h.group == marker.group) || pointed_group == Some(marker.group);
             // A position that waits for Apply has its own colour.
             let fill = if waiting.contains(&marker.group) {
@@ -1452,31 +1510,38 @@ mod tests {
     /// out or moving, is filled by strips that overlap neither it nor each
     /// other.
     /// The route shows which way it runs: an arrowhead where each leg
-    /// reaches its place, just short of its marker; none on a leg too short
-    /// for one, and one only for a leg taken twice the same way.
+    /// reaches its place, its tip just under the marker's edge, and the line
+    /// ends inside it. A stretch taken both ways is drawn once with one at
+    /// each end; one too short for an arrowhead is drawn whole.
     #[test]
     fn arrowheads_show_which_way_the_route_runs() {
-        let places = [egui::pos2(0., 0.), egui::pos2(100., 0.), egui::pos2(100., 15.)];
+        let places = [egui::pos2(0., 0.), egui::pos2(100., 0.), egui::pos2(100., 30.)];
         // There and back, there again, then a step too short.
         let line = [0, 1, 0, 1, 2];
         let points: Vec<Pos2> = line.iter().map(|&group| places[group as usize]).collect();
         // Dots of one photo each, which reach 7.5 points from their middle.
-        let arrows = route_arrows(&line, &points, |_, direction| marker_reach(1, false, direction));
+        let (lines, arrows) = route_shapes(&line, &points, |_, direction| marker_reach(1, false, false, direction));
         assert_eq!(
             arrows,
             [
-                [egui::pos2(89.5, 0.), egui::pos2(78.5, 6.), egui::pos2(78.5, -6.)],
-                [egui::pos2(10.5, 0.), egui::pos2(21.5, -6.), egui::pos2(21.5, 6.)],
+                [egui::pos2(93.5, 0.), egui::pos2(82.5, 6.), egui::pos2(82.5, -6.)],
+                [egui::pos2(6.5, 0.), egui::pos2(17.5, -6.), egui::pos2(17.5, 6.)],
             ]
         );
-        // A photo's frame is square, so the tip stays further out on the
-        // diagonal; it reaches 21 points from its middle sideways.
-        assert_eq!(marker_reach(5, true, Vec2::X), 21.);
+        assert_eq!(lines, [[egui::pos2(14.5, 0.), egui::pos2(85.5, 0.)], [places[1], places[2]]]);
+        // A photo's frame reaches 21 points from its middle sideways, less
+        // on the diagonal than a square would, as its corners are rounded,
+        // and its ring 25; a dot's ring 4 more than the dot.
+        assert_eq!(marker_reach(5, true, false, Vec2::X), 21.);
+        assert_eq!(marker_reach(5, true, true, -Vec2::Y), 25.);
         let diagonal = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
-        assert!((marker_reach(5, true, diagonal) - 21. * std::f32::consts::SQRT_2).abs() < 0.01);
-        // Between two photos, a leg needs room for the frames as well.
-        let photos = [egui::pos2(0., 0.), egui::pos2(60., 0.)];
-        assert!(route_arrows(&[0, 1], &photos, |_, direction| marker_reach(1, true, direction)).is_empty());
+        assert!((marker_reach(5, true, false, diagonal) - (16. * std::f32::consts::SQRT_2 + 5.)).abs() < 0.01);
+        assert_eq!(marker_reach(1, false, true, Vec2::Y), 11.5);
+        // Between two photos, a stretch needs room for the frames as well.
+        let photos = [egui::pos2(0., 0.), egui::pos2(55., 0.)];
+        let (lines, arrows) = route_shapes(&[0, 1], &photos, |_, direction| marker_reach(1, true, false, direction));
+        assert!(arrows.is_empty());
+        assert_eq!(lines, [photos]);
     }
 
     #[test]
