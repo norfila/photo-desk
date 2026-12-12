@@ -167,6 +167,8 @@ pub struct PhotoApp {
     upkeep_after: Option<Duration>,
     /// For the screenshots: the preparer's line under the tree.
     prepare_sample: Option<crate::prepare::Progress>,
+    /// The preparer waits until then: the app was busy a moment ago.
+    prepare_quiet_from: Instant,
     preparer: Option<crate::prepare::Preparer>,
     prepare_shared: Arc<crate::prepare::Shared>,
     /// The folder tree, where the preparer's progress shows, is on screen.
@@ -510,6 +512,7 @@ impl PhotoApp {
             upkeep: None,
             upkeep_after: None,
             prepare_sample: None,
+            prepare_quiet_from: Instant::now(),
             preparer: None,
             prepare_shared: Arc::default(),
             prepare_shown: Arc::default(),
@@ -3912,15 +3915,24 @@ impl eframe::App for PhotoApp {
     /// Verification screenshots can show a pointer resting on a control.
     fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
         if let Some(capture) = self.capture.as_mut() {
-            match capture.hover_popup {
-                Some((popup, offset)) => {
+            let ring = self.folders.ring_at.filter(|_| capture.hover_ring);
+            match (capture.hover_popup, ring) {
+                (Some((popup, offset)), _) => {
                     if let Some(rect) = ctx.memory(|memory| memory.area_rect(Id::unique(popup))) {
                         raw_input.events.push(egui::Event::PointerMoved(rect.min + offset));
                         capture.pointer_parked = true;
                     }
                 }
-                None if std::mem::take(&mut capture.pointer_parked) => raw_input.events.push(egui::Event::PointerGone),
-                None => {}
+                (None, Some(ring)) => {
+                    // Moved there once: every move, even to the same place,
+                    // starts the tooltip's wait again.
+                    if ctx.input(|input| input.pointer.latest_pos()) != Some(ring) {
+                        raw_input.events.push(egui::Event::PointerMoved(ring));
+                    }
+                    capture.pointer_parked = true;
+                }
+                (None, None) if std::mem::take(&mut capture.pointer_parked) => raw_input.events.push(egui::Event::PointerGone),
+                (None, None) => {}
             }
         }
         if let Some(offset) = self.capture.as_ref().and_then(|capture| capture.hover_editor) {
@@ -4719,6 +4731,9 @@ struct Capture {
     /// Rest the pointer this far inside an open popup, named by its id, so
     /// the entry under it shows lit.
     hover_popup: Option<(&'static str, egui::Vec2)>,
+    /// Rest the pointer on the preparer's ring beside the folder tree's
+    /// title, so its tooltip shows.
+    hover_ring: bool,
     /// The pointer was put into a popup; the next step takes it away again,
     /// so the steps after it see no pointer, as before.
     pointer_parked: bool,
@@ -4740,6 +4755,7 @@ impl Capture {
             paths,
             hover_editor: None,
             hover_popup: None,
+            hover_ring: false,
             pointer_parked: false,
             step: 0,
             prepared: false,
@@ -4787,6 +4803,7 @@ impl PhotoApp {
             self.fui.done_icon = None;
             cap.hover_editor = None;
             cap.hover_popup = None;
+            cap.hover_ring = false;
             let photo_count = cap.paths.len();
             if cap.step < photo_count {
                 self.open_paths(vec![cap.paths[cap.step].clone()], true);
@@ -5106,12 +5123,14 @@ impl PhotoApp {
                         }
                     }
                     43 => {
-                        // The folder tree beside the grid.
+                        // The folder tree beside the grid, the pointer on
+                        // the preparer's ring beside its title.
                         egui::Popup::close_all(ctx);
                         self.selection.clear();
                         self.sort_by(sorting::SortKey::Name, false);
                         self.capture_sample_folders();
                         self.info = false;
+                        cap.hover_ring = true;
                     }
                     44 => {
                         // The tree beside the photo and its filmstrip.
@@ -5843,7 +5862,7 @@ mod tests {
         until(&mut app, "the preparer", &|app| {
             app.preparer.as_ref().is_some_and(|preparer| preparer.progress().state == crate::prepare::State::Done)
         });
-        assert_eq!(app.prepare_line(), None, "nothing to show once done");
+        assert!(app.prepare_status().is_none(), "nothing to show once done");
         let kept = record_store::folder_dir(&store, &sub);
         assert!(kept.join("records.json.gz").is_file() && kept.join("thumbs").is_dir());
         let used = std::fs::metadata(kept.join("folder.txt")).unwrap().modified().unwrap();

@@ -155,3 +155,81 @@ pub(super) fn switch_line(ui: &mut egui::Ui, label: &str, on: bool) -> bool {
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
     switched || response.clicked()
 }
+
+/// What a progress ring shows besides how far the work has come.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Ring {
+    /// At work: the share done, or `None` while it is not known yet how
+    /// much there is to do.
+    Working(Option<f32>),
+    /// Waiting for other work to finish first: the arc greys.
+    Waiting(Option<f32>),
+    /// Stopped for a reason the user can act on: a warning mark in place of
+    /// the arc.
+    Halted,
+}
+
+/// The ring's radius, to the middle of its line, and the line's width: 16
+/// points across, about as large as the toolbar icons' drawing.
+const RING_RADIUS: f32 = 7.;
+const RING_LINE: f32 = 2.;
+
+/// Points along the ring's middle, from the top clockwise, `share` of the
+/// way round.
+fn ring_points(center: Pos2, share: f32) -> Vec<Pos2> {
+    let steps = (share * 64.).ceil().max(2.) as usize;
+    (0..=steps)
+        .map(|step| {
+            let angle = std::f32::consts::TAU * share * step as f32 / steps as f32 - std::f32::consts::FRAC_PI_2;
+            center + RING_RADIUS * egui::vec2(angle.cos(), angle.sin())
+        })
+        .collect()
+}
+
+/// A small ring that fills clockwise from the top as work gets done, in a
+/// slot as high as the toolbar icons. With no `ring` the slot stays empty,
+/// so what comes after it keeps its place. It does nothing when clicked:
+/// the caller adds the tooltip, and `label` tells screen readers what it
+/// shows.
+pub(super) fn progress_ring(ui: &mut egui::Ui, ring: Option<Ring>, label: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(16., 28.), Sense::hover());
+    let Some(ring) = ring else {
+        return response;
+    };
+    let painter = ui.painter();
+    let center = rect.center();
+    let (share, color) = match ring {
+        Ring::Working(share) => (share, pal().accent),
+        Ring::Waiting(share) => (share, pal().muted),
+        Ring::Halted => (None, pal().reject),
+    };
+    let share = share.map(|share| share.clamp(0., 1.));
+    // Track and arc are the same kind of line along the same middle, so the
+    // arc covers the track exactly: egui draws a circle's outline outside
+    // its radius, but a line on both sides of its path.
+    let line = |share: f32, color: Color32| {
+        let stroke = Stroke::new(RING_LINE, color);
+        if share >= 1. {
+            let mut points = ring_points(center, 1.);
+            points.pop();
+            painter.add(egui::Shape::closed_line(points, stroke));
+        } else if share > 0. {
+            painter.add(egui::Shape::line(ring_points(center, share), stroke));
+        }
+    };
+    line(1., if ring == Ring::Halted { color } else { pal().faint });
+    if let Some(share) = share {
+        line(share, color);
+    }
+    if ring == Ring::Halted {
+        // An exclamation mark inside.
+        painter.line_segment([center - egui::vec2(0., 3.), center + egui::vec2(0., 0.6)], Stroke::new(1.5, color));
+        painter.circle_filled(center + egui::vec2(0., 2.6), 0.9, color);
+    }
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, label);
+        info.value = share.map(|share| (f64::from(share) * 100.).floor());
+        info
+    });
+    response
+}

@@ -14,8 +14,6 @@ use crate::persistence::FOLDERS_WIDTH;
 use crate::tree_lines;
 
 const ROW: f32 = 26.;
-/// The height the preparer's line under the tree takes, with its space.
-const PREPARE_LINE: f32 = 24.;
 const INDENT: f32 = 16.;
 /// The arrow's room at a row's indented left edge; the folder follows it.
 /// One indent on, a subfolder's arrow sits under the folder's icon.
@@ -77,6 +75,9 @@ pub(super) struct FoldersUi {
     /// Where the subfolder switch was drawn last, for the tests.
     #[cfg(test)]
     pub subfolders_at: Option<Pos2>,
+    /// The middle of the preparer's ring, while it is drawn: the
+    /// screenshots rest the pointer on it.
+    pub ring_at: Option<Pos2>,
 }
 impl Default for FoldersUi {
     fn default() -> Self {
@@ -96,6 +97,7 @@ impl Default for FoldersUi {
             reveal: false,
             #[cfg(test)]
             subfolders_at: None,
+            ring_at: None,
         }
     }
 }
@@ -385,8 +387,8 @@ impl PhotoApp {
         let mut act = None;
         let mut add = false;
         let mut subfolders = false;
-        // The preparer's progress, on the panel's last line.
-        let preparing = self.prepare_line();
+        // The preparer's progress, beside the panel's title.
+        let preparing = self.prepare_status();
         self.prepare_shown.store(true, Ordering::Relaxed);
         let panel = egui::Panel::left("folders")
             .default_size(width)
@@ -400,6 +402,19 @@ impl PhotoApp {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(header).layout(layout), |ui| {
                     ui.add_space(6.);
                     ui.label(RichText::new(t("folders.title")).size(12.).strong());
+                    let label = preparing.as_ref().map_or("", |(_, line)| line.as_str());
+                    let ring = controls::progress_ring(ui, preparing.as_ref().map(|(ring, _)| *ring), label);
+                    self.folders.ring_at = preparing.is_some().then(|| ring.rect.center());
+                    match &preparing {
+                        // A full store stops the preparing: the hint's "carries on" would not hold.
+                        Some((controls::Ring::Halted, _)) => {
+                            ring.on_hover_text(label);
+                        }
+                        Some(_) => {
+                            ring.on_hover_text(format!("{label}\n{}", t("folders.prepare_hint")));
+                        }
+                        None => {}
+                    }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.;
                         add = island_icon(ui, "folders-add", IslandIcon::FolderPlus, t("folders.add"), true, false).clicked();
@@ -436,22 +451,11 @@ impl PhotoApp {
                     }
                 }
                 ui.spacing_mut().item_spacing.y = 0.;
-                if preparing.is_some() {
-                    area = area.max_height(ui.available_height() - PREPARE_LINE);
-                }
                 area.show_rows(ui, ROW, rows.len(), |ui, range| {
                     for (index, row) in rows.iter().enumerate().take(range.end).skip(range.start) {
                         self.folder_row(ui, index, row, &mut act);
                     }
                 });
-                if let Some(line) = preparing {
-                    ui.add_space(6.);
-                    ui.horizontal(|ui| {
-                        ui.add_space(6.);
-                        ui.add(egui::Label::new(RichText::new(line).size(11.).color(pal().muted)).truncate())
-                            .on_hover_text(t("folders.prepare_hint"));
-                    });
-                }
             });
         // The width the panel was dragged to, once the mouse lets go.
         let shown = panel.response.rect.width();

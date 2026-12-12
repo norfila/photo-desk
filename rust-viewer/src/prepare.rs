@@ -5,12 +5,16 @@
 //!
 //! One thread works through the tree twice: first it brings every folder's
 //! records up to date, which is quick and makes the details of the whole
-//! tree available; then it makes the thumbnails, which takes a decode of
-//! each photo. It keeps out of the user's way: it runs in Windows'
-//! background mode, which gives it the smallest share of the processor and
-//! the disk, it waits while the program says it is busy loading what the
-//! user looks at, and it ends when the store reaches its size budget. It can
-//! be stopped between any two photos. A preparer started later (after the
+//! tree available; then it makes the thumbnails, which takes reading and
+//! decoding each photo whole. For those, one more thread reads the photos
+//! ahead, in large pieces and at a low disk priority, and a few decode them
+//! at once (`decoders`), so that the disk is the only limit: Windows' JPEG
+//! decoder reads in small pieces, which are slow from a hard disk at the
+//! lowest priority, and one decoder alone keeps up with no disk. It keeps
+//! out of the user's way: its own thread runs in Windows' background mode,
+//! the others below normal priority; it waits while the program says it is
+//! busy loading what the user looks at, and it ends when the store reaches
+//! its size budget. It can be stopped between any two photos. A preparer started later (after the
 //! roots changed, or in the next session) passes quickly over what is
 //! prepared already: a look at each photo's size and time, and at its
 //! thumbnail's header.
@@ -28,8 +32,8 @@ use crate::records::{self, Answer, Job};
 use crate::review_xmp::{self, Storage};
 use crate::thumb_store;
 use std::{
-    cell::{Cell, RefCell},
-    collections::{HashMap, HashSet, hash_map::Entry},
+    cell::Cell,
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     os::windows::fs::OpenOptionsExt,
@@ -37,6 +41,7 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
     },
     thread,
     time::{Duration, Instant},
@@ -63,6 +68,15 @@ const NOTE_WAIT: Duration = Duration::from_secs(30);
 /// What was passed over for that reason, one line each. Kept when the store
 /// is emptied.
 pub(crate) const PASSED_OVER: &str = "passed-over.txt";
+/// Photos the note named together, decoded at the same time when the
+/// program ended: which of them did it is not known. The next preparer
+/// decodes each alone, after the others; one that ends the program then is
+/// passed over.
+const SUSPECTS: &str = "suspects.txt";
+/// The lists kept when the store is emptied.
+pub(crate) const KEPT_LISTS: [&str; 2] = [PASSED_OVER, SUSPECTS];
+/// The pieces in which photos are read ahead.
+const READ_PIECE: usize = 4 << 20;
 
 /// What to prepare, and where.
 #[derive(Clone, Debug)]
@@ -79,6 +93,17 @@ pub struct Config {
     /// The store's size in bytes now, and the most it may grow to.
     pub bytes_now: u64,
     pub budget: u64,
+    /// How many photos are decoded at once (see `decoders`).
+    pub threads: usize,
+}
+
+/// How many photos the preparer decodes at once: a quarter of the
+/// processor's threads, from 2 to 6. One decoder makes about ten thumbnails
+/// of 24-megapixel JPEGs a second, and a hard disk delivers about fourteen
+/// of them, so two keep up with it; from an SSD, six make about 55 a second
+/// and leave the rest of a larger processor free.
+pub fn decoders() -> usize {
+    thread::available_parallelism().map_or(2, |threads| threads.get() / 4).clamp(2, 6)
 }
 
 /// What the program shares with the preparer while it works. The program
@@ -126,7 +151,7 @@ impl State {
     }
 }
 
-/// How far the preparer is, for the line under the folder tree.
+/// How far the preparer is, for the ring beside the folder tree's title.
 #[derive(Clone, Debug, Default)]
 pub struct Progress {
     pub state: State,
@@ -178,15 +203,15 @@ impl Preparer {
             .name("photo-preparer".into())
             .spawn(move || {
                 in_background();
-                let Some(passed_over) = take_note(&config.store, &holding, &stopping) else {
+                let Some(Taken { passed_over, suspects }) = take_note(&config.store, &holding, &stopping) else {
                     lock(&reporting).state = State::Stopped;
                     notify();
                     return;
                 };
                 let work = Work {
                     passed_over,
+                    suspects,
                     note: holding,
-                    noted: RefCell::new(None),
                     config,
                     shared,
                     stop: stopping,
@@ -200,7 +225,7 @@ impl Preparer {
                 // Let go of the note before the end shows, so that a
                 // preparer started then finds it free.
                 work.underway(None);
-                lock(&work.note).take();
+                lock(&work.note).file.take();
                 work.update(|progress| {
                     progress.state = end;
                     progress.folder = None;
@@ -250,35 +275,47 @@ impl Drop for Preparer {
     fn drop(&mut self) {
         self.stop();
         // A photo still being decoded now crashed nothing: the program may
-        // close before it is done. Stopped, the thread notes nothing more.
-        if let Some(file) = lock(&self.note).as_mut() {
-            let _ = file.set_len(0);
-        }
+        // close before it is done. Stopped, the threads note nothing more.
+        let mut note = lock(&self.note);
+        note.closed = true;
+        note.write();
     }
 }
 
 /// A photo folder and its photos, in the order they are prepared.
 type Folder = (PathBuf, Vec<PathBuf>);
 
+/// A photo on its way through reading and decoding, with its folder's
+/// place in the list.
+struct Pending {
+    folder: usize,
+    photo: PathBuf,
+}
+
 /// What became of one photo's thumbnail.
 #[derive(Clone, Copy)]
-enum Thumbnail {
-    Made,
+enum Outcome {
+    /// Kept, in a file of the store that was `before` bytes and is `after`.
+    Made { before: u64, after: u64 },
     Failed,
     /// Nothing to make: the photo is gone, or the store keeps no thumbnail
     /// for its name.
     Nothing,
+    /// Not begun: the program is busy, and it comes again after the pause.
+    Later,
+    /// Not begun: the preparer was stopped.
+    Dropped,
 }
 
 /// The preparer's thread at work.
 struct Work {
     config: Config,
-    /// Photos and folders that ended the program before (see `UNDERWAY`).
+    /// Photos and folders that ended the program before (see `UNDERWAY`),
+    /// and photos that may have (see `SUSPECTS`).
     passed_over: HashSet<String>,
-    /// The note, held open, and what it names (also while it waits, when
-    /// the file is empty).
+    suspects: HashSet<String>,
+    /// The note, held open, and what it names.
     note: Held,
-    noted: RefCell<Option<String>>,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
     progress: Arc<Mutex<Progress>>,
@@ -311,12 +348,7 @@ impl Work {
             progress.done = 0;
         });
         self.tell(true);
-        for (folder, photos) in &folders {
-            if let Some(end) = self.thumbnails(folder, photos) {
-                return end;
-            }
-        }
-        State::Done
+        self.thumbnails(&folders).unwrap_or(State::Done)
     }
 
     /// The photos under the roots, by folder: the roots in their order, and
@@ -453,62 +485,131 @@ impl Work {
         }
     }
 
-    /// Makes the thumbnails of one folder's photos that have none for the
-    /// photo as it is now. `Some` with how the work ended, when it ends here.
-    fn thumbnails(&self, folder: &Path, photos: &[PathBuf]) -> Option<State> {
-        self.update(|progress| progress.folder = Some(folder.to_path_buf()));
-        let mut written = false;
-        for photo in photos {
+    /// Makes the thumbnails of the photos that have none for the photo as
+    /// it is now: one thread reads them ahead, `threads` decode them, and
+    /// this one hands out the photos in order and counts what comes back.
+    /// Suspects (see `SUSPECTS`) come last, each alone. `Some` with how the
+    /// work ended, when it ends here.
+    fn thumbnails(&self, folders: &[Folder]) -> Option<State> {
+        let store = self.config.store.as_path();
+        let threads = self.config.threads.max(1);
+        let mut waiting: VecDeque<Pending> = folders
+            .iter()
+            .enumerate()
+            .flat_map(|(folder, (_, photos))| photos.iter().map(move |photo| Pending { folder, photo: photo.clone() }))
+            .collect();
+        let mut written = vec![false; folders.len()];
+        let mut alone = Vec::new();
+        let mut end = None;
+        let (to_read, reading) = mpsc::channel::<Pending>();
+        let (to_decode, decoding) = mpsc::channel::<Pending>();
+        let decoding = Mutex::new(decoding);
+        let (to_count, counting) = mpsc::channel::<(Pending, Outcome)>();
+        let (shared, stop, held) = (&*self.shared, &*self.stop, &self.note);
+        thread::scope(|scope| {
+            scope.spawn(move || read_ahead(reading, to_decode, shared, stop));
+            for _ in 0..threads {
+                let (decoding, to_count) = (&decoding, to_count.clone());
+                scope.spawn(move || decode_ahead(decoding, to_count, store, held, shared, stop));
+            }
+            drop(to_count);
+            // Sent on and not counted yet. A few more than are decoded at
+            // once, so that the next photo is read while those decode.
+            let mut underway = 0;
+            let mut take = |(pending, outcome): (Pending, Outcome), waiting: &mut VecDeque<Pending>| {
+                if let Outcome::Later = outcome {
+                    waiting.push_front(pending);
+                } else if !matches!(outcome, Outcome::Dropped) {
+                    self.count(&folders[pending.folder].0, outcome, &mut written[pending.folder]);
+                }
+            };
+            loop {
+                for done in counting.try_iter() {
+                    underway -= 1;
+                    take(done, &mut waiting);
+                }
+                let ending = end.is_some() || self.stop.load(Ordering::Relaxed);
+                if ending || self.paused() {
+                    if underway == 0 {
+                        if ending {
+                            break;
+                        }
+                        // Nothing underway now: it waits as the records do.
+                        self.carry_on();
+                        continue;
+                    }
+                } else if underway < threads + 2 {
+                    let Some(pending) = waiting.pop_front() else {
+                        if underway == 0 {
+                            break;
+                        }
+                        if let Ok(done) = counting.recv() {
+                            underway -= 1;
+                            take(done, &mut waiting);
+                        }
+                        continue;
+                    };
+                    let line = note("thumbnail", &pending.photo);
+                    if self.passed_over.contains(&line) || thumb_store::is_current(store, &pending.photo) {
+                        self.update(|progress| progress.done += 1);
+                        self.tell(false);
+                    } else if self.suspects.contains(&line) {
+                        alone.push(pending);
+                    } else if self.full() {
+                        end = Some(State::Full);
+                    } else {
+                        self.update(|progress| progress.folder = Some(folders[pending.folder].0.clone()));
+                        underway += 1;
+                        let _ = to_read.send(pending);
+                    }
+                    continue;
+                }
+                if let Ok(done) = counting.recv_timeout(PAUSE_STEP) {
+                    underway -= 1;
+                    take(done, &mut waiting);
+                }
+            }
+            // Ends the reader, and with it the decoders.
+            drop(to_read);
+        });
+        if end.is_some() {
+            return end;
+        }
+        for pending in alone {
             if !self.carry_on() {
                 return Some(State::Stopped);
             }
-            if !thumb_store::is_current(&self.config.store, photo) {
-                if self.full() {
-                    return Some(State::Full);
-                }
-                let outcome = self.thumbnail(photo);
-                self.update(|progress| match outcome {
-                    Thumbnail::Made => progress.made += 1,
-                    Thumbnail::Failed => progress.failed += 1,
-                    Thumbnail::Nothing => {}
-                });
-                if matches!(outcome, Thumbnail::Made) && !written {
-                    written = true;
-                    (self.folder_written)(folder);
-                }
+            if self.full() {
+                return Some(State::Full);
             }
-            self.update(|progress| progress.done += 1);
-            self.tell(false);
+            let outcome = make(store, &self.note, &self.stop, &pending.photo);
+            if matches!(outcome, Outcome::Dropped) {
+                return Some(State::Stopped);
+            }
+            self.count(&folders[pending.folder].0, outcome, &mut written[pending.folder]);
+            cleared(store, &note("thumbnail", &pending.photo));
         }
-        None
+        if self.stop.load(Ordering::Relaxed) { Some(State::Stopped) } else { None }
     }
 
-    /// Makes one photo's thumbnail as the loader does, and keeps it.
-    fn thumbnail(&self, photo: &Path) -> Thumbnail {
-        let store = &self.config.store;
-        // Taken before decoding, as the loader does: a photo that changes
-        // meanwhile is not kept with its newer stamp.
-        let note = note("thumbnail", photo);
-        if self.passed_over.contains(&note) {
-            return Thumbnail::Nothing;
+    /// Counts what became of one photo's thumbnail. The program is told of
+    /// the folder's first thumbnail made.
+    fn count(&self, folder: &Path, outcome: Outcome, written: &mut bool) {
+        if let Outcome::Made { before, after } = outcome {
+            self.grew(before, after);
         }
-        let Some(made) = thumb_store::key(photo) else {
-            return Thumbnail::Nothing;
-        };
-        self.underway(Some(&note));
-        let decoded = decode::decode(photo, Some(THUMBNAIL_EDGE), false);
-        self.underway(None);
-        let Ok(data) = decoded else {
-            return Thumbnail::Failed;
-        };
-        let file = thumb_store::file_of(store, photo);
-        let before = file.as_deref().map_or(0, size);
-        if thumb_store::save(store, photo, made, &data).is_err() {
-            return Thumbnail::Failed;
+        self.update(|progress| {
+            match outcome {
+                Outcome::Made { after, .. } if after > 0 => progress.made += 1,
+                Outcome::Failed => progress.failed += 1,
+                _ => {}
+            }
+            progress.done += 1;
+        });
+        if matches!(outcome, Outcome::Made { after, .. } if after > 0) && !std::mem::replace(written, true) {
+            (self.folder_written)(folder);
         }
-        let after = file.as_deref().map_or(0, size);
-        self.grew(before, after);
-        if after > 0 { Thumbnail::Made } else { Thumbnail::Nothing }
+        self.tell(false);
     }
 
     /// Waits while the program asks it to. Whether to go on: false once
@@ -518,36 +619,34 @@ impl Work {
             let mut before = State::Paused;
             self.update(|progress| before = std::mem::replace(&mut progress.state, State::Paused));
             // A crash while it waits is not its records' doing.
-            self.write_note(None);
+            self.quiet(true);
             while self.paused() {
                 self.tell(false);
                 thread::sleep(PAUSE_STEP);
             }
-            self.write_note(self.noted.borrow().as_deref());
+            self.quiet(false);
             self.update(|progress| progress.state = before);
             self.tell(false);
         }
         !self.stop.load(Ordering::Relaxed)
     }
 
-    /// Notes what is being read or decoded now (see `UNDERWAY`), or that
-    /// nothing is.
-    fn underway(&self, note: Option<&str>) {
-        self.noted.replace(note.map(str::to_owned));
-        self.write_note(note);
-    }
-    fn write_note(&self, note: Option<&str>) {
-        let mut held = lock(&self.note);
-        let Some(file) = held.as_mut() else {
+    /// Notes the folder whose records are read now (see `UNDERWAY`), or
+    /// that none is. Once stopped, the program may be closing: a note
+    /// written then could outlive it and blame a folder that crashed nothing.
+    fn underway(&self, records: Option<&str>) {
+        let mut note = lock(&self.note);
+        if records.is_some() && self.stop.load(Ordering::Relaxed) {
             return;
-        };
-        // Once stopped, the program may be closing: a note written now could
-        // outlive it and blame a photo that crashed nothing.
-        let note = note.filter(|_| !self.stop.load(Ordering::Relaxed));
-        let _ = file.set_len(0).and_then(|()| file.seek(SeekFrom::Start(0))).and_then(|_| match note {
-            Some(note) => file.write_all(note.as_bytes()),
-            None => Ok(()),
-        });
+        }
+        note.records = records.map(str::to_owned);
+        note.write();
+    }
+    /// While it waits, the folder whose records it reads is not to blame.
+    fn quiet(&self, quiet: bool) {
+        let mut note = lock(&self.note);
+        note.quiet = quiet;
+        note.write();
     }
 
     fn paused(&self) -> bool {
@@ -601,14 +700,50 @@ fn note(kind: &str, path: &Path) -> String {
     format!("{kind}\t{}", path.display())
 }
 
-/// The note file while a preparer holds it open.
-type Held = Arc<Mutex<Option<fs::File>>>;
+/// The note (see `UNDERWAY`) while a preparer holds it open, and what it
+/// names: the folder whose records are read, unless the preparer waits, and
+/// the photos being decoded.
+#[derive(Default)]
+struct Note {
+    file: Option<fs::File>,
+    records: Option<String>,
+    quiet: bool,
+    decoding: Vec<String>,
+    /// The program is closing, or the store is emptied: a decode cut off
+    /// now crashed nothing, and nothing more is noted.
+    closed: bool,
+}
+type Held = Arc<Mutex<Note>>;
+
+impl Note {
+    /// Writes what it names now into its file.
+    fn write(&mut self) {
+        let mut text = String::new();
+        if !self.closed {
+            let records = self.records.as_ref().filter(|_| !self.quiet);
+            for line in records.into_iter().chain(&self.decoding) {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        if let Some(file) = self.file.as_mut() {
+            let _ = file.set_len(0).and_then(|()| file.seek(SeekFrom::Start(0))).and_then(|_| file.write_all(text.as_bytes()));
+        }
+    }
+}
+
+/// What earlier preparers left: see `PASSED_OVER` and `SUSPECTS`.
+struct Taken {
+    passed_over: HashSet<String>,
+    suspects: HashSet<String>,
+}
 
 /// Takes the note (see `UNDERWAY`) for this preparer: waits while another
-/// one holds it, and gives up when stopped or after `NOTE_WAIT`. Returns
-/// what earlier preparers passed over, with what the note still names (a
-/// crash ended its preparer) added to the list.
-fn take_note(store: &Path, held: &Held, stop: &AtomicBool) -> Option<HashSet<String>> {
+/// one holds it, and gives up when stopped or after `NOTE_WAIT`. What the
+/// note still names (a crash ended its preparer) is added to what is passed
+/// over when it is one photo or folder, and to the suspects when it is
+/// several photos decoded at once.
+fn take_note(store: &Path, held: &Held, stop: &AtomicBool) -> Option<Taken> {
     let started = Instant::now();
     let mut file = loop {
         if stop.load(Ordering::Relaxed) {
@@ -620,18 +755,157 @@ fn take_note(store: &Path, held: &Held, stop: &AtomicBool) -> Option<HashSet<Str
             Err(_) => return None,
         }
     };
-    let list = store.join(PASSED_OVER);
     let mut left = String::new();
     let _ = file.read_to_string(&mut left);
-    if !left.trim().is_empty() {
-        let mut passed = fs::read_to_string(&list).unwrap_or_default();
-        passed.push_str(left.trim_end());
-        passed.push('\n');
-        let _ = library::atomic_write(&list, passed.as_bytes());
+    let left: Vec<&str> = left.lines().filter(|line| !line.trim().is_empty()).collect();
+    if !left.is_empty() {
+        let list = store.join(if left.len() == 1 { PASSED_OVER } else { SUSPECTS });
+        let mut lines = fs::read_to_string(&list).unwrap_or_default();
+        for line in left {
+            lines.push_str(line);
+            lines.push('\n');
+        }
+        let _ = library::atomic_write(&list, lines.as_bytes());
     }
     let _ = file.set_len(0);
-    *lock(held) = Some(file);
-    Some(fs::read_to_string(&list).unwrap_or_default().lines().map(str::to_owned).collect())
+    lock(held).file = Some(file);
+    let read = |name: &str| fs::read_to_string(store.join(name)).unwrap_or_default().lines().map(str::to_owned).collect();
+    Some(Taken { passed_over: read(PASSED_OVER), suspects: read(SUSPECTS) })
+}
+
+/// A suspect that was decoded alone without ending the program: taken off
+/// the list.
+fn cleared(store: &Path, line: &str) {
+    let list = store.join(SUSPECTS);
+    let Ok(lines) = fs::read_to_string(&list) else {
+        return;
+    };
+    let left: String = lines.lines().filter(|kept| *kept != line).flat_map(|kept| [kept, "\n"]).collect();
+    let _ = if left.is_empty() { fs::remove_file(&list) } else { library::atomic_write(&list, left.as_bytes()) };
+}
+
+/// The reading thread: reads each photo once, whole and in large pieces, so
+/// that the decoder finds it in the system's file cache, and hands it on.
+/// While the program is busy, or once stopped, it hands photos on unread,
+/// and so it does RAW files: their thumbnail is the preview inside, which
+/// is a small part of the file.
+fn read_ahead(photos: Receiver<Pending>, decode: Sender<Pending>, shared: &Shared, stop: &AtomicBool) {
+    below_normal();
+    let mut piece = vec![0; READ_PIECE];
+    let go_on = || !shared.pause.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed);
+    for pending in photos {
+        if go_on() && !decode::is_raw(&pending.photo) {
+            read_whole(&pending.photo, &mut piece, &go_on);
+        }
+        if decode.send(pending).is_err() {
+            return;
+        }
+    }
+}
+
+/// Reads a file to its end and forgets what it read, at a low disk
+/// priority, piece by piece while `go_on` says so: the photos the user
+/// opens are read first. Not with Windows' hint that a file is read once
+/// from start to end: with it, reading ran at 100 instead of 180 MB/s from
+/// a hard disk, and the decoders took longer, as if they read the photos
+/// from the disk again.
+fn read_whole(photo: &Path, piece: &mut [u8], go_on: &dyn Fn() -> bool) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_IO_PRIORITY_HINT_INFO, FileIoPriorityHintInfo, IoPriorityHintLow,
+        SetFileInformationByHandle,
+    };
+    let Ok(mut file) = fs::File::open(photo) else {
+        return;
+    };
+    let hint = FILE_IO_PRIORITY_HINT_INFO { PriorityHint: IoPriorityHintLow };
+    // SAFETY: the handle is the open file's own, and the information is the
+    // structure the class names, with its size.
+    let _ = unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileIoPriorityHintInfo,
+            std::ptr::from_ref(&hint).cast(),
+            std::mem::size_of::<FILE_IO_PRIORITY_HINT_INFO>() as u32,
+        )
+    };
+    while go_on() && matches!(file.read(piece), Ok(read) if read > 0) {}
+}
+
+/// A decoding thread: makes the thumbnail of each photo it is handed, unless
+/// the program is busy (the photo comes again later) or the preparer was
+/// stopped, and says what became of it.
+fn decode_ahead(
+    photos: &Mutex<Receiver<Pending>>,
+    counted: Sender<(Pending, Outcome)>,
+    store: &Path,
+    held: &Held,
+    shared: &Shared,
+    stop: &AtomicBool,
+) {
+    below_normal();
+    loop {
+        let Ok(pending) = lock(photos).recv() else {
+            return;
+        };
+        let outcome = if stop.load(Ordering::Relaxed) {
+            Outcome::Dropped
+        } else if shared.pause.load(Ordering::Relaxed) {
+            Outcome::Later
+        } else {
+            make(store, held, stop, &pending.photo)
+        };
+        if counted.send((pending, outcome)).is_err() {
+            return;
+        }
+    }
+}
+
+/// Makes one photo's thumbnail as the loader does, and keeps it. The photo
+/// is in the note while it is decoded.
+fn make(store: &Path, held: &Held, stop: &AtomicBool, photo: &Path) -> Outcome {
+    // Taken before decoding, as the loader does: a photo that changes
+    // meanwhile is not kept with its newer stamp.
+    let Some(made) = thumb_store::key(photo) else {
+        return Outcome::Nothing;
+    };
+    let line = note("thumbnail", photo);
+    {
+        let mut note = lock(held);
+        if note.closed || stop.load(Ordering::Relaxed) {
+            return Outcome::Dropped;
+        }
+        note.decoding.push(line.clone());
+        note.write();
+    }
+    let decoded = decode::decode(photo, Some(THUMBNAIL_EDGE), false);
+    {
+        let mut note = lock(held);
+        if let Some(place) = note.decoding.iter().position(|named| *named == line) {
+            note.decoding.swap_remove(place);
+        }
+        note.write();
+    }
+    let Ok(data) = decoded else {
+        return Outcome::Failed;
+    };
+    let file = thumb_store::file_of(store, photo);
+    let before = file.as_deref().map_or(0, size);
+    if thumb_store::save(store, photo, made, &data).is_err() {
+        return Outcome::Failed;
+    }
+    let after = file.as_deref().map_or(0, size);
+    if after > 0 { Outcome::Made { before, after } } else { Outcome::Nothing }
+}
+
+/// Lowers the calling thread below normal priority: the window's thread
+/// comes first.
+fn below_normal() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    // SAFETY: it changes only the calling thread's own priority, through a
+    // pseudo handle that needs no closing.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
 
 /// Opens the note so that nothing else can open it while it is open.
@@ -734,6 +1008,7 @@ mod tests {
             files: false,
             bytes_now,
             budget,
+            threads: 3,
         }
     }
     fn start(store: &Path, roots: &[&Path], shared: &Arc<Shared>, bytes_now: u64, budget: u64) -> Run {
@@ -788,8 +1063,14 @@ mod tests {
         // The roots in order, the folders in the order of their first photo:
         // each once for its records, then once for its thumbnails.
         let order = [&photos, &sub, &deeper, &more];
-        let expected: Vec<PathBuf> = order.iter().chain(order.iter()).map(|folder| folder.to_path_buf()).collect();
-        assert_eq!(first.written(), expected);
+        let mut in_order: Vec<PathBuf> = order.iter().map(|folder| folder.to_path_buf()).collect();
+        let written = first.written();
+        assert_eq!(written[..4], in_order[..], "the records in order");
+        // The thumbnails are made several at once: as they come.
+        let mut thumbnails = written[4..].to_vec();
+        thumbnails.sort();
+        in_order.sort();
+        assert_eq!(thumbnails, in_order, "each folder once for its thumbnails");
         for folder in order {
             let records = record_store::load(&store, folder);
             assert_eq!(records.len(), all.iter().filter(|photo| photo.parent() == Some(folder.as_path())).count());
@@ -934,21 +1215,26 @@ mod tests {
         all.iter().for_each(|path| photo(path, 24));
         let shared = Arc::new(Shared::default());
         // The program gets busy right after the first thumbnail is written
-        // (the second write after the folder's records).
+        // (the second write after the folder's records). With one decoder,
+        // the photo it may have begun meanwhile is finished; no other is.
         let pausing = shared.clone();
-        let run = start_with(config(&store, &[&photos], 0, u64::MAX), &shared, move |call| {
+        let one = Config { threads: 1, ..config(&store, &[&photos], 0, u64::MAX) };
+        let run = start_with(one, &shared, move |call| {
             if call == 1 {
                 pausing.pause.store(true, Ordering::Relaxed);
             }
         });
         let paused = run.wait(|progress| progress.state == State::Paused);
-        assert_eq!((paused.phase, paused.made), (Phase::Thumbnails, 1), "it waits before the next photo");
+        assert_eq!(paused.phase, Phase::Thumbnails);
+        assert!((1..=2).contains(&paused.made), "it waits before the next photo: {paused:?}");
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(run.preparer.progress().made, paused.made, "nothing begun while it waits");
         // Dropped: it ends without writing more, even while it waits.
         let progress = run.preparer.progress.clone();
         drop(run.preparer);
         let stopped = wait(&progress, |progress| progress.state.ended());
-        assert_eq!((stopped.state, stopped.made), (State::Stopped, 1));
-        assert_eq!(all.iter().filter(|photo| thumb_store::is_current(&store, photo)).count(), 1);
+        assert_eq!((stopped.state, stopped.made), (State::Stopped, paused.made));
+        assert_eq!(all.iter().filter(|photo| thumb_store::is_current(&store, photo)).count(), paused.made);
 
         // Finishing stops it too, and waits for the thread.
         let run = start(&store, &[&photos], &shared, 0, u64::MAX);
@@ -983,6 +1269,27 @@ mod tests {
         let end = start(&store, &[&other], &shared, 0, u64::MAX).end();
         assert_eq!((end.state, end.read, end.made), (State::Done, 0, 1), "no records, the thumbnail all the same");
         assert!(!record_store::file_of(&store, &other).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Several photos named at once (decoded together when the program
+    /// ended) are suspects: each is made alone after the others, and taken
+    /// off the list once that went well. None is passed over.
+    #[test]
+    fn photos_decoded_together_at_a_crash_are_tried_again_alone() {
+        let root = folder("suspects");
+        let (store, photos) = (root.join("store"), root.join("photos"));
+        let all: Vec<PathBuf> = (0..4).map(|index| photos.join(format!("{index}.jpg"))).collect();
+        all.iter().for_each(|path| photo(path, 24));
+        let shared = Arc::new(Shared::default());
+        fs::create_dir_all(&store).unwrap();
+        let named = format!("{}\n{}\n", note("thumbnail", &all[1]), note("thumbnail", &all[2]));
+        fs::write(store.join(UNDERWAY), named).unwrap();
+        let end = start(&store, &[&photos], &shared, 0, u64::MAX).end();
+        assert_eq!((end.state, end.done, end.made, end.failed), (State::Done, 4, 4, 0));
+        assert!(all.iter().all(|photo| thumb_store::is_current(&store, photo)));
+        assert!(!store.join(SUSPECTS).exists(), "both cleared");
+        assert!(!store.join(PASSED_OVER).exists(), "none passed over");
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1028,14 +1335,20 @@ mod tests {
         let mut bytes = 0;
         for pass in ["first", "second"] {
             let started = Instant::now();
-            let run = start_with(Config { files: true, ..config(&store, &[&root], bytes, u64::MAX) }, &shared, |_| {});
+            let config = Config { files: true, threads: decoders(), ..config(&store, &[&root], bytes, u64::MAX) };
+            let run = start_with(config, &shared, |_| {});
+            let mut details = None;
             let end = loop {
                 let now = run.preparer.progress();
+                if details.is_none() && now.phase == Phase::Thumbnails {
+                    details = Some(started.elapsed());
+                }
                 if now.state.ended() {
                     break now;
                 }
                 thread::sleep(Duration::from_millis(50));
             };
+            eprintln!("{pass}: the details took {:.1} s", details.unwrap_or_default().as_secs_f64());
             bytes = end.bytes;
             eprintln!(
                 "{pass}: {:?} {}/{} photos, {} read, {} made, {} failed, {:.1} MB counted ({:.1} MB on disk) in {:.1} s",
@@ -1051,6 +1364,244 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(home);
+    }
+
+    /// Where the time goes, on real photos (`PHOTO_VIEWER_SPEED_DIR`, a
+    /// folder of large JPEGs the system has not read lately), each variant
+    /// on 40 photos of its own: reading at normal priority, in background
+    /// mode and with a low priority hint; decoding read photos on one
+    /// thread and on several; and reading and decoding as the preparer does
+    /// it now. The photos are only read.
+    #[test]
+    #[ignore = "reads a folder of real photos"]
+    fn where_the_time_goes() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_IO_PRIORITY_HINT_INFO, FileIoPriorityHintInfo, IoPriorityHintLow, SetFileInformationByHandle,
+        };
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END};
+        let Some(dir) = std::env::var_os("PHOTO_VIEWER_SPEED_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let mut photos: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jpg")))
+            .collect();
+        photos.sort();
+        // Which five sets of 40: a second run takes others, not read yet.
+        let base: usize = std::env::var("PHOTO_VIEWER_SPEED_SET").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
+        let set = |index: usize| photos[(base + index) * 60..(base + index) * 60 + 40].to_vec();
+        let report = |what: &str, paths: &[PathBuf], took: Duration| {
+            let mb = paths.iter().map(|path| size(path)).sum::<u64>() as f64 / 1e6;
+            let seconds = took.as_secs_f64();
+            eprintln!(
+                "{what:<44} {:>3} photos {:>6.0} MB {:>6.2} s {:>6.1} MB/s {:>6.1} photos/s {:>6.1} ms/photo",
+                paths.len(),
+                mb,
+                seconds,
+                mb / seconds,
+                paths.len() as f64 / seconds,
+                seconds * 1000. / paths.len() as f64
+            );
+        };
+        let timed = |paths: &[PathBuf], each: &dyn Fn(&Path)| {
+            let started = Instant::now();
+            paths.iter().for_each(|path| each(path));
+            started.elapsed()
+        };
+        let read = |path: &Path| {
+            std::hint::black_box(fs::read(path).unwrap());
+        };
+        let thumbnail = |path: &Path| {
+            std::hint::black_box(decode::decode(path, Some(THUMBNAIL_EDGE), false).unwrap());
+        };
+        let background = |on: bool| {
+            let mode = if on { THREAD_MODE_BACKGROUND_BEGIN } else { THREAD_MODE_BACKGROUND_END };
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), mode) };
+        };
+
+        let normal = set(0);
+        report("read, normal priority", &normal, timed(&normal, &read));
+        let quiet = set(1);
+        background(true);
+        report("read, background mode", &quiet, timed(&quiet, &read));
+        background(false);
+        let low = set(2);
+        let took = timed(&low, &|path| {
+            let mut file = fs::File::open(path).unwrap();
+            let hint = FILE_IO_PRIORITY_HINT_INFO { PriorityHint: IoPriorityHintLow };
+            let hinted = unsafe {
+                SetFileInformationByHandle(
+                    HANDLE(file.as_raw_handle()),
+                    FileIoPriorityHintInfo,
+                    std::ptr::from_ref(&hint).cast(),
+                    std::mem::size_of::<FILE_IO_PRIORITY_HINT_INFO>() as u32,
+                )
+            };
+            if let Err(error) = hinted {
+                eprintln!("no hint: {error}");
+            }
+            let mut bytes = Vec::with_capacity(size(path) as usize);
+            file.read_to_end(&mut bytes).unwrap();
+            std::hint::black_box(bytes);
+        });
+        report("read, low priority hint", &low, took);
+
+        // Read now: decoding alone.
+        report("decode read photos, 1 thread", &normal, timed(&normal, &thumbnail));
+        let both: Vec<PathBuf> = normal.iter().chain(&low).cloned().collect();
+        for threads in [4, 8, 16] {
+            let next = AtomicUsize::new(0);
+            let started = Instant::now();
+            thread::scope(|scope| {
+                for _ in 0..threads {
+                    scope.spawn(|| {
+                        while let Some(path) = both.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            thumbnail(path);
+                        }
+                    });
+                }
+            });
+            report(&format!("decode read photos, {threads} threads"), &both, started.elapsed());
+        }
+
+        // As the preparer does it now, and the same at normal priority.
+        let now = set(3);
+        background(true);
+        report("read and decode, background mode (now)", &now, timed(&now, &thumbnail));
+        background(false);
+        let plain = set(4);
+        report("read and decode, normal priority", &plain, timed(&plain, &thumbnail));
+    }
+
+    /// The same for the details (`records::run`, the files' part included):
+    /// 80 photos each at normal priority, in background mode, and split
+    /// over 4 and 8 threads.
+    #[test]
+    #[ignore = "reads a folder of real photos"]
+    fn where_the_details_time_goes() {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END};
+        let Some(dir) = std::env::var_os("PHOTO_VIEWER_SPEED_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let mut photos: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jpg")))
+            .collect();
+        photos.sort();
+        let set = |index: usize| photos[index * 100..index * 100 + 80].to_vec();
+        let details = |paths: Vec<PathBuf>| {
+            let jobs = paths.into_iter().map(|path| Job { path, known: None }).collect();
+            records::run(jobs, true, || true, |found, _| {
+                std::hint::black_box(found);
+                true
+            });
+        };
+        let report = |what: &str, count: usize, took: Duration| {
+            let seconds = took.as_secs_f64();
+            eprintln!("{what:<36} {count:>3} photos {seconds:>6.2} s {:>6.1} photos/s {:>6.1} ms/photo", count as f64 / seconds, seconds * 1000. / count as f64);
+        };
+        let started = Instant::now();
+        details(set(0));
+        report("details, normal priority", 80, started.elapsed());
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+        let started = Instant::now();
+        details(set(1));
+        report("details, background mode", 80, started.elapsed());
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+        for (index, threads) in [(2, 4), (3, 8)] {
+            let paths = set(index);
+            let started = Instant::now();
+            thread::scope(|scope| {
+                for part in paths.chunks(paths.len().div_ceil(threads)) {
+                    scope.spawn(|| details(part.to_vec()));
+                }
+            });
+            report(&format!("details, {threads} threads"), 80, started.elapsed());
+        }
+    }
+
+    /// How much reading ahead slows the program's own loading from the same
+    /// disk (`PHOTO_VIEWER_SPEED_DIR`, at least 900 photos the system has not
+    /// read whole lately): 25 thumbnails made the program's way (Windows'
+    /// decoder reading the file, normal priority) alone, beside a reader with
+    /// the low priority hint, and beside a reader in background mode (with
+    /// normal memory priority, so that what it reads stays in the cache).
+    #[test]
+    #[ignore = "reads a folder of real photos"]
+    fn reading_ahead_beside_the_program() {
+        use std::sync::atomic::AtomicU64;
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL, SetThreadInformation, SetThreadPriority,
+            THREAD_MODE_BACKGROUND_BEGIN, ThreadMemoryPriority,
+        };
+        let Some(dir) = std::env::var_os("PHOTO_VIEWER_SPEED_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let mut photos: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jpg")))
+            .collect();
+        photos.sort();
+        let program = |paths: &[PathBuf]| {
+            let started = Instant::now();
+            for path in paths {
+                std::hint::black_box(decode::decode(path, Some(THUMBNAIL_EDGE), false).unwrap());
+            }
+            started.elapsed().as_secs_f64() * 1000. / paths.len() as f64
+        };
+        let beside = |reader: &[PathBuf], background: bool, own: &[PathBuf]| {
+            let (done, bytes) = (AtomicBool::new(false), AtomicU64::new(0));
+            thread::scope(|scope| {
+                let reading = scope.spawn(|| {
+                    if background {
+                        let normal = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_NORMAL };
+                        unsafe {
+                            let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+                            let _ = SetThreadInformation(
+                                GetCurrentThread(),
+                                ThreadMemoryPriority,
+                                std::ptr::from_ref(&normal).cast(),
+                                std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+                            );
+                        }
+                    } else {
+                        below_normal();
+                    }
+                    let mut piece = vec![0; READ_PIECE];
+                    let started = Instant::now();
+                    for path in reader {
+                        if done.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if background {
+                            let mut file = fs::File::open(path).unwrap();
+                            while !done.load(Ordering::Relaxed) && matches!(file.read(&mut piece), Ok(read) if read > 0) {}
+                        } else {
+                            read_whole(path, &mut piece, &|| !done.load(Ordering::Relaxed));
+                        }
+                        bytes.fetch_add(size(path), Ordering::Relaxed);
+                    }
+                    bytes.load(Ordering::Relaxed) as f64 / 1e6 / started.elapsed().as_secs_f64()
+                });
+                thread::sleep(Duration::from_millis(300));
+                let own = program(own);
+                done.store(true, Ordering::Relaxed);
+                (own, reading.join().unwrap())
+            })
+        };
+        eprintln!("the program's thumbnails alone:              {:6.1} ms/photo", program(&photos[400..425]));
+        let (own, reader) = beside(&photos[500..700], false, &photos[425..450]);
+        eprintln!("beside a reader with the low hint:           {own:6.1} ms/photo; the reader {reader:5.1} MB/s");
+        let (own, reader) = beside(&photos[700..900], true, &photos[450..475]);
+        eprintln!("beside a reader in background mode:          {own:6.1} ms/photo; the reader {reader:5.1} MB/s");
     }
 
     #[test]

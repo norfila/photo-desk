@@ -40,6 +40,12 @@ pub(super) const FIRST_TRIM: Duration = Duration::from_secs(15);
 /// How often the app looks again whether the preparer may go on, while it
 /// waits and nothing else draws a frame.
 const PAUSE_LOOK: Duration = Duration::from_millis(500);
+/// The share of the preparer's ring the details take: on a hard disk
+/// they are read about six times as fast as the thumbnails are made.
+const DETAILS_SHARE: f32 = 0.15;
+/// How long the preparer keeps waiting after the app was last busy:
+/// flipping through photos loads one after another, with short breaks.
+const QUIET_AFTER: Duration = Duration::from_millis(1500);
 /// How often the line under the tree is redrawn while the preparer works.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
@@ -82,13 +88,18 @@ impl Upkeep {
                         Finished::Removed
                     }
                     Chore::Empty { open } => {
-                        // What crashed the program stays passed over.
-                        let passed = store.join(prepare::PASSED_OVER);
-                        let kept = fs::read(&passed).ok();
+                        // What crashed the program, or may have, stays known.
+                        let lists = prepare::KEPT_LISTS.map(|name| {
+                            let list = store.join(name);
+                            let kept = fs::read(&list).ok();
+                            (list, kept)
+                        });
                         let mut freed = store_keeper::empty(&store);
-                        if let Some(kept) = kept.filter(|_| !passed.exists()) {
-                            if library::atomic_write(&passed, &kept).is_ok() {
-                                freed = freed.saturating_sub(kept.len() as u64);
+                        for (list, kept) in lists {
+                            if let Some(kept) = kept.filter(|_| !list.exists()) {
+                                if library::atomic_write(&list, &kept).is_ok() {
+                                    freed = freed.saturating_sub(kept.len() as u64);
+                                }
                             }
                         }
                         for folder in &open {
@@ -179,11 +190,15 @@ impl PhotoApp {
         }
         if self.preparer.as_ref().is_some_and(|preparer| !preparer.progress().state.ended()) {
             // It waits while what the user looks at is listed, loading or
-            // being read.
-            let busy = self.loader.busy() || self.record_pass || self.scan_done != self.scan_token;
+            // being read, and a moment after.
+            let now = Instant::now();
+            if self.loader.busy() || self.record_pass || self.scan_done != self.scan_token {
+                self.prepare_quiet_from = now + QUIET_AFTER;
+            }
+            let busy = now < self.prepare_quiet_from;
             self.prepare_shared.pause.store(busy, Ordering::Relaxed);
             if busy {
-                self.ctx.request_repaint_after(PAUSE_LOOK);
+                self.ctx.request_repaint_after((self.prepare_quiet_from - now).min(PAUSE_LOOK));
             }
         }
     }
@@ -257,10 +272,11 @@ impl PhotoApp {
             files: self.files_writable || self.reads_files,
             bytes_now: bytes,
             budget: store_keeper::PREPARE_UP_TO,
+            threads: prepare::decoders(),
         };
         let (ctx, shown) = (self.ctx.clone(), self.prepare_shown.clone());
         let notify = move || {
-            // Only for the line under the tree: a hidden tree costs no frames.
+            // Only for the ring beside the tree's title: a hidden tree costs no frames.
             if shown.load(Ordering::Relaxed) {
                 ctx.request_repaint_after(PROGRESS_EVERY);
             }
@@ -279,9 +295,11 @@ impl PhotoApp {
             preparer.finish(Duration::from_millis(500));
         }
     }
-    /// The line under the folder tree while the preparer works, or after it
-    /// stopped because the store is full.
-    pub(super) fn prepare_line(&self) -> Option<String> {
+    /// What the ring beside the folder tree's title shows while the preparer
+    /// works, or after it stopped because the store is full, with its
+    /// tooltip's first line.
+    pub(super) fn prepare_status(&self) -> Option<(controls::Ring, String)> {
+        use controls::Ring;
         let progress = match &self.preparer {
             Some(preparer) => preparer.progress(),
             None => self.prepare_sample.clone()?,
@@ -289,18 +307,22 @@ impl PhotoApp {
         let count = |key: &str| {
             tf(key, &[("done", &lang::count(progress.done.min(progress.total))), ("total", &lang::count(progress.total))])
         };
+        // One sweep for both phases, the details first: reading them takes
+        // about a sixth of the time making the thumbnails takes.
+        let part = progress.done.min(progress.total) as f32 / progress.total.max(1) as f32;
         let full = self.upkeep.as_ref().is_some_and(|upkeep| upkeep.full);
-        let line = match (progress.state, progress.phase) {
-            (State::Full, _) => t("folders.prepare_full").to_owned(),
-            (State::Stopped, _) if full => t("folders.prepare_full").to_owned(),
+        let (line, share) = match (progress.state, progress.phase) {
+            (State::Full, _) => return Some((Ring::Halted, t("folders.prepare_full").to_owned())),
+            (State::Stopped, _) if full => return Some((Ring::Halted, t("folders.prepare_full").to_owned())),
             (state, _) if state.ended() => return None,
-            (State::Listing, _) => t("folders.prepare_listing").to_owned(),
-            (_, Phase::Records) => count("folders.prepare_details"),
-            (_, Phase::Thumbnails) => count("folders.prepare_thumbnails"),
+            // How many photos there are is known once they are listed.
+            (State::Listing, _) | (_, Phase::Records) if progress.total == 0 => (t("folders.prepare_listing").to_owned(), None),
+            (_, Phase::Records) => (count("folders.prepare_details"), Some(DETAILS_SHARE * part)),
+            (_, Phase::Thumbnails) => (count("folders.prepare_thumbnails"), Some(DETAILS_SHARE + (1. - DETAILS_SHARE) * part)),
         };
         Some(match progress.state {
-            State::Paused => format!("{line} · {}", t("folders.prepare_paused")),
-            _ => line,
+            State::Paused => (Ring::Waiting(share), format!("{line} · {}", t("folders.prepare_paused"))),
+            _ => (Ring::Working(share), line),
         })
     }
 }

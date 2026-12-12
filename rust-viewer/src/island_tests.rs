@@ -4219,3 +4219,75 @@ fn the_keywords_tab_does_not_widen_the_panel() {
     }
     assert!(edges.windows(2).all(|pair| pair[0] == pair[1]), "the panel's left edge moved: {edges:?}");
 }
+
+/// The background preparing shows as a ring beside the tree's title, level
+/// with it; resting the pointer on it tells how many photos are done. While
+/// nothing is prepared there is no ring.
+#[test]
+fn the_preparing_is_a_ring_beside_the_tree_title_with_the_count_on_hover() {
+    let mut app = folder_view();
+    app.capture_sample_folders();
+    frame(&mut app, 1280., 0., vec![]);
+    let shown = frame(&mut app, 1280., 0.1, vec![]);
+    let title = find_text(&shown, "Folders").expect("the tree's title");
+    let ring = app.folders.ring_at.expect("the ring");
+    assert!((ring.y - title.center().y).abs() < 1.5, "title at {}, ring at {}", title.center().y, ring.y);
+    assert!(ring.x > title.right() && ring.x < title.right() + 24., "title ends at {}, ring at {}", title.right(), ring.x);
+    assert!(find_text_starting(&shown, "Making thumbnails").is_none(), "no line under the tree");
+
+    let mut time = 0.2;
+    frame(&mut app, 1280., time, vec![Event::PointerMoved(ring)]);
+    let tip = loop {
+        time += 0.1;
+        let output = frame(&mut app, 1280., time, vec![]);
+        if let Some(tip) = find_text_starting(&output, "Making thumbnails: 1,284 of 3,907 photos\n") {
+            break tip;
+        }
+        assert!(time < 3., "no tooltip with the count");
+    };
+    assert!(tip.top() > ring.y, "the tooltip opens below the ring");
+
+    app.prepare_sample = None;
+    frame(&mut app, 1280., time + 0.1, vec![Event::PointerGone]);
+    assert_eq!(app.folders.ring_at, None, "no ring while nothing is prepared");
+}
+
+/// The ring and its tooltip's first line for this progress of the preparer.
+fn ring_for(app: &mut PhotoApp, state: crate::prepare::State, phase: crate::prepare::Phase, done: usize, total: usize) -> Option<(controls::Ring, String)> {
+    app.prepare_sample = Some(crate::prepare::Progress { state, phase, done, total, ..Default::default() });
+    app.prepare_status()
+}
+
+/// The ring is one sweep over both steps, the details first; it greys
+/// while the preparer waits, warns when the store is full, and is gone
+/// once the work is done.
+#[test]
+fn the_ring_follows_the_preparer_through_its_states() {
+    use crate::prepare::{Phase, State};
+    use controls::Ring;
+    let mut app = folder_view();
+    let share = |found: Option<(Ring, String)>| match found {
+        Some((Ring::Working(share) | Ring::Waiting(share), _)) => share,
+        other => panic!("no share in {other:?}"),
+    };
+    let close = |share: Option<f32>, expected: f32| share.is_some_and(|share| (share - expected).abs() < 1e-6);
+
+    let listing = ring_for(&mut app, State::Listing, Phase::Records, 0, 0);
+    assert_eq!(listing, Some((Ring::Working(None), "Looking for photos in the tree's folders".into())));
+    let waiting = ring_for(&mut app, State::Paused, Phase::Records, 0, 0);
+    assert_eq!(waiting, Some((Ring::Waiting(None), "Looking for photos in the tree's folders · paused while photos load".into())));
+
+    let details = ring_for(&mut app, State::Preparing, Phase::Records, 50, 100);
+    assert_eq!(details.as_ref().map(|(_, line)| line.as_str()), Some("Reading details: 50 of 100 photos"));
+    assert!(close(share(details), 0.075));
+    assert!(close(share(ring_for(&mut app, State::Preparing, Phase::Records, 100, 100)), 0.15));
+    assert!(close(share(ring_for(&mut app, State::Preparing, Phase::Thumbnails, 0, 100)), 0.15), "no jump between the steps");
+    assert!(close(share(ring_for(&mut app, State::Preparing, Phase::Thumbnails, 50, 100)), 0.575));
+    assert!(close(share(ring_for(&mut app, State::Preparing, Phase::Thumbnails, 100, 100)), 1.));
+
+    let paused = ring_for(&mut app, State::Paused, Phase::Thumbnails, 50, 100);
+    assert!(matches!(paused, Some((Ring::Waiting(Some(_)), ref line)) if line == "Making thumbnails: 50 of 100 photos · paused while photos load"), "{paused:?}");
+    let full = ring_for(&mut app, State::Full, Phase::Thumbnails, 50, 100);
+    assert_eq!(full, Some((Ring::Halted, "The store is full (1 GB): no more photos are prepared.".into())));
+    assert_eq!(ring_for(&mut app, State::Done, Phase::Thumbnails, 100, 100), None);
+}

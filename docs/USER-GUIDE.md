@@ -248,9 +248,10 @@ folders in **File**. As with every way of opening a folder, the filter is cleare
 The photos of the folders in the tree, and of every folder inside them, are prepared
 in the background, so that they open at once: first their details (for the filter,
 sorting and the map), then their thumbnails. This starts shortly after Photo viewer
-does, and a line under the tree shows how far it has come. It pauses while photos you
-look at are listed or loading and carries on where it stopped after a restart; photos
-prepared before are only checked for changes. A photo that made Photo viewer close
+does; the small ring beside **Folders** fills as it goes, and resting the pointer on it
+shows how many photos are done. It pauses while photos you look at are listed or
+loading (the ring then turns grey) and carries on where it stopped after a restart;
+photos prepared before are only checked for changes. A photo that made Photo viewer close
 while it was being prepared is left out from then on; it is still read when you open
 it. **Remove from the tree** also deletes what was kept for that folder, except what
 another folder in the tree still covers and what is on screen.
@@ -763,7 +764,7 @@ photo is unchanged; a rating, keywords or a position that Photo viewer writes in
 photo keep its thumbnail. Deleting that folder is safe: both are then made again. It
 holds at most 1 GB, about 35 KB per photo: when it is full, what was used least
 recently goes first, folders outside the tree before those in it, and the preparing in
-the background stops. **Preferences → Files** shows its size and can empty it; the
+the background stops (the ring beside **Folders** shows an exclamation mark). **Preferences → Files** shows its size and can empty it; the
 preparing then rests until Photo viewer starts again.
 
 Native preferences and filter presets are stored in
