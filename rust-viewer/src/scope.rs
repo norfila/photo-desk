@@ -81,14 +81,13 @@ impl PhotoApp {
     pub(super) fn tones_switch(&mut self, ui: &mut egui::Ui) -> bool {
         let wheel = self.settings.preferences.tones == "wheel";
         let mut choose = None;
+        let segments = [
+            Segment { key: "tones-histogram", icon: None, label: t("info.histogram_short"), hint: None },
+            Segment { key: "tones-wheel", icon: None, label: t("info.wheel"), hint: Some(t("info.wheel_hint").to_owned()) },
+        ];
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            if island_text(ui, "tones-histogram", t("info.histogram_short"), 80., !wheel).clicked() {
-                choose = Some("histogram");
-            }
-            if island_text(ui, "tones-wheel", t("info.wheel"), 90., wheel).on_hover_text(t("info.wheel_hint")).clicked() {
-                choose = Some("wheel");
-            }
+            ui.spacing_mut().item_spacing.x = 0.;
+            choose = segmented(ui, &segments, Some(usize::from(wheel)), true, pal().well).map(|index| ["histogram", "wheel"][index]);
         });
         ui.add_space(4.);
         if let Some(tones) = choose.filter(|tones| *tones != self.settings.preferences.tones) {

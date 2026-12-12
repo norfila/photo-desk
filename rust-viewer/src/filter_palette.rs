@@ -33,7 +33,7 @@ fn row(ui: &mut egui::Ui, label: &str, detail: &str, highlighted: bool, accent: 
     } else if response.hovered() {
         ui.painter().rect_filled(rect, 6., pal().tint(12));
     }
-    let detail_galley = ui.painter().layout_no_wrap(detail.to_owned(), FontId::proportional(11.), pal().muted);
+    let detail_galley = ui.painter().layout_no_wrap(detail.to_owned(), FontId::proportional(theme::TINY), pal().muted);
     let mut job = egui::text::LayoutJob::simple_singleline(
         label.to_owned(),
         FontId::proportional(13.),
@@ -384,7 +384,7 @@ impl PhotoApp {
                         self.fui.focus_query = true;
                     }
                 }
-                let count_galley = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(11.), pal().muted);
+                let count_galley = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(theme::TINY), pal().muted);
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.fui.query)
                         .id(Id::unique(QUERY_ID))
@@ -394,7 +394,7 @@ impl PhotoApp {
                         .desired_width(ui.available_width() - count_galley.size().x - 16.),
                 );
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(count).size(11.).color(pal().muted));
+                    ui.label(RichText::new(count).size(theme::SMALL).color(pal().muted));
                 });
                 response
             })
@@ -427,7 +427,7 @@ impl PhotoApp {
             return;
         }
         if items.is_empty() {
-            ui.label(RichText::new(t("palette.nothing")).size(11.).color(pal().muted));
+            ui.label(RichText::new(t("palette.nothing")).size(theme::SMALL).color(pal().muted));
             return;
         }
         let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);

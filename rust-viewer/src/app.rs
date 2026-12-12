@@ -10,8 +10,8 @@ use crate::{
     loading::{Loader, Stage},
     metadata::metadata_sections,
     persistence::SettingsStore,
-    platform,
-    review_xmp::{self, FileReview, Storage},
+    platform, record_store, records,
+    review_xmp::{self, Storage},
     selection::{Click, Selection},
     shortcuts::{self, Command, EditorResult, Keymap},
     transfer,
@@ -23,7 +23,7 @@ use eframe::egui::{
     TextureOptions, Vec2,
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -36,18 +36,24 @@ use std::{
 
 const FILE_POPUP: &str = "top-bar-file-menu";
 const VIEW_POPUP: &str = "top-bar-view-menu";
-const TOOLS_POPUP: &str = "top-bar-tools-menu";
+const EDIT_POPUP: &str = "top-bar-edit-menu";
+const PHOTOS_POPUP: &str = "top-bar-photos-menu";
+const HELP_POPUP: &str = "top-bar-help-menu";
 const BAR_ZOOM_POPUP: &str = "top-bar-zoom-menu";
 const ISLAND_ZOOM_POPUP: &str = "photo-island-zoom-menu";
-/// The room the top bar keeps for its right-hand controls: zoom, rotate,
+/// The room the top bar keeps for its right-hand controls: the zoom,
 /// information and fullscreen in the photo view, the last two elsewhere.
-const BAR_RIGHT_GROUP: (f32, f32) = (250., 90.);
+const BAR_RIGHT_GROUP: (f32, f32) = (150., 90.);
 /// The filmstrip's smallest and largest height, in points.
 const FILMSTRIP_HEIGHT: (f32, f32) = (120., 300.);
 /// The GPS badge on a filmstrip thumbnail: a square of this side, in points.
 const GPS_BADGE_SIZE: f32 = 16.;
-type ScanResult = (u64, Result<Vec<PathBuf>, String>, Option<PathBuf>);
-type MetaResult = (u64, PathBuf, Metadata);
+/// A folder scan's photos, with the records kept on disk for its folders not
+/// yet shown in this session.
+type ScanResult = (u64, Result<Vec<PathBuf>, String>, Option<PathBuf>, Vec<(PathBuf, Vec<record_store::Stored>)>);
+/// A record pass's answers: its token, the photos, and whether it is the
+/// pass's last batch.
+type RecordBatch = (u64, Vec<records::Found>, bool);
 type InformationResult = (PathBuf, Result<Metadata, String>);
 type ReviewJob = (PathBuf, review_xmp::Edit);
 /// What became of one rewrite of a photo.
@@ -63,7 +69,6 @@ struct ReviewWritten {
     /// now says, whether the write worked or not.
     metadata: Option<Metadata>,
 }
-type ReviewImport = (u64, Vec<(PathBuf, FileReview, crate::keywords::KeywordSet)>, bool);
 /// A part of an edit that could not be written: which, the message, and
 /// why it was refused if it was.
 struct WriteFailure {
@@ -143,12 +148,28 @@ pub struct PhotoApp {
     slide_due: Instant,
     filter: PhotoFilter,
     dialogs: Dialogs,
+    /// The details of every photo read this session (see `records`).
     metadata: HashMap<PathBuf, Metadata>,
+    /// When each photo was read and the rating its file holds; with
+    /// `metadata` and the keywords, the session's record of the photo.
+    records: HashMap<PathBuf, records::Known>,
+    /// Photo folders whose records kept on disk were taken in this session
+    /// (also those that had none). Only these are written back, so a file
+    /// never loses records it held.
+    record_folders: HashSet<PathBuf>,
+    /// Folders with records read since their file was written.
+    records_unsaved: BTreeSet<PathBuf>,
+    record_writer: Option<record_store::Writer>,
+    /// The token of the newest record pass.
     meta_token: Arc<AtomicU64>,
-    meta_tx: Sender<MetaResult>,
-    meta_rx: Receiver<MetaResult>,
+    meta_tx: Sender<RecordBatch>,
+    meta_rx: Receiver<RecordBatch>,
+    /// Of the photos the newest pass reads that had no record, how many
+    /// there are and how many are read.
     meta_total: usize,
     meta_done: usize,
+    /// The newest record pass has not answered every photo yet.
+    record_pass: bool,
     scan_tx: Sender<ScanResult>,
     scan_rx: Receiver<ScanResult>,
     scan_token: u64,
@@ -157,6 +178,9 @@ pub struct PhotoApp {
     message_until: Instant,
     error: String,
     help: bool,
+    /// The About window, and the app's icon in it once it has been shown.
+    about: bool,
+    about_icon: Option<egui::TextureHandle>,
     capture: Option<Capture>,
     first_painted: Option<f64>,
     measurement: Option<crate::measurement::Measurement>,
@@ -174,9 +198,6 @@ pub struct PhotoApp {
     reads_files: bool,
     review_writer: Sender<ReviewJob>,
     review_written: Receiver<ReviewWritten>,
-    review_import_token: Arc<AtomicU64>,
-    review_import_tx: Sender<ReviewImport>,
-    review_import_rx: Receiver<ReviewImport>,
     review_import_changed: bool,
     /// Ratings saved in the folder's photos are being read.
     review_import_running: bool,
@@ -346,7 +367,6 @@ impl PhotoApp {
                     }
                 }
             });
-        let (review_import_tx, review_import_rx) = mpsc::channel();
         let (transfer_tx, transfer_rx) = mpsc::channel();
         crate::decode::RAW_DEVELOP.store(
             settings.preferences.raw_develop,
@@ -363,9 +383,6 @@ impl PhotoApp {
             reads_files: false,
             review_writer,
             review_written,
-            review_import_token: Arc::new(AtomicU64::new(0)),
-            review_import_tx,
-            review_import_rx,
             review_import_changed: false,
             review_import_running: false,
             last_step: 1,
@@ -406,7 +423,16 @@ impl PhotoApp {
             close_after_writing: false,
             ctx: ctx.clone(),
             title_bar: None,
-            loader: Loader::new(ctx),
+            loader: {
+                let loader = Loader::new(ctx);
+                // Beside the settings, as the records. Not in the app's
+                // tests: they decode throwaway photos in folders they delete,
+                // and a thumbnail being written would race with that.
+                if let Some(folder) = settings.path.parent().filter(|_| !cfg!(test)) {
+                    loader.keep_thumbnails_in(folder.join("store"));
+                }
+                loader
+            },
             settings,
             reviews,
             paths: Vec::new(),
@@ -456,11 +482,16 @@ impl PhotoApp {
             filter: PhotoFilter::default(),
             dialogs: Dialogs::default(),
             metadata: HashMap::new(),
+            records: HashMap::new(),
+            record_folders: HashSet::new(),
+            records_unsaved: BTreeSet::new(),
+            record_writer: None,
             meta_token: Arc::new(AtomicU64::new(0)),
             meta_tx,
             meta_rx,
             meta_total: 0,
             meta_done: 0,
+            record_pass: false,
             scan_tx,
             scan_rx,
             scan_token: 0,
@@ -469,6 +500,8 @@ impl PhotoApp {
             message_until: now,
             error: String::new(),
             help: false,
+            about: false,
+            about_icon: None,
             capture,
             first_painted: None,
             measurement: None,
@@ -565,6 +598,8 @@ impl PhotoApp {
         self.meta_token.fetch_add(1, Ordering::Relaxed);
         self.meta_total = 0;
         self.meta_done = 0;
+        self.record_pass = false;
+        self.review_import_running = false;
         self.scan_token += 1;
         let first = paths[0].clone();
         let selected = if first.is_file() && library::is_image(&first) {
@@ -626,6 +661,7 @@ impl PhotoApp {
         // switched off. A photo comes with those beside it.
         let inside = self.settings.browsing.subfolders;
         let (chosen, left_out) = (self.folders.chosen.clone(), self.folders.left_out.clone());
+        let (store, known) = (self.record_store_dir(), self.record_folders.clone());
         thread::spawn(move || {
             let result = (|| {
                 let mut files = Vec::new();
@@ -655,7 +691,11 @@ impl PhotoApp {
                 }
                 Ok(files)
             })();
-            let _ = tx.send((token, result, selected));
+            let stored = match (&result, &store) {
+                (Ok(files), Some(store)) => record_store::load_folders(store, files, &known),
+                _ => Vec::new(),
+            };
+            let _ = tx.send((token, result, selected, stored));
             context.request_repaint();
         });
     }
@@ -869,6 +909,7 @@ impl PhotoApp {
             // The panel re-reads the file so its XMP section shows the new values.
             if matches!(written.storage, Some(Storage::Embedded | Storage::Sidecar)) {
                 self.information_cache.remove(&path);
+                self.records.remove(&path);
             }
             // The window stays when something could not be written.
             self.close_after_writing &= written.failures.is_empty();
@@ -890,69 +931,38 @@ impl PhotoApp {
             self.positions_changed();
         }
         self.poll_keyword_folder();
-        while let Ok((token, found, done)) = self.review_import_rx.try_recv() {
-            if token != self.review_import_token.load(Ordering::Relaxed) {
-                continue;
-            }
-            for (path, review, keywords) in found {
-                if !review.is_empty() {
-                    self.review_import_changed |=
-                        self.reviews
-                            .merge_from_file(&path, review.rating, review.flag);
-                }
-                self.keywords_read(path, keywords);
-            }
-            if done {
-                self.review_import_running = false;
-                if self.sort_key() == sorting::SortKey::Rating {
-                    self.sort_data_read();
-                }
-            }
-            if done && std::mem::take(&mut self.review_import_changed) {
-                if let Err(error) = self.reviews.persist() {
-                    self.notice(tf("notice.import_failed", &[("error", &error.to_string())]));
-                }
-                if self.filter.active() {
-                    self.apply_filter(None);
-                }
-            }
-        }
         while let Ok(paths) = self.ipc_rx.try_recv() {
             if !paths.is_empty() {
                 self.open_paths(paths, true);
             }
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        while let Ok((token, result, preferred)) = self.scan_rx.try_recv() {
+        while let Ok((token, result, preferred, stored)) = self.scan_rx.try_recv() {
             if token != self.scan_token {
                 continue;
             }
+            self.take_stored_records(stored);
             match result {
                 Ok(paths) if !paths.is_empty() => {
                     self.paths = paths;
                     self.sort_folder_changed();
+                    // What the photos hold, before the order asks for it:
+                    // read for photos new to this session or changed since.
+                    self.read_folder_records();
                     // The folder is read in order of name.
                     if self.sort_key() != sorting::SortKey::Name || self.settings.browsing.descending {
                         self.order_paths();
                     }
-                    // Keep the metadata index to this folder's photos.
-                    let current: HashSet<&PathBuf> = self.paths.iter().collect();
-                    self.metadata.retain(|path, _| current.contains(path));
                     self.facets_dirty = true;
                     self.apply_filter(preferred);
                     self.keywords_folder_changed();
-                    self.import_file_reviews();
                     // Ratings from the files may still change the order.
                     self.sorting.waiting |= self.sort_key() == sorting::SortKey::Rating && self.review_import_running;
-                    if self.fui.palette_open || self.fui.editing.is_some() || self.settings.preferences.gps_markers {
-                        self.ensure_index();
-                    }
                 }
                 Ok(_) => {
                     self.clear_selection();
                     self.paths.clear();
                     self.visible.clear();
-                    self.metadata.clear();
                     self.facets_dirty = true;
                     self.empty_folder = true;
                     // In the tree, a folder that only holds other folders
@@ -999,15 +1009,25 @@ impl PhotoApp {
                 }
             }
         }
-        let mut changed = false;
-        while let Ok((generation, path, data)) = self.meta_rx.try_recv() {
-            self.metadata.insert(path, data);
-            self.positions_rev += 1;
-            self.facets_dirty = true;
-            if generation == self.meta_token.load(Ordering::Relaxed) {
-                self.meta_done += 1;
+        let (mut changed, mut pass_done) = (false, false);
+        while let Ok((token, found, last)) = self.meta_rx.try_recv() {
+            // A pass that a newer one replaced still fills the records; only
+            // the newest one counts.
+            let newest = token == self.meta_token.load(Ordering::Relaxed);
+            let read = found.iter().any(|found| matches!(found.answer, records::Answer::Read { .. }));
+            for found in found {
+                if newest && found.counted {
+                    self.meta_done += 1;
+                    changed = true;
+                }
+                self.record_found(found);
+            }
+            if read {
+                self.positions_rev += 1;
+                self.facets_dirty = true;
                 changed = true;
             }
+            pass_done |= newest && last;
         }
         if changed && self.filter.needs_metadata() {
             self.apply_filter(None);
@@ -1015,6 +1035,24 @@ impl PhotoApp {
         if changed && self.meta_done >= self.meta_total && self.sort_key() == sorting::SortKey::Captured {
             self.sort_data_read();
         }
+        if pass_done {
+            self.record_pass = false;
+            self.review_import_running = false;
+            if self.sort_key() == sorting::SortKey::Rating {
+                self.sort_data_read();
+            }
+        }
+        // Ratings taken from the files are saved once no pass is under way,
+        // also those a replaced pass took in.
+        if !self.record_pass && std::mem::take(&mut self.review_import_changed) {
+            if let Err(error) = self.reviews.persist() {
+                self.notice(tf("notice.import_failed", &[("error", &error.to_string())]));
+            }
+            if self.filter.active() {
+                self.apply_filter(None);
+            }
+        }
+        self.save_records_step();
         self.poll_sorting();
         self.poll_folders();
         if self.preview_due.is_some_and(|t| Instant::now() >= t) {
@@ -1168,11 +1206,12 @@ impl PhotoApp {
             self.fui.held = Some(path.to_path_buf());
         }
     }
-    /// Read the metadata of every photo in the folder in the background, once,
-    /// for metadata rules and the Filter panel's suggestions. Photos appear in
-    /// filtered results as they are read.
+    /// Make sure the details of every photo in the folder are read or being
+    /// read, for metadata rules, the Filter panel's suggestions, the map and
+    /// sorting. Opening a folder reads them; this reads photos that came
+    /// into it since. Cheap when nothing is missing: drawing code calls it.
     fn ensure_index(&mut self) {
-        if self.meta_done < self.meta_total {
+        if self.record_pass || self.meta_done < self.meta_total {
             return;
         }
         let missing: Vec<_> = self
@@ -1181,29 +1220,173 @@ impl PhotoApp {
             .filter(|p| !self.metadata.contains_key(*p))
             .cloned()
             .collect();
-        if missing.is_empty() {
+        if !missing.is_empty() {
+            self.read_records(missing);
+        }
+    }
+    /// Read what the folder's photos hold: each photo once per session, and
+    /// again only when it or its sidecar changed since.
+    fn read_folder_records(&mut self) {
+        self.read_records(self.paths.clone());
+    }
+    /// A record pass over `paths`, in the background, replacing any pass
+    /// that is under way. Photos with a complete record are only checked
+    /// for changes.
+    fn read_records(&mut self, paths: Vec<PathBuf>) {
+        let token = self.meta_token.fetch_add(1, Ordering::Relaxed) + 1;
+        // Tests and verification runs read the details, never the files'
+        // ratings and keywords.
+        let files = self.files_writable || self.reads_files;
+        let jobs: Vec<records::Job> =
+            paths.into_iter().map(|path| records::Job { known: self.record_stamp(&path, files), path }).collect();
+        self.meta_done = 0;
+        self.meta_total = jobs.iter().filter(|job| job.known.is_none()).count();
+        self.record_pass = !jobs.is_empty();
+        self.review_import_running =
+            files && jobs.iter().any(|job| review_xmp::storage(&job.path) != Storage::LibraryOnly);
+        if jobs.is_empty() {
             return;
         }
-        let generation = self.meta_token.fetch_add(1, Ordering::Relaxed) + 1;
-        self.meta_done = 0;
-        self.meta_total = missing.len();
         let epoch = self.meta_token.clone();
         let tx = self.meta_tx.clone();
         let ctx = self.ctx.clone();
-        let _ = thread::Builder::new()
-            .name("metadata-index".into())
-            .spawn(move || {
-                for path in missing {
-                    if epoch.load(Ordering::Relaxed) != generation {
-                        break;
-                    }
-                    let data = decode::read_metadata_full(&path).unwrap_or_default();
-                    if tx.send((generation, path, data)).is_err() {
-                        break;
-                    }
+        let started = thread::Builder::new().name("photo-records".into()).spawn(move || {
+            records::run(
+                jobs,
+                files,
+                || epoch.load(Ordering::Relaxed) == token,
+                |found, last| {
+                    let sent = tx.send((token, found, last)).is_ok();
                     ctx.request_repaint();
+                    sent
+                },
+            );
+        });
+        if started.is_err() {
+            (self.meta_total, self.record_pass, self.review_import_running) = (0, false, false);
+        }
+    }
+    /// The stamp a photo was read with, if its record has every part this
+    /// session reads; else `None`, and the photo is read.
+    fn record_stamp(&self, path: &Path, files: bool) -> Option<records::Stamp> {
+        let known = self.records.get(path)?;
+        let file_part = !files
+            || review_xmp::storage(path) == Storage::LibraryOnly
+            || (known.file.is_some() && self.kw.photos.contains_key(path));
+        (self.metadata.contains_key(path) && file_part).then_some(known.stamp)
+    }
+    /// One photo's answer from a record pass. A file's rating and flag join
+    /// the library while ratings are also written to the files, as every
+    /// pass did when it read them anew.
+    fn record_found(&mut self, found: records::Found) {
+        let records::Found { path, stamp, answer, .. } = found;
+        let file_review = match answer {
+            records::Answer::Unchanged => self.records.get(&path).and_then(|known| known.file.clone()),
+            records::Answer::Read { details, file } => {
+                self.metadata.insert(path.clone(), details);
+                let review = file.map(|(review, keywords)| {
+                    self.keywords_read(path.clone(), keywords);
+                    review
+                });
+                match stamp {
+                    Some(stamp) => {
+                        self.records.insert(path.clone(), records::Known { stamp, file: review.clone(), edited: false });
+                        if let Some(folder) = path.parent() {
+                            self.records_unsaved.insert(folder.to_path_buf());
+                        }
+                    }
+                    None => {
+                        self.records.remove(&path);
+                    }
                 }
-            });
+                review
+            }
+        };
+        if let Some(review) = file_review.filter(|review| !review.is_empty()) {
+            if self.settings.preferences.write_xmp {
+                self.review_import_changed |= self.reviews.merge_from_file(&path, review.rating, review.flag);
+            }
+        }
+    }
+    /// Where records are kept on disk: beside the settings, so tests and
+    /// verification runs keep theirs apart.
+    fn record_store_dir(&self) -> Option<PathBuf> {
+        Some(self.settings.path.parent()?.join("store"))
+    }
+    /// Records kept on disk for folders shown for the first time this
+    /// session. They are used as if read in this session: the pass that
+    /// follows reads only photos changed since. A photo already known keeps
+    /// what this session holds.
+    fn take_stored_records(&mut self, folders: Vec<(PathBuf, Vec<record_store::Stored>)>) {
+        let mut taken = false;
+        for (folder, photos) in folders {
+            self.record_folders.insert(folder);
+            for record_store::Stored { path, stamp, details, file } in photos {
+                if self.records.contains_key(&path) || self.metadata.contains_key(&path) {
+                    continue;
+                }
+                let review = file.map(|(review, keywords)| {
+                    self.keywords_read(path.clone(), keywords);
+                    review
+                });
+                self.metadata.insert(path.clone(), details);
+                self.records.insert(path, records::Known { stamp, file: review, edited: false });
+                taken = true;
+            }
+        }
+        if taken {
+            self.positions_rev += 1;
+            self.facets_dirty = true;
+        }
+    }
+    /// Writes the records of one folder that has some read since its file
+    /// was written: one folder per frame, once no pass is reading and no
+    /// rating or keyword is on its way into a file (keywords in memory are
+    /// taken back when writing them fails).
+    /// A folder whose file is not taken in yet (a photo read before the scan
+    /// that lists its folder ended) waits for it.
+    fn save_records_step(&mut self) {
+        if self.record_pass || self.writes_waiting.get() > 0 {
+            return;
+        }
+        let mut ready = self.records_unsaved.iter().filter(|folder| self.record_folders.contains(*folder));
+        if let Some(folder) = ready.next().cloned() {
+            let more = ready.next().is_some();
+            self.records_unsaved.remove(&folder);
+            self.save_folder_records(&folder);
+            if more {
+                self.ctx.request_repaint();
+            }
+        }
+    }
+    fn save_folder_records(&mut self, folder: &Path) {
+        let Some(store) = self.record_store_dir().filter(|_| self.record_folders.contains(folder)) else {
+            return;
+        };
+        let records = self.records.iter().filter(|(path, known)| path.parent() == Some(folder) && !known.edited).filter_map(|(path, known)| {
+            Some(record_store::Record {
+                path,
+                stamp: &known.stamp,
+                details: self.metadata.get(path)?,
+                file: known.file.as_ref().zip(self.kw.photos.get(path)),
+            })
+        });
+        if let Some(snapshot) = record_store::snapshot(&store, folder, records) {
+            self.record_writer.get_or_insert_with(record_store::Writer::start).send(snapshot);
+        }
+    }
+    /// Writes every folder's records not yet written and waits until they
+    /// are: the program is closing. Not while a rating or keyword is still on
+    /// its way into a file; those photos are read again next time.
+    fn finish_record_writes(&mut self) {
+        if self.writes_waiting.get() == 0 {
+            for folder in std::mem::take(&mut self.records_unsaved) {
+                self.save_folder_records(&folder);
+            }
+        }
+        if let Some(writer) = self.record_writer.take() {
+            writer.finish();
+        }
     }
     /// A running move is taking `path` away: a rating written now would land
     /// at its old place.
@@ -1215,30 +1398,55 @@ impl PhotoApp {
         moving
     }
     fn set_rating(&mut self, rating: u8) {
-        if let Some(p) = self.review_target().filter(|p| !self.moving(p)) {
-            let before = self.reviews.rating(&p);
-            match self.reviews.set_rating(&p, rating) {
-                Ok(()) => {
-                    if before != rating {
-                        self.write_review_to_file(&p);
-                    }
-                    self.review_changed(&p);
-                }
-                Err(e) => self.notice(tf("notice.rating_failed", &[("error", &e.to_string())])),
-            }
+        if let Some(photo) = self.review_target() {
+            self.rate_photos(&[photo], rating);
         }
     }
     fn set_flag(&mut self, flag: &str) {
-        if let Some(p) = self.review_target().filter(|p| !self.moving(p)) {
-            let before = self.reviews.flag(&p).to_owned();
-            match self.reviews.set_flag(&p, flag) {
+        if let Some(photo) = self.review_target() {
+            self.flag_photos(&[photo], flag);
+        }
+    }
+    /// Give `photos` one rating: the keys rate the photo in view, a menu
+    /// the photos it was opened for (the selection).
+    pub(super) fn rate_photos(&mut self, photos: &[PathBuf], rating: u8) {
+        for photo in photos {
+            if self.moving(photo) {
+                continue;
+            }
+            let before = self.reviews.rating(photo);
+            match self.reviews.set_rating(photo, rating) {
+                Ok(()) => {
+                    if before != rating {
+                        self.write_review_to_file(photo);
+                    }
+                    self.review_changed(photo);
+                }
+                Err(e) => {
+                    self.notice(tf("notice.rating_failed", &[("error", &e.to_string())]));
+                    return;
+                }
+            }
+        }
+    }
+    /// Give `photos` one flag, as `rate_photos` does a rating.
+    pub(super) fn flag_photos(&mut self, photos: &[PathBuf], flag: &str) {
+        for photo in photos {
+            if self.moving(photo) {
+                continue;
+            }
+            let before = self.reviews.flag(photo).to_owned();
+            match self.reviews.set_flag(photo, flag) {
                 Ok(()) => {
                     if before != flag {
-                        self.write_review_to_file(&p);
+                        self.write_review_to_file(photo);
                     }
-                    self.review_changed(&p);
+                    self.review_changed(photo);
                 }
-                Err(e) => self.notice(tf("notice.flag_failed", &[("error", &e.to_string())])),
+                Err(e) => {
+                    self.notice(tf("notice.flag_failed", &[("error", &e.to_string())]));
+                    return;
+                }
             }
         }
     }
@@ -1303,52 +1511,6 @@ impl PhotoApp {
             self.writes_waiting.set(self.writes_waiting.get() + 1);
             self.writer_active.set(Instant::now());
         }
-    }
-    /// Read ratings and flags already stored in the photos (for example by
-    /// Lightroom) so stars, filters, and the filmstrip reflect them.
-    fn import_file_reviews(&mut self) {
-        let token = self.review_import_token.fetch_add(1, Ordering::Relaxed) + 1;
-        if !self.files_writable && !self.reads_files {
-            return;
-        }
-        // Keywords are read in any case; ratings only while they are also
-        // written to the files.
-        let reviews = self.settings.preferences.write_xmp;
-        let paths: Vec<_> = self
-            .paths
-            .iter()
-            .filter(|p| review_xmp::storage(p) != Storage::LibraryOnly)
-            .cloned()
-            .collect();
-        if paths.is_empty() {
-            return;
-        }
-        self.review_import_running = true;
-        let epoch = self.review_import_token.clone();
-        let tx = self.review_import_tx.clone();
-        let ctx = self.ctx.clone();
-        let _ = thread::Builder::new()
-            .name("review-import".into())
-            .spawn(move || {
-                let chunks: Vec<_> = paths.chunks(48).collect();
-                let last = chunks.len().saturating_sub(1);
-                for (index, chunk) in chunks.into_iter().enumerate() {
-                    if epoch.load(Ordering::Relaxed) != token {
-                        return;
-                    }
-                    let found = chunk
-                        .iter()
-                        .map(|p| {
-                            let (review, keywords) = review_xmp::read_file_patiently(p).unwrap_or_default();
-                            (p.clone(), if reviews { review } else { FileReview::default() }, keywords)
-                        })
-                        .collect();
-                    if tx.send((token, found, index == last)).is_err() {
-                        return;
-                    }
-                    ctx.request_repaint();
-                }
-            });
     }
     fn export(&mut self) {
         if self.paths.is_empty() {
@@ -1437,6 +1599,9 @@ impl PhotoApp {
         let mut carried = false;
         for (from, to) in &report.done {
             carried |= self.reviews.carry(from, to, moving);
+            // A photo copied over another one is read again.
+            self.records.remove(to);
+            self.metadata.remove(to);
         }
         if carried {
             if let Err(error) = self.reviews.persist() {
@@ -1467,6 +1632,8 @@ impl PhotoApp {
             self.paths.retain(|p| !gone.contains(p));
             self.visible.retain(|p| !gone.contains(p));
             self.metadata.retain(|p, _| !gone.contains(p));
+            self.records.retain(|p, _| !gone.contains(p));
+            self.kw.photos.retain(|p, _| !gone.contains(p));
             self.thumbs.retain(|p, _| !gone.contains(p));
             self.thumb_quick.retain(|p| !gone.contains(p));
             self.thumb_order.retain(|p| !gone.contains(p));
@@ -1523,6 +1690,24 @@ impl PhotoApp {
                 if mode == Sizing::Fill { "fill" } else { "fit" }.into();
             self.save_settings();
         }
+    }
+    /// The colour behind a photo: in the photo view, Compare, the map and
+    /// fullscreen.
+    pub(super) fn photo_background(&self) -> Color32 {
+        photo_background(&self.settings.preferences.background)
+    }
+    /// Whether what lies on the photo area is drawn with the dark set: on a
+    /// dark background, also in the light appearance.
+    pub(super) fn photo_dark(&self) -> bool {
+        let background = self.photo_background();
+        pal().dark || u32::from(background.r()) + u32::from(background.g()) + u32::from(background.b()) < 3 * 128
+    }
+    /// Nothing has been opened: no photo, no folder, and none on its way
+    /// (a folder that is still being read counts as open). The window then
+    /// shows the welcome and leaves out what needs photos: the filmstrip,
+    /// the filter, the position and the zoom.
+    pub(super) fn nothing_open(&self) -> bool {
+        self.current.is_none() && self.paths.is_empty() && self.folders.current.is_none()
     }
     fn focus(&mut self) {
         // From the compare view, the photo view shows the active side's photo.
@@ -1620,6 +1805,12 @@ impl PhotoApp {
         }
     }
     fn keyboard(&mut self) {
+        if self.about {
+            if self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.about = false;
+            }
+            return;
+        }
         if self.help {
             if self
                 .ctx
@@ -1894,14 +2085,12 @@ impl PhotoApp {
     /// photos the count is tinted and marked, and says what the filter is.
     fn position_label(&self, ui: &mut egui::Ui, index: usize, count: usize) {
         let filtered = self.filter.active();
-        let response = ui.add_sized(
-            [58., 28.],
-            egui::Label::new(
-                RichText::new(format!("{index} / {count}"))
-                    .size(11.)
-                    .color(if filtered { pal().accent } else { pal().muted }),
-            ),
-        );
+        let color = if filtered { pal().accent } else { pal().muted };
+        let text = format!("{index} / {count}");
+        // At least 58 wide, so the row does not move while stepping through
+        // a folder; wider for a folder of thousands.
+        let width = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(theme::SMALL), color).size().x + 12.;
+        let response = ui.add_sized([width.max(58.), 28.], egui::Label::new(RichText::new(text).size(theme::SMALL).color(color)));
         if filtered {
             ui.painter().circle_filled(
                 egui::pos2(response.rect.right() - 2., response.rect.top() + 7.),
@@ -1933,6 +2122,7 @@ impl PhotoApp {
             self.chrome_more_rect = None;
             return;
         }
+        let dark = self.photo_dark();
         let response = egui::Area::new(Id::unique("photo-island"))
             .pivot(egui::Align2::CENTER_TOP)
             .fixed_pos(egui::pos2(area.center().x, area.top() + 10.))
@@ -1940,7 +2130,7 @@ impl PhotoApp {
             .movable(false)
             .fade_in(false)
             .order(egui::Order::Foreground)
-            .show(ctx, |ui| theme::on_photo(ui, |ui| {
+            .show(ctx, |ui| theme::on_photo(ui, dark, |ui| {
                 ui.set_max_width(layout.width);
                 egui::Frame::new()
                     .fill(theme::island_fill())
@@ -1951,7 +2141,7 @@ impl PhotoApp {
                         offset: [0, 3],
                         blur: 14,
                         spread: 1,
-                        color: theme::ISLAND_SHADOW,
+                        color: theme::island_shadow(),
                     })
                     .show(ui, |ui| self.island_contents(ui, &layout));
             }));
@@ -2017,7 +2207,9 @@ impl PhotoApp {
                     egui::vec2(layout.filename_width, 28.),
                     egui::Layout::top_down(Align::Min),
                     |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.;
+                        // Two lines in the toolbar's fixed height: the folder
+                        // in the squeezed size, with no gap above it.
+                        ui.spacing_mut().item_spacing.y = 0.;
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&name)
@@ -2027,7 +2219,7 @@ impl PhotoApp {
                             .truncate(),
                         );
                         ui.add(
-                            egui::Label::new(RichText::new(detail).size(10.).color(pal().muted))
+                            egui::Label::new(RichText::new(detail).size(theme::TINY).color(pal().muted))
                                 .truncate(),
                         );
                     },
@@ -2106,17 +2298,18 @@ impl PhotoApp {
                     egui::vec2(layout.metadata_width, 28.),
                     egui::Layout::top_down(Align::Min),
                     |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.;
+                        // Two lines in the toolbar's fixed height, as the title.
+                        ui.spacing_mut().item_spacing.y = 0.;
                         ui.add(
                             egui::Label::new(
                                 RichText::new(dimensions)
-                                    .size(11.)
-                                    .color(theme::LABEL_TEXT),
+                                    .size(theme::TINY)
+                                    .color(pal().text_soft),
                             )
                             .truncate(),
                         );
                         ui.add(
-                            egui::Label::new(RichText::new(&details).size(10.).color(pal().muted))
+                            egui::Label::new(RichText::new(&details).size(theme::TINY).color(pal().muted))
                                 .truncate(),
                         );
                     },
@@ -2205,12 +2398,12 @@ impl PhotoApp {
                         ui.set_min_width(250.);
                         if !layout.show_filename {
                             ui.add(
-                                egui::Label::new(RichText::new(&name).size(11.).color(pal().muted))
+                                egui::Label::new(RichText::new(&name).size(theme::SMALL).color(pal().muted))
                                     .truncate(),
                             );
                             ui.separator();
                         }
-                        self.photo_menu(ui, Some(*layout));
+                        self.toolbar_menu(ui, *layout);
                     });
                     // Asked after the menu ran, so a menu that Esc or a click
                     // has just closed already counts as closed.
@@ -2250,50 +2443,20 @@ impl PhotoApp {
                     }
                     self.menu_bar(ui);
                     island_separator(ui);
-                    let (step_index, step_count) = self.stepping_position();
-                    let (index, count) = if self.location_editing() { (step_index, step_count) } else { self.position() };
-                    if island_icon(
-                        ui,
-                        "bar-previous",
-                        IslandIcon::Previous,
-                        &self.hint(t("command.previous"), Command::PreviousPhoto),
-                        step_index > 1,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        self.run_command(Command::PreviousPhoto);
-                    }
-                    self.position_label(ui, index, count);
-                    if island_icon(
-                        ui,
-                        "bar-next",
-                        IslandIcon::Next,
-                        &self.hint(t("command.next"), Command::NextPhoto),
-                        step_index > 0 && step_index < step_count,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        self.run_command(Command::NextPhoto);
-                    }
-                    island_separator(ui);
+                    // Stepping is done with the arrow keys, the filmstrip and
+                    // the grid; the row only says where in the list one is.
+                    // With nothing open there is nothing to count or filter.
+                    let nothing_open = self.nothing_open();
                     let bar_shown = self.settings.preferences.show_filter_bar && !self.distraction;
-                    let filter_button = bar_chip(
-                        ui,
-                        "bar-filter",
-                        Some(IslandIcon::Filter),
-                        t("filter.title"),
-                        false,
-                        bar_shown,
-                        80.,
-                    )
-                    .on_hover_text(self.hint(
-                        if bar_shown { t("filter.bar.hide") } else { t("filter.bar.show") },
-                        Command::FilterBar,
-                    ));
-                    if filter_button.clicked() {
-                        self.run_command(Command::FilterBar);
+                    if !nothing_open {
+                        let (index, count) = if self.location_editing() { self.stepping_position() } else { self.position() };
+                        self.position_label(ui, index, count);
+                        island_separator(ui);
+                        // With the title bar merged into a narrow row, the
+                        // button keeps its icon and leaves its name to the
+                        // tooltip, so the window can still be moved by the row.
+                        let tight = ui.available_width() - self.caption_reserve() - BAR_RIGHT_GROUP.0 < 430.;
+                        self.filter_button(ui, bar_shown, tight && self.merged());
                     }
                     self.view_switch(ui);
                     // With the bar hidden, the filter in use is still named
@@ -2330,11 +2493,6 @@ impl PhotoApp {
                         if room > 0. {
                             ui.add_space(room - 6.);
                         }
-                        // In a narrow window the row keeps a stretch to move
-                        // the window by, and gives up the zoom steps and the
-                        // rotation for it (both are in the View menu).
-                        let free = if room > 0. { ui.available_width() - caption_bar::HANDLE } else { f32::INFINITY };
-                        let (steps, rotation) = (free >= BAR_RIGHT_GROUP.0, free >= BAR_RIGHT_GROUP.0 - 64.);
                         if island_icon(
                             ui,
                             "bar-fullscreen",
@@ -2359,49 +2517,12 @@ impl PhotoApp {
                         {
                             self.toggle_info();
                         }
-                        if self.folder_view == FolderView::Photo || self.focused {
-                            if rotation {
-                                if island_icon(
-                                    ui,
-                                    "bar-rotate",
-                                    IslandIcon::Rotate,
-                                    &self.hint(t("command.rotate-right"), Command::RotateRight),
-                                    true,
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    self.rotate(1);
-                                }
-                                island_separator(ui);
-                            }
-                            if steps
-                                && island_icon(
-                                ui,
-                                "bar-zoom-in",
-                                IslandIcon::Plus,
-                                &self.hint(t("command.zoom-in"), Command::ZoomIn),
-                                true,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                self.zoom_by(1.25);
-                            }
+                        // The zoom is the photo's: it is shown while a photo
+                        // is. The wheel and a double-click zoom; its menu has
+                        // the steps, the sizes and the turns.
+                        if (self.folder_view == FolderView::Photo || self.focused) && self.current.is_some() {
+                            island_separator(ui);
                             self.zoom_menu(ui, "bar-zoom", BAR_ZOOM_POPUP);
-                            if steps
-                                && island_icon(
-                                ui,
-                                "bar-zoom-out",
-                                IslandIcon::Minus,
-                                &self.hint(t("command.zoom-out"), Command::ZoomOut),
-                                true,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                self.zoom_by(1. / 1.25);
-                            }
                         }
                     });
                     gap = Some((gap_from, right.response.rect.left() - 6.));
@@ -2410,6 +2531,24 @@ impl PhotoApp {
         self.caption_gap = gap.filter(|_| self.merged());
         if self.merged() {
             self.caption_buttons(root, panel.response.rect, gap);
+        }
+    }
+    /// The Filter button opens and closes the filter bar. It is lit only
+    /// while a filter is applied, with the number of its rules, so a lit
+    /// button always means that photos are held back.
+    fn filter_button(&mut self, ui: &mut egui::Ui, bar_shown: bool, compact: bool) {
+        let applied = self.filter.active();
+        let rules = self.filter.rules.iter().filter(|rule| rule.applies()).count();
+        let label = if applied { format!("{} · {}", t("filter.title"), lang::count(rules)) } else { t("filter.title").to_owned() };
+        let what = if bar_shown { t("filter.bar.hide") } else { t("filter.bar.show") };
+        let hint = if applied { format!("{}\n{}\n{}", self.hint(what, Command::FilterBar), self.filter.summary(), self.count_text()) } else { self.hint(what, Command::FilterBar) };
+        let response = if compact {
+            island_icon(ui, "bar-filter", IslandIcon::Filter, &format!("{label}\n{hint}"), true, applied)
+        } else {
+            bar_chip(ui, "bar-filter", Some(IslandIcon::Filter), &label, false, applied, 110.).on_hover_text(hint)
+        };
+        if response.clicked() {
+            self.run_command(Command::FilterBar);
         }
     }
     /// One switch for what the folder view shows: the photo, two photos side
@@ -2423,50 +2562,35 @@ impl PhotoApp {
         let photo = shown == FolderView::Photo && !comparing;
         let grid = shown == FolderView::Grid;
         let views = [
-            ("bar-grid", IslandIcon::Grid, t("grid.title"), self.hint(t("command.grid"), Command::Grid), grid),
-            ("bar-photo", IslandIcon::Photo, t("menu.photo"), self.hint(t("command.photo"), Command::Photo), photo),
-            (
-                "bar-compare",
-                IslandIcon::Compare,
-                t("compare.title"),
-                self.hint(if comparing { t("compare.leave") } else { t("compare.enter") }, Command::Compare),
-                comparing,
-            ),
-            (
-                "bar-stats",
-                IslandIcon::Chart,
-                t("stats.heading"),
-                self.hint(t("command.statistics"), Command::Statistics),
-                shown == FolderView::Statistics,
-            ),
-            ("bar-map", IslandIcon::MapPin, t("map.title"), self.hint(t("command.map"), Command::Map), shown == FolderView::Map),
+            Segment { key: "bar-grid", icon: Some(IslandIcon::Grid), label: t("grid.title"), hint: Some(self.hint(t("command.grid"), Command::Grid)) },
+            Segment { key: "bar-photo", icon: Some(IslandIcon::Photo), label: t("menu.photo"), hint: Some(self.hint(t("command.photo"), Command::Photo)) },
+            Segment {
+                key: "bar-compare",
+                icon: Some(IslandIcon::Compare),
+                label: t("compare.title"),
+                hint: Some(self.hint(if comparing { t("compare.leave") } else { t("compare.enter") }, Command::Compare)),
+            },
+            Segment { key: "bar-stats", icon: Some(IslandIcon::Chart), label: t("stats.heading"), hint: Some(self.hint(t("command.statistics"), Command::Statistics)) },
+            Segment { key: "bar-map", icon: Some(IslandIcon::MapPin), label: t("map.title"), hint: Some(self.hint(t("command.map"), Command::Map)) },
         ];
+        let chosen = if grid {
+            0
+        } else if photo {
+            1
+        } else if comparing {
+            2
+        } else if shown == FolderView::Statistics {
+            3
+        } else {
+            4
+        };
         // What the named switch needs, beside the right-hand controls, the
         // compare controls and a little air.
-        let named_width: f32 = views.iter().map(|view| chip_width(ui, view.2, true, false, 120.) + 4.).sum();
+        let named_width: f32 = views.iter().map(|view| chip_width(ui, view.label, true, false, 120.) + 4.).sum();
         let right_group = if shown == FolderView::Photo { BAR_RIGHT_GROUP.0 } else { BAR_RIGHT_GROUP.1 };
         let others = right_group + if comparing { 96. } else { 0. } + 40. + self.caption_reserve();
         let named = ui.available_width() - others >= named_width;
-        ui.add_space(2.);
-        let track = ui.painter().add(egui::Shape::Noop);
-        let mut bounds: Option<Rect> = None;
-        let mut clicked = None;
-        for (index, (key, icon, label, hint, selected)) in views.into_iter().enumerate() {
-            let response = if named {
-                bar_chip(ui, key, Some(icon), label, false, selected, 120.).on_hover_text(hint)
-            } else {
-                island_icon(ui, key, icon, &hint, true, selected)
-            };
-            bounds = Some(bounds.map_or(response.rect, |all| all.union(response.rect)));
-            if response.clicked() {
-                clicked = Some(index);
-            }
-        }
-        if let Some(bounds) = bounds {
-            // A recessed track, as under a segmented control.
-            ui.painter().set(track, egui::Shape::rect_filled(bounds.expand(1.), 15., pal().well));
-        }
-        ui.add_space(2.);
+        let clicked = segmented(ui, &views, Some(chosen), named, pal().well);
         match clicked {
             Some(0) if !grid => self.show_home(FolderView::Grid),
             Some(1) if !photo => self.show_home(FolderView::Photo),
@@ -2478,238 +2602,6 @@ impl PhotoApp {
         if self.comparing() {
             self.compare_controls(ui);
         }
-    }
-    /// File, View and Tools: every command that is not a button, in the
-    /// place a Windows program keeps it. With one menu open, the pointer
-    /// moving onto another opens that one.
-    fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        let menus = [
-            (FILE_POPUP, "bar-file", t("menu.file")),
-            (VIEW_POPUP, "bar-view", t("menu.view")),
-            (TOOLS_POPUP, "bar-tools", t("menu.tools")),
-        ];
-        let ctx = ui.ctx().clone();
-        let any_open = menus.iter().any(|menu| egui::Popup::is_id_open(&ctx, Id::unique(menu.0)));
-        for (popup, key, title) in menus {
-            let id = Id::unique(popup);
-            let open = egui::Popup::is_id_open(&ctx, id);
-            let response = island_text(ui, key, title, 0., open);
-            if response.clicked() {
-                egui::Popup::toggle_id(&ctx, id);
-            } else if any_open && !open && response.hovered() {
-                egui::Popup::open_id(&ctx, id);
-            }
-            popup_below(id, &response, |ui| {
-                popup_style(ui, 250.);
-                // A menu is as wide as its longest entry; nothing wraps.
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                // One that is taller than the window scrolls.
-                let room = (ctx.content_rect().bottom() - response.rect.bottom() - 16.).max(120.);
-                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| match popup {
-                    FILE_POPUP => self.file_menu(ui),
-                    VIEW_POPUP => self.view_menu(ui),
-                    _ => self.tools_menu(ui),
-                });
-            });
-        }
-    }
-    /// Opening and recent folders, and what is done with the photo's file.
-    fn file_menu(&mut self, ui: &mut egui::Ui) {
-        if !self.settings.last_folder.is_empty() {
-            ui.add(
-                egui::Label::new(RichText::new(&self.settings.last_folder).size(11.).color(pal().muted))
-                    .truncate(),
-            );
-            ui.separator();
-        }
-        if self.menu_item(ui, t("command.open-folder"), Some(Command::OpenFolder), false) {
-            self.open_dialog(true);
-        }
-        if self.menu_item(ui, t("command.open-images"), Some(Command::OpenImages), false) {
-            self.open_dialog(false);
-        }
-        let recent: Vec<String> = self
-            .settings
-            .recent_folders
-            .iter()
-            .filter(|f| !f.eq_ignore_ascii_case(&self.settings.last_folder))
-            .filter(|f| Path::new(f).is_dir())
-            .cloned()
-            .collect();
-        if !recent.is_empty() {
-            ui.separator();
-            ui.label(RichText::new(t("toolbar.recent")).size(11.).color(pal().muted));
-            for folder in recent {
-                let name = Path::new(&folder)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| folder.clone());
-                let entry = egui::Button::new(name).min_size(egui::vec2(ui.available_width(), 0.));
-                if menu_button(ui, true, entry).on_hover_text(&folder).clicked() {
-                    self.browser();
-                    self.open_paths(vec![PathBuf::from(folder)], false);
-                }
-            }
-        }
-        ui.separator();
-        ui.add_enabled_ui(self.current.is_some(), |ui| {
-            if self.menu_item(ui, t("command.copy-to-folder"), Some(Command::CopyToFolder), false) {
-                self.transfer(transfer::Mode::Copy, self.transfer_targets());
-            }
-            if self.menu_item(ui, t("command.move-to-folder"), Some(Command::MoveToFolder), false) {
-                self.transfer(transfer::Mode::Move, self.transfer_targets());
-            }
-            if self.menu_item(ui, t("menu.explorer"), None, false) {
-                if let Some(p) = &self.review_target() {
-                    reveal_in_explorer(p);
-                }
-            }
-        });
-        ui.separator();
-        if self.menu_item(ui, t("menu.export"), Some(Command::Export), false) {
-            self.export();
-        }
-    }
-    /// What the window shows: the view, the panels, the photo's size and
-    /// turn, fullscreen and the slideshow.
-    fn view_menu(&mut self, ui: &mut egui::Ui) {
-        let comparing = self.comparing();
-        let shown = self.folder_view;
-        let photo = shown == FolderView::Photo && !comparing;
-        let grid = shown == FolderView::Grid;
-        if self.menu_item(ui, t("grid.title"), Some(Command::Grid), grid) && !grid {
-            self.show_home(FolderView::Grid);
-        }
-        if self.menu_item(ui, t("menu.photo"), Some(Command::Photo), photo) && !photo {
-            self.show_home(FolderView::Photo);
-        }
-        if self.menu_item(ui, t("compare.title"), Some(Command::Compare), comparing) {
-            self.toggle_compare();
-        }
-        if self.menu_item(ui, t("stats.heading"), Some(Command::Statistics), shown == FolderView::Statistics) {
-            self.toggle_folder_view(FolderView::Statistics);
-        }
-        if self.menu_item(ui, t("map.title"), Some(Command::Map), shown == FolderView::Map) {
-            self.toggle_folder_view(FolderView::Map);
-        }
-        ui.separator();
-        if self.menu_item(ui, t("command.keywords"), Some(Command::Keywords), false) {
-            self.show_keywords();
-        }
-        if self.menu_item(ui, t("command.location"), Some(Command::Location), self.location_editing()) {
-            self.run_command(Command::Location);
-        }
-        if self.menu_item(ui, t("command.info"), Some(Command::Info), self.info && !self.distraction) {
-            self.toggle_info();
-        }
-        if self.menu_item(ui, t("command.info-overlay"), Some(Command::InfoOverlay), self.settings.preferences.overlay.shown > 0) {
-            self.step_overlay();
-        }
-        if self.menu_item(ui, t("command.folders"), Some(Command::Folders), self.folders_showing()) {
-            self.toggle_folders();
-        }
-        if self.menu_item(ui, t("command.subfolders"), Some(Command::Subfolders), self.settings.browsing.subfolders) {
-            self.toggle_subfolders();
-        }
-        let bar_shown = self.settings.preferences.show_filter_bar && !self.distraction;
-        if self.menu_item(ui, t("menu.filter_bar"), Some(Command::FilterBar), bar_shown) {
-            self.run_command(Command::FilterBar);
-        }
-        if self.menu_item(ui, t("command.gps-markers"), Some(Command::GpsMarkers), self.settings.preferences.gps_markers) {
-            self.toggle_gps_markers();
-        }
-        if self.menu_item(ui, t("command.tile-keywords"), Some(Command::TileKeywords), self.settings.preferences.tile_keywords) {
-            self.toggle_tile_keywords();
-        }
-        ui.separator();
-        ui.label(RichText::new(t("sort.title")).size(11.).color(pal().muted));
-        self.sort_entries(ui);
-        ui.separator();
-        // Zoom and rotation belong to a photo; the statistics and the map
-        // have none on screen.
-        ui.add_enabled_ui(shown == FolderView::Photo, |ui| {
-            let sizing = self.view.sizing;
-            if self.menu_item(ui, t("command.zoom-in"), Some(Command::ZoomIn), false) {
-                self.zoom_by(1.25);
-            }
-            if self.menu_item(ui, t("command.zoom-out"), Some(Command::ZoomOut), false) {
-                self.zoom_by(1. / 1.25);
-            }
-            if self.menu_item(ui, t("command.fit"), Some(Command::Fit), sizing == Sizing::Fit) {
-                self.sizing(Sizing::Fit);
-            }
-            if self.menu_item(ui, t("command.fill"), Some(Command::Fill), sizing == Sizing::Fill) {
-                self.sizing(Sizing::Fill);
-            }
-            if self.menu_item(ui, t("command.actual-pixels"), Some(Command::ActualPixels), false) {
-                self.actual_pixels();
-            }
-            // Counterclockwise rotation is keyboard-only (Ctrl+[ by default).
-            if self.menu_item(ui, t("command.rotate-right"), Some(Command::RotateRight), false) {
-                self.rotate(1);
-            }
-        });
-        ui.separator();
-        if self.menu_item(ui, t("command.fullscreen"), Some(Command::Fullscreen), self.fullscreen) {
-            self.set_fullscreen(!self.fullscreen);
-        }
-        if self.menu_item(
-            ui,
-            t("menu.window_fullscreen"),
-            Some(Command::WindowFullscreen),
-            self.window_fullscreen,
-        ) {
-            self.set_window_fullscreen(!self.window_fullscreen);
-        }
-        let slideshow = if self.slideshow { t("menu.slideshow_stop") } else { t("menu.slideshow_start") };
-        if self.menu_item(ui, slideshow, Some(Command::Play), false) {
-            self.slideshow = !self.slideshow;
-            self.slide_due = Instant::now()
-                + Duration::from_secs(self.settings.preferences.slideshow_seconds as u64);
-        }
-    }
-    /// Setting the program up.
-    fn tools_menu(&mut self, ui: &mut egui::Ui) {
-        if self.menu_item(ui, t("command.preferences"), Some(Command::Preferences), false) {
-            self.dialogs.open_preferences(&self.settings.preferences);
-        }
-        if self.menu_item(ui, t("command.help"), Some(Command::Help), false) {
-            self.help = true;
-        }
-        if self.menu_item(ui, t("help.customize"), None, false) {
-            self.shortcut_editor.open(&self.settings.preferences.shortcuts);
-        }
-        ui.separator();
-        if self.menu_item(ui, t("keywords.read_folder"), None, false) {
-            self.read_keywords_from_folder();
-        }
-    }
-    /// The zoom in percent. It opens a small menu with the three sizes a
-    /// photo is usually wanted at; the one in use is lit there.
-    fn zoom_menu(&mut self, ui: &mut egui::Ui, key: &str, popup: &str) {
-        let id = Id::unique(popup);
-        let open = egui::Popup::is_id_open(ui.ctx(), id);
-        let text = format!("{:.0}%", self.view.zoom * self.ctx.pixels_per_point() * 100.);
-        let mut response = island_dropdown(ui, key, &text, 62., open);
-        if !open {
-            response = response.on_hover_text(t("toolbar.zoom_menu"));
-        }
-        if response.clicked() {
-            egui::Popup::toggle_id(ui.ctx(), id);
-        }
-        popup_below(id, &response, |ui| {
-            popup_style(ui, 210.);
-            let sizing = self.view.sizing;
-            if self.menu_item(ui, t("command.fit"), Some(Command::Fit), sizing == Sizing::Fit) {
-                self.sizing(Sizing::Fit);
-            }
-            if self.menu_item(ui, t("command.fill"), Some(Command::Fill), sizing == Sizing::Fill) {
-                self.sizing(Sizing::Fill);
-            }
-            if self.menu_item(ui, t("command.actual-pixels"), Some(Command::ActualPixels), false) {
-                self.actual_pixels();
-            }
-        });
     }
     /// The tallest the filmstrip may be: at most 45% of the window.
     fn filmstrip_max(ctx: &Context) -> f32 {
@@ -2731,26 +2623,29 @@ impl PhotoApp {
                     .inner_margin(panel_padding(16, 7, PanelEdge::Top)),
             )
             .show(root, |ui| {
-                // The selected photo's name (formerly a separate status bar).
+                // The selected photo's name (formerly a separate status bar),
+                // and at the line's end the order of the thumbnails below.
                 // How many photos there are is told once, by the toolbar's
                 // "12 / 37".
                 ui.horizontal(|ui| {
-                    if let Some(current) = &self.current {
-                        ui.add(
-                            egui::Label::new(RichText::new(file_name(current)).size(11.).strong())
-                                .truncate(),
-                        );
-                    }
-                    if self.meta_done < self.meta_total {
-                        ui.label(
-                            RichText::new(tf(
-                                "filter.reading",
-                                &[("done", &lang::count(self.meta_done)), ("total", &lang::count(self.meta_total))],
-                            ))
-                            .size(11.)
-                            .color(pal().muted),
-                        );
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        self.sort_link(ui);
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            if let Some(current) = &self.current {
+                                ui.add(egui::Label::new(RichText::new(file_name(current)).size(theme::SMALL).strong()).truncate());
+                            }
+                            if self.meta_done < self.meta_total {
+                                ui.label(
+                                    RichText::new(tf(
+                                        "filter.reading",
+                                        &[("done", &lang::count(self.meta_done)), ("total", &lang::count(self.meta_total))],
+                                    ))
+                                    .size(theme::SMALL)
+                                    .color(pal().muted),
+                                );
+                            }
+                        });
+                    });
                 });
                 let count = self.visible.len();
                 let comparing = self.comparing();
@@ -2872,6 +2767,10 @@ impl PhotoApp {
                     .inner_margin(panel_padding(19, 16, PanelEdge::Left)),
             )
             .show(root, |ui| {
+                // egui keeps a panel as wide as its content was; without
+                // this, a first frame before any photo (the folder still
+                // being listed) would leave the panel at its narrowest.
+                ui.set_min_width(ui.available_width());
                 let data = self.target_image();
                 let detailed = target
                     .as_ref()
@@ -2911,27 +2810,15 @@ impl PhotoApp {
                         }
                     });
                 } else {
-                let show_empty = &mut self.settings.preferences.show_empty_metadata;
-                if ui.checkbox(show_empty, t("info.show_empty")).changed() {
-                    self.save_settings();
-                }
-                ui.add(
-                    text_field(&mut self.metadata_search)
-                        .id_salt("metadata-search")
-                        .hint_text(t("info.search"))
-                        .desired_width(f32::INFINITY),
-                );
-                if detail_error {
-                    ui.label(
-                        RichText::new(t("info.partial"))
-                            .size(10.)
-                            .color(pal().muted),
-                    );
+                if target.is_none() {
+                    // With no photo there is nothing to describe or to rate.
+                    ui.add_space(12.);
+                    ui.label(RichText::new(t("info.no_photo")).color(pal().muted));
+                    return;
                 }
                 let query = self.metadata_search.trim().to_lowercase();
                 let sections =
                     metadata_sections(&metadata, self.settings.preferences.show_empty_metadata);
-                ui.add_space(4.);
                 // Metadata takes all the height the rating row (measured last
                 // frame) leaves, so rating and flags sit at the panel's bottom.
                 egui::ScrollArea::vertical()
@@ -2939,65 +2826,65 @@ impl PhotoApp {
                     .auto_shrink([false, false])
                     .max_height((ui.available_height() - self.rating_block_height).max(100.))
                     .show(ui, |ui| {
-                        if query.is_empty() {
-                            let wheel = self.settings.preferences.tones == "wheel";
-                            egui::CollapsingHeader::new(t(if wheel { "info.wheel" } else { "info.histogram" }))
-                                .id_salt("metadata-histogram")
-                                .default_open(true)
-                                .show(ui, |ui| {
-                                    if self.tones_switch(ui) {
-                                        self.tone_wheel(ui, data.as_deref());
-                                        return;
-                                    }
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), 65.),
-                                        Sense::hover(),
-                                    );
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        0.,
-                                        pal().well,
-                                    );
-                                    if let Some(d) = &data {
-                                        // Each channel as a translucent area with its
-                                        // outline, so overlaps read as mixed colors.
-                                        let curves = histogram_curves(&d.histogram);
-                                        for (c, color) in [
-                                            pal().histogram[0],
-                                            pal().histogram[1],
-                                            pal().histogram[2],
-                                        ]
-                                        .into_iter()
-                                        .enumerate()
-                                        {
-                                            let points: Vec<Pos2> = (0..256)
-                                                .map(|i| {
-                                                    egui::pos2(
-                                                        rect.left() + i as f32 / 255. * rect.width(),
-                                                        rect.bottom() - curves[c][i] * (rect.height() - 1.),
-                                                    )
-                                                })
-                                                .collect();
-                                            let fill = pal().wash(color, 56);
-                                            let mut area = egui::Mesh::default();
-                                            for (i, point) in points.iter().enumerate() {
-                                                area.colored_vertex(egui::pos2(point.x, rect.bottom()), fill);
-                                                area.colored_vertex(*point, fill);
-                                                if i > 0 {
-                                                    let at = i as u32 * 2;
-                                                    area.add_triangle(at - 2, at - 1, at);
-                                                    area.add_triangle(at - 1, at + 1, at);
-                                                }
+                        // The picture's tones first, under a header of its own;
+                        // the search and the switch below it act on the list.
+                        egui::CollapsingHeader::new(RichText::new(t("info.tones")).strong().size(12.))
+                            .id_salt("metadata-histogram")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                if self.tones_switch(ui) {
+                                    self.tone_wheel(ui, data.as_deref());
+                                    return;
+                                }
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 65.),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect_filled(rect, 0., pal().well);
+                                if let Some(d) = &data {
+                                    // Each channel as a translucent area with its
+                                    // outline, so overlaps read as mixed colors.
+                                    let curves = histogram_curves(&d.histogram);
+                                    for (c, color) in pal().histogram.into_iter().enumerate() {
+                                        let points: Vec<Pos2> = (0..256)
+                                            .map(|i| {
+                                                egui::pos2(
+                                                    rect.left() + i as f32 / 255. * rect.width(),
+                                                    rect.bottom() - curves[c][i] * (rect.height() - 1.),
+                                                )
+                                            })
+                                            .collect();
+                                        let fill = pal().wash(color, 56);
+                                        let mut area = egui::Mesh::default();
+                                        for (i, point) in points.iter().enumerate() {
+                                            area.colored_vertex(egui::pos2(point.x, rect.bottom()), fill);
+                                            area.colored_vertex(*point, fill);
+                                            if i > 0 {
+                                                let at = i as u32 * 2;
+                                                area.add_triangle(at - 2, at - 1, at);
+                                                area.add_triangle(at - 1, at + 1, at);
                                             }
-                                            ui.painter().add(egui::Shape::mesh(area));
-                                            ui.painter().add(egui::Shape::line(
-                                                points,
-                                                Stroke::new(1.0_f32, color),
-                                            ));
                                         }
+                                        ui.painter().add(egui::Shape::mesh(area));
+                                        ui.painter().add(egui::Shape::line(points, Stroke::new(1.0_f32, color)));
                                     }
-                                });
+                                }
+                            });
+                        ui.add_space(6.);
+                        ui.add(
+                            text_field(&mut self.metadata_search)
+                                .id_salt("metadata-search")
+                                .hint_text(t("info.search"))
+                                .desired_width(f32::INFINITY),
+                        );
+                        if switch_line(ui, t("info.show_empty"), self.settings.preferences.show_empty_metadata) {
+                            self.settings.preferences.show_empty_metadata ^= true;
+                            self.save_settings();
                         }
+                        if detail_error {
+                            ui.label(RichText::new(t("info.partial")).size(theme::SMALL).color(pal().muted));
+                        }
+                        ui.add_space(4.);
                         let mut matches = 0;
                         for section in sections {
                             let title = section.title();
@@ -3045,7 +2932,7 @@ impl PhotoApp {
                                                     ui.add(
                                                         egui::Label::new(
                                                             RichText::new(&field.label)
-                                                                .size(11.)
+                                                                .size(theme::SMALL)
                                                                 .color(pal().muted),
                                                         )
                                                         .wrap(),
@@ -3061,7 +2948,7 @@ impl PhotoApp {
                                                     } else {
                                                         &field.value
                                                     })
-                                                    .size(11.)
+                                                    .size(theme::SMALL)
                                                     .color(if empty {
                                                         pal().muted
                                                     } else {
@@ -3073,7 +2960,7 @@ impl PhotoApp {
                                             );
                                             if !empty {
                                                 response.context_menu(|ui| {
-                                                    if ui.button(t("info.copy")).clicked() {
+                                                    if self.menu_line(ui, Mark::Icon(IslandIcon::Copy), t("info.copy"), None, true, None) {
                                                         ui.ctx().copy_text(field.value.clone());
                                                         ui.close();
                                                     }
@@ -3100,7 +2987,7 @@ impl PhotoApp {
                                                             ],
                                                         };
                                                     for (label, op) in choices {
-                                                        if ui.button(t(label)).clicked() {
+                                                        if self.menu_line(ui, Mark::Icon(IslandIcon::Filter), t(label), None, true, None) {
                                                             filter_request = Some((
                                                                 field.key.clone(),
                                                                 value.clone(),
@@ -3124,16 +3011,19 @@ impl PhotoApp {
                                 } else {
                                     t("info.no_match")
                                 })
-                                .size(11.)
+                                .size(theme::SMALL)
                                 .color(pal().muted),
                             );
                         }
                     });
                 }
+                if target.is_none() {
+                    return;
+                }
                 let block_top = ui.min_rect().bottom();
                 ui.add_space(2.);
                 ui.separator();
-                ui.label(RichText::new(t("info.review")).size(10.).color(pal().muted));
+                ui.label(RichText::new(t("info.review")).size(theme::SMALL).color(pal().muted));
                 let rating = target.as_ref().map_or(0, |p| self.reviews.rating(p));
                 let flag = self
                     .current
@@ -3167,7 +3057,8 @@ impl PhotoApp {
                         let color = match hovered {
                             Some(hover) if stars <= hover => pal().accent.gamma_multiply(0.75),
                             _ if stars <= rating => pal().accent,
-                            _ => pal().faint,
+                            // Unlit, but still seen: 3:1 against the panel.
+                            _ => pal().dim,
                         };
                         paint_star(ui.painter(), center, 9.5, color);
                     }
@@ -3188,7 +3079,8 @@ impl PhotoApp {
                         ("none", t("flag.none"), pal().text, Command::Unflag),
                         ("reject", t("review.reject"), pal().reject, Command::Reject),
                     ] {
-                        let active = flag == value || (value == "none" && flag.is_empty());
+                        // Unflagged is the absence of a flag: it is never lit.
+                        let active = flag == value && value != "none";
                         let (rect, response) =
                             ui.allocate_exact_size(egui::vec2(30., 30.), Sense::click());
                         let removes = active && value != "none";
@@ -3237,16 +3129,14 @@ impl PhotoApp {
             self.filter_by_metadata(&field, &value, op);
         }
     }
-    /// A menu entry with its current shortcut shown on the right.
+    /// A menu entry with its current shortcut shown on the right; ticked
+    /// while `selected`.
     fn menu_item(&self, ui: &mut egui::Ui, label: &str, command: Option<Command>, selected: bool) -> bool {
         self.menu_entry(ui, label, command, selected, true)
     }
-    /// A menu entry that can be greyed out. It fills the menu's width, once
-    /// that is known: while egui first measures a new menu, the width on
-    /// offer is its default of 600 points, and an entry that took it made
-    /// a right-click menu that wide.
+    /// A menu entry that can be greyed out (see `menu_line`).
     pub(super) fn menu_entry(&self, ui: &mut egui::Ui, label: &str, command: Option<Command>, selected: bool, enabled: bool) -> bool {
-        self.menu_entry_with_hint(ui, label, command, selected, enabled, None)
+        self.menu_line(ui, Mark::Tick(selected), label, command, enabled, None)
     }
     /// A menu entry with a tooltip that says more than its label.
     pub(super) fn menu_entry_with_hint(
@@ -3258,110 +3148,73 @@ impl PhotoApp {
         enabled: bool,
         hint: Option<&str>,
     ) -> bool {
-        let width = if ui.is_sizing_pass() { 0. } else { ui.available_width() };
-        let mut button = egui::Button::new(label).selected(selected).min_size(egui::vec2(width, 0.));
-        if let Some(key) = command.and_then(|c| self.keymap.label(c)) {
-            // On a lit entry the shortcut's faint grey would all but vanish
-            // (in the dark appearance it is nearly the light's own grey).
-            // Lit as egui decides it: by the last frame.
-            let lit = enabled
-                && ui.ctx().read_response(ui.next_auto_id()).is_some_and(|last| last.hovered() || last.is_pointer_button_down_on());
-            button = if lit { button.shortcut_text(RichText::new(key).color(pal().text_soft)) } else { button.shortcut_text(key) };
-        }
-        let mut response = menu_button(ui, enabled, button);
-        if let Some(hint) = hint {
-            response = response.on_hover_text(hint);
-        }
-        let clicked = response.clicked();
-        if clicked {
-            ui.close();
-        }
-        clicked
+        self.menu_line(ui, Mark::Tick(selected), label, command, enabled, hint)
     }
-    /// The photo's menu. From the floating toolbar (`toolbar`), entries the
-    /// toolbar already shows at its current width are left out; the
-    /// right-click menu (`None`) lists everything.
-    fn photo_menu(&mut self, ui: &mut egui::Ui, toolbar: Option<IslandLayout>) {
-        let on_toolbar = |test: fn(&IslandLayout) -> bool| toolbar.as_ref().is_some_and(test);
-        if toolbar.is_none() && self.menu_item(ui, t("toolbar.browse"), Some(Command::Grid), false) {
-            self.browser();
-        }
-        if self.menu_item(ui, t("command.open-images"), Some(Command::OpenImages), false) {
-            self.open_dialog(false);
-        }
-        if self.menu_item(ui, t("command.open-folder"), Some(Command::OpenFolder), false) {
-            self.open_dialog(true);
-        }
-        ui.separator();
-        if toolbar.is_none() {
-            if self.menu_item(ui, t("command.fit"), Some(Command::Fit), self.view.sizing == Sizing::Fit) {
-                self.sizing(Sizing::Fit);
+    /// The licences of the parts the app is built from, in Explorer.
+    fn open_licenses(&mut self) {
+        let folder = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("licenses")))
+            .filter(|dir| dir.is_dir());
+        match folder {
+            Some(folder) => {
+                let _ = std::process::Command::new("explorer.exe").arg(folder).spawn();
             }
-            if self.menu_item(ui, t("command.fill"), Some(Command::Fill), self.view.sizing == Sizing::Fill) {
-                self.sizing(Sizing::Fill);
-            }
-            if self.menu_item(ui, t("command.actual-pixels"), Some(Command::ActualPixels), false) {
-                self.actual_pixels();
-            }
+            None => self.notice(t("notice.licenses")),
         }
-        if !on_toolbar(|l| l.show_zoom_steps) {
-            if self.menu_item(ui, t("command.zoom-in"), Some(Command::ZoomIn), false) {
-                self.zoom_by(1.25);
-            }
-            if self.menu_item(ui, t("command.zoom-out"), Some(Command::ZoomOut), false) {
-                self.zoom_by(1. / 1.25);
-            }
+    }
+    /// Help ▸ About: what the program is, its version, where it keeps its
+    /// settings, and the licences of what it is built from.
+    fn about_window(&mut self, ctx: &Context) {
+        let icon = self
+            .about_icon
+            .get_or_insert_with(|| {
+                let image = image::load_from_memory_with_format(include_bytes!("../../assets/photo-viewer.png"), image::ImageFormat::Png)
+                    .map(|image| image.into_rgba8())
+                    .unwrap_or_default();
+                let size = [image.width() as usize, image.height() as usize];
+                ctx.load_texture("about-icon", egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR)
+            })
+            .clone();
+        let folder = self.settings.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut open = true;
+        let (mut close, mut licenses, mut show_folder) = (false, false, false);
+        egui::Window::new(t("about.title"))
+            .id(Id::unique("about"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.);
+                    ui.add(egui::Image::new(&icon).fit_to_exact_size(egui::vec2(64., 64.)));
+                    ui.add_space(6.);
+                    ui.label(RichText::new(t("about.name")).size(20.).color(pal().text_strong));
+                    ui.label(RichText::new(tf("about.version", &[("version", env!("CARGO_PKG_VERSION"))])).size(theme::SMALL).color(pal().muted));
+                    ui.add_space(10.);
+                    ui.add(egui::Label::new(t("about.what")).wrap());
+                    ui.add_space(10.);
+                    ui.label(RichText::new(t("about.data")).size(theme::SMALL).color(pal().muted));
+                    ui.add(egui::Label::new(RichText::new(folder.display().to_string()).size(theme::SMALL)).wrap());
+                    ui.add_space(4.);
+                    ui.add(egui::Label::new(RichText::new(t("about.store")).size(theme::SMALL).color(pal().muted)).wrap());
+                });
+                ui.add_space(14.);
+                crate::dialogs::button_row(ui, |ui| {
+                    close = ui.add(crate::dialogs::button(t("about.close"))).clicked();
+                    licenses = ui.add(crate::dialogs::button(t("menu.licenses"))).clicked();
+                    show_folder = ui.add(crate::dialogs::button(t("about.open_data"))).clicked();
+                });
+            });
+        if licenses {
+            self.open_licenses();
         }
-        if !on_toolbar(|l| l.show_rotate) && self.menu_item(ui, t("command.rotate-right"), Some(Command::RotateRight), false) {
-            self.rotate(1);
+        if show_folder {
+            let _ = std::process::Command::new("explorer.exe").arg(&folder).spawn();
         }
-        // Counterclockwise rotation is keyboard-only (Ctrl+[ by default).
-        if toolbar.is_none() {
-            if self.menu_item(ui, t("command.fullscreen"), Some(Command::Fullscreen), self.fullscreen) {
-                self.set_fullscreen(!self.fullscreen);
-            }
-            if self.menu_item(ui, t("command.pin-toolbar"), Some(Command::PinToolbar), self.settings.preferences.show_ribbon) {
-                self.toggle_ribbon();
-            }
-        }
-        if !on_toolbar(|l| l.show_info) {
-            let showing = if self.focused || self.fullscreen { self.viewer_info } else { self.info };
-            if self.menu_item(ui, t("command.info"), Some(Command::Info), showing) {
-                self.toggle_info();
-            }
-        }
-        let animated = self.image.as_ref().is_some_and(|d| d.frames.len() > 1);
-        let slideshow_label = if self.slideshow { t("menu.slideshow_stop") } else { t("menu.slideshow_start") };
-        if self.menu_item(ui, slideshow_label, (!animated).then_some(Command::Play), false) {
-            self.slideshow = !self.slideshow;
-            self.slide_due = Instant::now()
-                + Duration::from_secs(self.settings.preferences.slideshow_seconds as u64);
-        }
-        if self.menu_item(ui, t("menu.explorer"), None, false) {
-            if let Some(p) = &self.review_target() {
-                reveal_in_explorer(p);
-            }
-        }
-        ui.separator();
-        if self.menu_item(ui, t("command.location"), Some(Command::Location), false) {
-            self.open_location_editor(Vec::new());
-        }
-        if self.menu_item(ui, t("command.copy-to-folder"), Some(Command::CopyToFolder), false) {
-            self.transfer(transfer::Mode::Copy, self.transfer_targets());
-        }
-        if self.menu_item(ui, t("command.move-to-folder"), Some(Command::MoveToFolder), false) {
-            self.transfer(transfer::Mode::Move, self.transfer_targets());
-        }
-        ui.separator();
-        if self.menu_item(ui, t("menu.export"), Some(Command::Export), false) {
-            self.export();
-        }
-        if self.menu_item(ui, t("command.preferences"), Some(Command::Preferences), false) {
-            self.dialogs.open_preferences(&self.settings.preferences);
-        }
-        if self.menu_item(ui, t("command.help"), Some(Command::Help), false) {
-            self.help = true;
-        }
+        self.about = open && !close;
     }
     fn help_window(&mut self, ctx: &Context) {
         let mut open = true;
@@ -3376,7 +3229,7 @@ impl PhotoApp {
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new(t("help.defaults"))
-                        .size(11.)
+                        .size(theme::SMALL)
                         .color(pal().muted),
                 );
                 egui::ScrollArea::vertical()
@@ -3418,6 +3271,19 @@ impl PhotoApp {
                             .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
                             .collect(),
                         ));
+                        // What the folder tree does with a click, explained
+                        // here and not in the subfolder button's tooltip.
+                        rows.push((
+                            t("help.tree"),
+                            [
+                                (t("help.tree_click"), t("help.tree_click_does")),
+                                (t("help.tree_ctrl"), t("help.tree_ctrl_does")),
+                                (t("help.tree_shift"), t("help.tree_shift_does")),
+                            ]
+                            .iter()
+                            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                            .collect(),
+                        ));
                         rows.push((
                             t("help.search"),
                             {
@@ -3454,7 +3320,7 @@ impl PhotoApp {
                     });
                 ui.add_space(6.);
                 ui.separator();
-                if ui.button(t("help.customize")).clicked() {
+                if ui.add(crate::dialogs::button(t("help.customize"))).clicked() {
                     customize = true;
                 }
             });
@@ -3467,7 +3333,7 @@ impl PhotoApp {
         let ctx = &root.ctx().clone();
         // With nothing opened yet, the grid has nothing to say that the
         // welcome does not say better.
-        let nothing_open = self.current.is_none() && self.paths.is_empty() && !self.empty_folder;
+        let nothing_open = self.nothing_open();
         let other = if self.focused || (nothing_open && self.folder_view == FolderView::Grid) {
             FolderView::Photo
         } else {
@@ -3478,7 +3344,7 @@ impl PhotoApp {
         let background = match other {
             FolderView::Statistics => pal().well,
             FolderView::Grid => pal().window,
-            FolderView::Photo | FolderView::Map => parse_color(&self.settings.preferences.background),
+            FolderView::Photo | FolderView::Map => self.photo_background(),
         };
         if other != FolderView::Grid {
             self.grid_hidden();
@@ -3507,9 +3373,10 @@ impl PhotoApp {
                     }
                     FolderView::Photo => {}
                 }
-                // The photo area is dark in both appearances; what is drawn on it
-                // (messages, labels, the compare view) uses the dark colours.
-                theme::on_photo(ui, |ui| {
+                // What is drawn on the photo area (messages, labels, the
+                // compare view) uses the colours of its background.
+                let dark = self.photo_dark();
+                theme::on_photo(ui, dark, |ui| {
                     if comparing {
                         self.compare_canvas(ui, area);
                         return;
@@ -3528,13 +3395,13 @@ impl PhotoApp {
                             let corner = if self.overlay_on_left() { egui::pos2(area.right() - 126., area.top() + 12.) } else { area.min + egui::vec2(12., 12.) };
                             let label = Rect::from_min_size(corner, egui::vec2(114., 26.));
                             ui.painter()
-                                .rect_filled(label, 4., theme::LABEL_SCRIM);
+                                .rect_filled(label, 4., theme::label_scrim());
                             ui.painter().text(
                                 label.center(),
                                 egui::Align2::CENTER_CENTER,
                                 t("canvas.loading_detail"),
-                                FontId::proportional(11.),
-                                theme::LABEL_TEXT,
+                                FontId::proportional(theme::TINY),
+                                theme::label_text(),
                             );
                         }
                     } else if self.current.is_none() && self.paths.is_empty() && self.empty_folder {
@@ -3543,53 +3410,10 @@ impl PhotoApp {
                             egui::Align2::CENTER_CENTER,
                             t("grid.empty"),
                             FontId::proportional(14.),
-                            theme::LABEL_TEXT,
+                            theme::label_text(),
                         );
-                    } else if self.current.is_none() && self.paths.is_empty() {
-                        ui.scope_builder(
-                            egui::UiBuilder::new().max_rect(Rect::from_center_size(
-                                area.center(),
-                                egui::vec2(450., 190.),
-                            )),
-                            |ui| {
-                                ui.vertical_centered(|ui| {
-                                    ui.add_space(15.);
-                                    ui.label(RichText::new(t("canvas.welcome")).size(26.));
-                                    ui.add_space(10.);
-                                    ui.label(
-                                        RichText::new(t("canvas.welcome_hint"))
-                                            .color(pal().muted),
-                                    );
-                                    ui.add_space(22.);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(85.);
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(t("canvas.open_folder"))
-                                                        .color(pal().on_accent),
-                                                )
-                                                .fill(pal().accent_fill),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.open_dialog(true)
-                                        }
-                                        if ui.button(t("canvas.choose_images")).clicked() {
-                                            self.open_dialog(false)
-                                        }
-                                    });
-                                    ui.add_space(20.);
-                                    ui.label(
-                                        RichText::new(
-                                            "JPEG · RAW · TIFF · PNG · GIF · HEIC · WebP · AVIF",
-                                        )
-                                        .size(11.)
-                                        .color(pal().muted),
-                                    );
-                                });
-                            },
-                        );
+                    } else if nothing_open {
+                        self.welcome(ui, area);
                     } else if self.visible.is_empty() && !self.paths.is_empty() && self.filter.active() {
                         self.no_match(ui, area);
                     } else {
@@ -3611,7 +3435,7 @@ impl PhotoApp {
                         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     }
                     if response.hovered() {
-                        let delta = ctx.input(|i| i.smooth_scroll_delta.y);
+                        let delta = zoom_delta(&ctx, self.wheel_in_lines);
                         if delta.abs() > 0.1 {
                             let pointer = ctx
                                 .input(|i| i.pointer.hover_pos())
@@ -3635,9 +3459,43 @@ impl PhotoApp {
                 }
                 response.context_menu(|ui| {
                     ui.set_min_width(250.);
-                    self.photo_menu(ui, None)
+                    self.shown_photo_menu(ui)
                 });
             });
+    }
+    /// With nothing open: what to do first, and the two ways to open.
+    fn welcome(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let place = Rect::from_center_size(area.center(), egui::vec2(area.width().min(560.), 230.));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(t("canvas.welcome")).size(26.));
+                ui.add_space(10.);
+                // With the tree shown, its folders are the quickest way in.
+                let hint = if self.folders_showing() { t("canvas.welcome_tree") } else { t("canvas.welcome_hint") };
+                ui.label(RichText::new(hint).color(pal().muted));
+                ui.add_space(22.);
+                let (open, choose) = (t("canvas.open_folder"), t("canvas.choose_images"));
+                // The pair is centred as one: each button is as wide as its
+                // text needs, but no narrower than the app's buttons are.
+                let padding = 2. * ui.spacing().button_padding.x;
+                let width = |text: &str, least: f32| {
+                    let text = ui.painter().layout_no_wrap(text.to_owned(), egui::TextStyle::Button.resolve(ui.style()), pal().text).size().x;
+                    (text + padding).max(least)
+                };
+                let pair = width(open, 108.) + ui.spacing().item_spacing.x + width(choose, 82.);
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - pair) / 2.).max(0.));
+                    if ui.add(crate::dialogs::primary(ui, open)).clicked() {
+                        self.open_dialog(true);
+                    }
+                    if ui.add(crate::dialogs::button(choose)).clicked() {
+                        self.open_dialog(false);
+                    }
+                });
+                ui.add_space(20.);
+                ui.label(RichText::new(t("canvas.formats")).size(theme::SMALL).color(pal().muted));
+            });
+        });
     }
     /// Nothing matches the filter: say so, and offer the ways out. Besides
     /// switching the filter off, each rule that alone holds photos back can
@@ -3672,7 +3530,7 @@ impl PhotoApp {
                             "filter.empty.pause",
                             &[("rule", &rule.describe()), ("photos", &tn("filter.photos", *count))],
                         );
-                        if ui.button(label).clicked() {
+                        if ui.add(crate::dialogs::button(&label)).clicked() {
                             pause = Some(*index);
                         }
                     }
@@ -3712,31 +3570,20 @@ impl PhotoApp {
                     self.preferences_changed();
                     self.save_settings();
                     if reading_files {
-                        self.import_file_reviews();
+                        self.read_folder_records();
                     }
                 }
                 Action::EditShortcuts => {
                     self.shortcut_editor
                         .open(&self.settings.preferences.shortcuts);
                 }
-                Action::OpenLicenses => {
-                    let folder = std::env::current_exe()
-                        .ok()
-                        .and_then(|exe| exe.parent().map(|dir| dir.join("licenses")))
-                        .filter(|dir| dir.is_dir());
-                    match folder {
-                        Some(folder) => {
-                            let _ = std::process::Command::new("explorer.exe").arg(folder).spawn();
-                        }
-                        None => self.notice(t("notice.licenses")),
-                    }
-                }
+                Action::OpenLicenses => self.open_licenses(),
                 Action::ExportSettings => self.export_file(true),
                 Action::ImportSettings => {
                     let reading_files = !self.settings.preferences.write_xmp;
                     self.import_file(true);
                     if reading_files && self.settings.preferences.write_xmp {
-                        self.import_file_reviews();
+                        self.read_folder_records();
                     }
                 }
                 Action::SetupDefaults => match platform::register_default_viewer() {
@@ -3853,7 +3700,9 @@ impl PhotoApp {
         // The location editor has the map, its list and its details; the
         // filter, the filmstrip and the side panels belong to browsing.
         let editing = self.location_editing();
-        let bar_shown = !focused && !editing && !self.distraction && self.settings.preferences.show_filter_bar;
+        // With nothing open there is nothing to filter or to list.
+        let nothing_open = self.nothing_open();
+        let bar_shown = !focused && !editing && !self.distraction && !nothing_open && self.settings.preferences.show_filter_bar;
         self.filmstrip_rect = None;
         if focused && self.merged() {
             self.caption_strip(root);
@@ -3868,7 +3717,7 @@ impl PhotoApp {
                     self.filter_bar(root);
                 }
                 // The grid shows the same tiles, all of them.
-                if self.folder_view != FolderView::Grid {
+                if self.folder_view != FolderView::Grid && !nothing_open {
                     self.filmstrip(root);
                 }
             }
@@ -3937,6 +3786,9 @@ impl PhotoApp {
         }
         if self.help {
             self.help_window(ctx);
+        }
+        if self.about {
+            self.about_window(ctx);
         }
         if self.fullscreen
             && self.pointer_at.elapsed() > Duration::from_secs(2)
@@ -4011,6 +3863,8 @@ impl eframe::App for PhotoApp {
         self.settings.window_scale = self.window_scale;
         self.save_settings();
         self.meta_token.fetch_add(1, Ordering::Relaxed);
+        self.finish_record_writes();
+        self.loader.finish_thumbnail_writes(Duration::from_millis(500));
     }
 }
 
@@ -4069,7 +3923,7 @@ fn elide(value: &str, count: usize) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum IslandIcon {
     Back,
     Previous,
@@ -4112,6 +3966,36 @@ enum IslandIcon {
     Subfolders,
     /// A tag with a plus: a new keyword.
     TagPlus,
+    /// A folder: open one.
+    Folder,
+    /// A cog: the preferences.
+    Settings,
+    /// A clock turning back: recent folders.
+    History,
+    /// A page with an arrow out: the CSV export.
+    Export,
+    /// An arrow bending back: undo.
+    Undo,
+    /// A dashed square with a tick: select all.
+    SelectAll,
+    /// A dashed square with a cross: select none.
+    Deselect,
+    /// Two sheets: copy.
+    Copy,
+    /// A folder with an arrow: move into a folder.
+    Move,
+    /// A box with an arrow out: show in another program.
+    Explorer,
+    /// The keyboard shortcuts.
+    Keyboard,
+    /// The counterclockwise turn.
+    RotateLeft,
+    /// Cross hairs: a position as coordinates.
+    Coordinates,
+    /// Lines of text: the info overlay.
+    Overlay,
+    /// A clipboard: paste.
+    Paste,
 }
 
 fn island_control(
@@ -4200,7 +4084,7 @@ fn island_text(
         text,
         FontId::proportional(12.),
         if selected {
-            pal().accent
+            pal().lit
         } else {
             pal().text
         },
@@ -4220,7 +4104,7 @@ fn island_icon(
     let color = if !enabled {
         pal().disabled
     } else if selected {
-        pal().accent
+        pal().lit
     } else {
         pal().text
     };
@@ -4265,6 +4149,21 @@ impl IslandIcon {
             Self::Sidebar => icons::LAYOUT_SIDEBAR,
             Self::Subfolders => icons::SUBTASK,
             Self::TagPlus => icons::TAG_PLUS,
+            Self::Folder => icons::FOLDER,
+            Self::Settings => icons::SETTINGS,
+            Self::History => icons::HISTORY,
+            Self::Export => icons::FILE_EXPORT,
+            Self::Undo => icons::ARROW_BACK_UP,
+            Self::SelectAll => icons::SELECT_ALL,
+            Self::Deselect => icons::DESELECT,
+            Self::Copy => icons::COPY,
+            Self::Move => icons::FOLDER_SYMLINK,
+            Self::Explorer => icons::EXTERNAL_LINK,
+            Self::Keyboard => icons::KEYBOARD,
+            Self::RotateLeft => icons::ROTATE,
+            Self::Coordinates => icons::CURRENT_LOCATION,
+            Self::Overlay => icons::LIST_DETAILS,
+            Self::Paste => icons::CLIPBOARD,
         }
     }
 }
@@ -4276,7 +4175,7 @@ fn paint_icon(p: &egui::Painter, center: Pos2, icon: IslandIcon, color: Color32)
 /// controls beside it stay where they are while the value changes.
 fn island_dropdown(ui: &mut egui::Ui, key: &str, text: &str, width: f32, selected: bool) -> egui::Response {
     let response = island_control(ui, key, width, true, selected, text);
-    let color = if selected { pal().accent } else { pal().text };
+    let color = if selected { pal().lit } else { pal().text };
     let rect = response.rect;
     ui.painter().text(
         egui::pos2(rect.left() + 6. + (width - 24.) / 2., rect.center().y),
@@ -4290,7 +4189,7 @@ fn island_dropdown(ui: &mut egui::Ui, key: &str, text: &str, width: f32, selecte
         egui::pos2(rect.right() - 13., rect.center().y),
         icons::CHEVRON_DOWN,
         12.,
-        if selected { pal().accent } else { pal().muted },
+        if selected { pal().lit } else { pal().muted },
     );
     response
 }
@@ -4314,7 +4213,7 @@ fn bar_chip(
     max_text: f32,
 ) -> egui::Response {
     let color = if selected {
-        pal().accent
+        pal().lit
     } else {
         pal().text
     };
@@ -4464,10 +4363,11 @@ fn window_title(path: &Path) -> String {
 fn color_image(pixels: &[u8], width: u32, height: u32) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], pixels)
 }
-fn parse_color(value: &str) -> Color32 {
-    u32::from_str_radix(value.trim_start_matches('#'), 16)
-        .map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
-        .unwrap_or(theme::PHOTO_BACKGROUND)
+/// The photo area's background, as the preferences name it: `auto` is the
+/// appearance's recessed surface (a light gray or charcoal), `dark` the dark
+/// appearance's charcoal in both appearances.
+fn photo_background(value: &str) -> Color32 {
+    if value == "dark" { theme::DARK.well } else { pal().well }
 }
 /// A five-pointed star. It is concave, so it is filled as a triangle fan from
 /// its centre (a convex-polygon fill would bulge its inner corners outward),
@@ -4534,11 +4434,28 @@ fn paint_flag(painter: &egui::Painter, center: Pos2, flag: &str, height: f32, co
                 Stroke::NONE,
             ));
         }
+        // Rejected: the pick flag, with a cross below its cloth, so it reads
+        // as a flag like the other two and not as "close".
         "reject" => {
-            let r = h * 0.78;
-            let stroke = Stroke::new((height / 6.).max(1.4), color);
-            painter.line_segment([center + egui::vec2(-r, -r), center + egui::vec2(r, r)], stroke);
-            painter.line_segment([center + egui::vec2(-r, r), center + egui::vec2(r, -r)], stroke);
+            let pole = -h * 0.6;
+            let stroke = Stroke::new((height / 7.).max(1.1), color);
+            painter.line_segment(
+                [center + egui::vec2(pole, -h), center + egui::vec2(pole, h)],
+                stroke,
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    center + egui::vec2(pole, -h),
+                    center + egui::vec2(h * 0.95, -h * 0.4),
+                    center + egui::vec2(pole, h * 0.2),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            let (middle, r) = (center + egui::vec2(h * 0.45, h * 0.62), h * 0.34);
+            let cross = Stroke::new((height / 8.).max(1.1), color);
+            painter.line_segment([middle + egui::vec2(-r, -r), middle + egui::vec2(r, r)], cross);
+            painter.line_segment([middle + egui::vec2(-r, r), middle + egui::vec2(r, -r)], cross);
         }
         // Unflagged: the pick flag's outline, as in Lightroom's filter bar.
         "none" => {
@@ -4656,7 +4573,30 @@ fn classic_metrics(style: &mut egui::Style) {
     style.spacing.scroll.fade.strength = 0.;
 }
 /// Sizes, both appearances' colours, the appearance to use, and the fonts.
+/// What one line of a wheel notch scrolls: 100 points for Windows' usual
+/// 3 lines, as web browsers on Windows scroll.
+const POINTS_PER_WHEEL_LINE: f32 = 100. / 3.;
+/// The scroll a mouse's wheel notch counts as for zooming: the step zooming
+/// was made for, whatever lists scroll per notch.
+const ZOOM_NOTCH: f32 = 40.;
+
+/// The wheel's turn this frame, for zooming the photo or the map.
+/// `in_lines`: the wheel last turned in notches (a mouse), not points (a
+/// touchpad, which keeps its own pace).
+fn zoom_delta(ctx: &Context, in_lines: bool) -> f32 {
+    let delta = ctx.input(|i| i.smooth_scroll_delta.y);
+    if in_lines {
+        delta * ZOOM_NOTCH / ctx.options(|o| o.input_options.line_scroll_speed).max(1.)
+    } else {
+        delta
+    }
+}
+
 fn configure(ctx: &Context, appearance: &str) {
+    // A mouse wheel notch scrolls lists and the grid as far as Windows'
+    // mouse settings say, not egui's shorter step.
+    let line = platform::wheel_scroll_lines() * POINTS_PER_WHEEL_LINE;
+    ctx.options_mut(|o| o.input_options.line_scroll_speed = line);
     for palette in [&theme::DARK, &theme::LIGHT] {
         let of = if palette.dark { egui::Theme::Dark } else { egui::Theme::Light };
         ctx.style_mut_of(of, |style| {
@@ -4887,9 +4827,9 @@ impl PhotoApp {
                     21 => {
                         // A date rule's editor: quick choices and the calendar.
                         let day = self
-                            .metadata
-                            .values()
-                            .filter_map(|m| m.get("captured_at"))
+                            .paths
+                            .iter()
+                            .filter_map(|path| self.metadata.get(path)?.get("captured_at"))
                             .filter_map(|d| crate::filters::normalize_date(d))
                             .max()
                             .unwrap_or_else(crate::filters::today);
@@ -5001,7 +4941,12 @@ impl PhotoApp {
                         self.browser();
                         let popup = match mode {
                             34 => FILE_POPUP,
-                            35 => BAR_ZOOM_POPUP,
+                            35 => {
+                                // The zoom number is in the top row only
+                                // while a photo is shown.
+                                self.show_folder_view(FolderView::Photo);
+                                BAR_ZOOM_POPUP
+                            }
                             _ => {
                                 self.focus();
                                 self.settings.preferences.show_ribbon = true;
@@ -5179,8 +5124,29 @@ impl PhotoApp {
                             self.place(&[photo.clone()], crate::gps::Position::new(64.9, -18.6));
                         }
                     }
+                    57 => {
+                        // The Photos menu for a selection of three: the
+                        // rating and flag say how many they change.
+                        egui::Popup::close_all(ctx);
+                        self.dialogs = Dialogs::default();
+                        self.browser();
+                        let shown = self.visible.clone();
+                        if shown.len() > 2 {
+                            self.select(shown[0].clone());
+                            let active = self.selection.click(&shown, self.current.as_ref(), &shown[2], Click { ctrl: false, shift: true });
+                            self.select(active);
+                        }
+                        egui::Popup::open_id(ctx, Id::unique(PHOTOS_POPUP));
+                    }
+                    58 => {
+                        // Help ▸ About.
+                        egui::Popup::close_all(ctx);
+                        self.selection.clear();
+                        self.about = true;
+                    }
                     _ => {
                         egui::Popup::close_all(ctx);
+                        self.about = false;
                         // Nothing waits when the window closes.
                         self.discard_positions();
                         let _ = std::fs::write(
@@ -5323,6 +5289,8 @@ impl PhotoApp {
                     "keyword-lists",
                     "preferences-viewing",
                     "preferences-files",
+                    "photos-menu",
+                    "about",
                 ];
                 let mode = modes[cap.step - photos];
                 cap.records.push(serde_json::json!({"mode":mode,"ok":true,"focused":self.focused,"fullscreen":self.fullscreen,"show_ribbon":self.settings.preferences.show_ribbon,"island":self.chrome_rect.map(|r|[r.left(),r.top(),r.width(),r.height()]),"canvas":[self.canvas_rect.left(),self.canvas_rect.top(),self.canvas_rect.width(),self.canvas_rect.height()]}));
@@ -5587,6 +5555,11 @@ fn verify_codecs(arguments: &[std::ffi::OsString]) {
 
 #[path = "caption_bar.rs"]
 mod caption_bar;
+#[path = "controls.rs"]
+mod controls;
+use controls::{Mark, Segment, segmented, switch_line};
+#[path = "menus.rs"]
+mod menus;
 #[path = "compare.rs"]
 mod compare;
 #[path = "folders.rs"]
@@ -5624,6 +5597,7 @@ mod island_tests;
 mod tests {
     use super::*;
     use crate::loading::Completion;
+    use crate::review_xmp::FileReview;
     fn app() -> PhotoApp {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -5747,7 +5721,9 @@ mod tests {
         assert_eq!(app.current, Some(first));
         assert_eq!(app.token, 10);
         drop(app);
-        std::fs::remove_dir_all(folder).unwrap();
+        // The thumbnail writer may still be putting `next`'s thumbnail into
+        // the store inside it.
+        let _ = std::fs::remove_dir_all(folder);
     }
     #[test]
     fn clearing_selection_invalidates_every_pending_completion() {
@@ -5912,6 +5888,121 @@ mod tests {
         assert_eq!(reopened.window_scale, 1.5);
         assert_eq!(reopened.window_size, [1400., 900.]);
     }
+    /// Each photo is read once per session: back in a folder, photos that
+    /// did not change are not read again, and the ratings their files hold
+    /// are still at hand when writing ratings to files is switched on.
+    /// A mouse wheel notch zooms as much as it did before lists scrolled
+    /// further per notch; a touchpad's points are taken as they come.
+    #[test]
+    fn a_wheel_notch_zooms_the_same_whatever_lists_scroll() {
+        let turned = |line: f32, unit: egui::MouseWheelUnit, in_lines: bool| {
+            let ctx = Context::default();
+            ctx.options_mut(|o| o.input_options.line_scroll_speed = line);
+            let mut total = 0.;
+            for frame in 0..120 {
+                let events = if frame == 0 {
+                    vec![egui::Event::MouseWheel {
+                        unit,
+                        delta: egui::vec2(0., 1.),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                } else {
+                    vec![]
+                };
+                let input = egui::RawInput { time: Some(frame as f64 / 60.), events, ..Default::default() };
+                let _ = ctx.run_ui(input, |ui| total += zoom_delta(ui.ctx(), in_lines));
+            }
+            total
+        };
+        for line in [40., 100., 167.] {
+            let notch = turned(line, egui::MouseWheelUnit::Line, true);
+            assert!((notch - ZOOM_NOTCH).abs() < 0.5, "a notch at {line} points per notch zooms by {notch}");
+        }
+        let swipe = turned(100., egui::MouseWheelUnit::Point, false);
+        assert!((swipe - 1.).abs() < 0.1, "a touchpad's point stays a point: {swipe}");
+    }
+    #[test]
+    fn photos_are_read_once_per_session_and_again_when_they_change() {
+        fn settle(app: &mut PhotoApp) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.record_pass && Instant::now() < deadline {
+                app.poll();
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!app.record_pass, "the pass ends");
+            app.poll();
+        }
+        fn open(app: &mut PhotoApp, paths: &[PathBuf]) {
+            app.paths = paths.to_vec();
+            app.read_folder_records();
+        }
+        let mut viewer = app();
+        let root = viewer.settings.path.parent().unwrap().join("records");
+        let (one, two) = (root.join("one"), root.join("two"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let (a, b, c) = (one.join("a.jpg"), one.join("b.jpg"), two.join("c.jpg"));
+        for photo in [&a, &b, &c] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150])).save(photo).unwrap();
+        }
+        let (_, failed) = review_xmp::write_parts(&a, &review_xmp::Edit { review: Some((4, "pick".into())), ..Default::default() });
+        assert!(failed.is_empty());
+        viewer.files_writable = true;
+        viewer.settings.preferences.write_xmp = false;
+        let folder = [a.clone(), b.clone()];
+
+        open(&mut viewer, &folder);
+        assert_eq!(viewer.meta_total, 2, "both photos are new");
+        assert!(viewer.review_import_running);
+        settle(&mut viewer);
+        assert!(!viewer.review_import_running);
+        assert!(viewer.metadata.contains_key(&a) && viewer.kw.photos.contains_key(&b));
+        // Ratings are not written to files: the file's rating stays out of
+        // the library, but the record keeps it.
+        assert_eq!(viewer.reviews.rating(&a), 0);
+        assert_eq!(viewer.records[&a].file.as_ref().and_then(|review| review.rating), Some(4));
+
+        // Another folder, then back: nothing is read again.
+        open(&mut viewer, std::slice::from_ref(&c));
+        settle(&mut viewer);
+        for photo in [&a, &b] {
+            viewer.metadata.get_mut(photo).unwrap().insert("marker".into(), "kept".into());
+        }
+        open(&mut viewer, &folder);
+        assert_eq!(viewer.meta_total, 0, "no photo is new");
+        settle(&mut viewer);
+        assert!(viewer.metadata[&a].contains_key("marker") && viewer.metadata[&b].contains_key("marker"));
+        assert!(viewer.metadata.contains_key(&c), "the other folder's records stay");
+
+        // Switched on, the file's rating joins the library without a new read.
+        viewer.settings.preferences.write_xmp = true;
+        viewer.read_folder_records();
+        settle(&mut viewer);
+        assert_eq!(viewer.reviews.rating(&a), 4);
+        assert_eq!(viewer.reviews.flag(&a), "pick");
+        assert!(viewer.metadata[&a].contains_key("marker"));
+
+        // A photo changed elsewhere is read again; the others are not.
+        image::RgbImage::from_pixel(16, 16, image::Rgb([1, 2, 3])).save(&b).unwrap();
+        open(&mut viewer, &folder);
+        settle(&mut viewer);
+        assert!(viewer.metadata[&a].contains_key("marker"));
+        assert!(!viewer.metadata[&b].contains_key("marker"));
+        assert_eq!(viewer.metadata[&b].get("width").map(String::as_str), Some("16"));
+
+        // A pass replaced by a newer one leaves nothing waiting.
+        viewer.records.clear();
+        open(&mut viewer, &folder);
+        open(&mut viewer, std::slice::from_ref(&c));
+        settle(&mut viewer);
+        thread::sleep(Duration::from_millis(50));
+        viewer.poll();
+        assert!(!viewer.record_pass && !viewer.review_import_running);
+        assert_eq!(viewer.meta_done, viewer.meta_total);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn ratings_reach_the_photo_file_and_are_imported_by_a_new_session() {
         let mut first = app();
@@ -5941,7 +6032,7 @@ mod tests {
         let mut other = app();
         other.files_writable = true;
         other.paths = vec![path.clone()];
-        other.import_file_reviews();
+        other.read_folder_records();
         let deadline = Instant::now() + Duration::from_secs(5);
         while other.reviews.rating(&path) != 4 && Instant::now() < deadline {
             other.poll();
@@ -6046,6 +6137,196 @@ mod tests {
         assert_eq!(std::fs::read(&good).unwrap(), untouched);
         std::fs::remove_dir_all(folder).unwrap();
     }
+    /// What a session read is on disk for the next one: one file per photo
+    /// folder, used while the photos are unchanged.
+    #[test]
+    fn records_kept_on_disk_serve_the_next_session() {
+        /// Opens `paths` as the program does, waits until the scan found
+        /// `photos` photos and their records are read and handed to the
+        /// writer; returns how many had no record when the pass began.
+        fn open(app: &mut PhotoApp, paths: Vec<PathBuf>, photos: usize) -> usize {
+            app.paths.clear();
+            app.open_paths(paths, false);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // An opened photo is shown at once, before the scan.
+            while app.paths.len() != photos && Instant::now() < deadline {
+                app.poll();
+                thread::sleep(Duration::from_millis(2));
+            }
+            let unknown = app.meta_total;
+            while (app.record_pass || !app.records_unsaved.is_empty()) && Instant::now() < deadline {
+                app.poll();
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert!(!app.record_pass && app.records_unsaved.is_empty(), "read and handed to the writer");
+            unknown
+        }
+        fn session(settings: &Path) -> PhotoApp {
+            let (_tx, rx) = mpsc::channel();
+            let mut app = PhotoApp::new(
+                Context::default(),
+                SettingsStore::load(settings),
+                ReviewStore::load(settings.with_file_name("reviews.json")),
+                rx,
+                vec![],
+                None,
+            );
+            app.files_writable = true;
+            app.settings.browsing.subfolders = true;
+            app
+        }
+        let settings = app().settings.path;
+        let root = settings.parent().unwrap().join("kept");
+        let (photos, elsewhere) = (root.join("photos"), root.join("elsewhere"));
+        let inner = photos.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let (a, b, c, d) = (photos.join("a.jpg"), photos.join("b.jpg"), inner.join("c.jpg"), elsewhere.join("d.jpg"));
+        for photo in [&a, &b, &c, &d] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150])).save(photo).unwrap();
+        }
+        for (photo, rating) in [(&a, 4), (&c, 1)] {
+            let (_, failed) = review_xmp::write_parts(photo, &review_xmp::Edit { review: Some((rating, "pick".into())), ..Default::default() });
+            assert!(failed.is_empty());
+        }
+
+        let mut first = session(&settings);
+        assert_eq!(open(&mut first, vec![photos.clone()], 3), 3, "all new");
+        first.finish_record_writes();
+        let store = first.record_store_dir().unwrap();
+        for folder in [&photos, &inner] {
+            assert!(record_store::file_of(&store, folder).exists(), "one file per folder: {folder:?}");
+        }
+
+        // Another program changes a rating in between, inside the photo's
+        // XMP packet: the size stays, only the time tells.
+        let size = std::fs::metadata(&c).unwrap().len();
+        let (_, failed) = review_xmp::write_parts(&c, &review_xmp::Edit { review: Some((2, "pick".into())), ..Default::default() });
+        assert!(failed.is_empty());
+        assert_eq!(std::fs::metadata(&c).unwrap().len(), size, "the rating fits the packet");
+
+        // The next session reads nothing else. To be sure, the photo is made
+        // unreadable with its size and time kept: read, it would lose its
+        // details and its rating.
+        let stat = std::fs::metadata(&a).unwrap();
+        std::fs::write(&a, vec![0; stat.len() as usize]).unwrap();
+        std::fs::File::options().write(true).open(&a).unwrap().set_modified(stat.modified().unwrap()).unwrap();
+        let mut second = session(&settings);
+        assert_eq!(open(&mut second, vec![photos.clone()], 3), 0, "every photo has its record");
+        assert_eq!(second.metadata[&a].get("width").map(String::as_str), Some("8"));
+        assert_eq!(second.records[&a].file.as_ref().and_then(|review| review.rating), Some(4));
+        assert!(second.kw.photos.contains_key(&b));
+        assert_eq!(second.records[&c].file.as_ref().and_then(|review| review.rating), Some(2), "read again");
+        second.finish_record_writes();
+
+        // A photo changed in between is read again. Two photos opened from
+        // Explorer: the folder's other records stay in its file.
+        image::RgbImage::from_pixel(16, 16, image::Rgb([1, 2, 3])).save(&b).unwrap();
+        let mut third = session(&settings);
+        assert_eq!(open(&mut third, vec![b.clone(), d.clone()], 2), 1, "only the photo from elsewhere is new");
+        assert_eq!(third.metadata[&b].get("width").map(String::as_str), Some("16"));
+        third.finish_record_writes();
+        let kept = record_store::load(&store, &photos);
+        assert_eq!(kept.len(), 2, "both photos stay in the folder's file");
+        let changed = kept.iter().find(|record| record.path == b).unwrap();
+        assert_eq!(changed.details.get("width").map(String::as_str), Some("16"));
+        assert_eq!(record_store::load(&store, &elsewhere).len(), 1);
+        let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+    }
+    /// A change made here (keywords, a position) is never written to disk
+    /// with the photo's old stamp, and a pass before it reaches the file
+    /// keeps it.
+    #[test]
+    fn an_edited_photo_keeps_its_change_and_is_not_written_to_disk() {
+        use crate::keywords::Step;
+        fn settle(app: &mut PhotoApp) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.record_pass && Instant::now() < deadline {
+                app.poll();
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!app.record_pass, "the pass ends");
+        }
+        let mut viewer = app();
+        let folder = viewer.settings.path.parent().unwrap().join("edited");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (a, b) = (folder.join("a.jpg"), folder.join("b.jpg"));
+        for photo in [&a, &b] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150])).save(photo).unwrap();
+        }
+        viewer.settings.preferences.write_xmp = true;
+        viewer.files_writable = true;
+        viewer.paths = vec![a.clone(), b.clone()];
+        viewer.visible = viewer.paths.clone();
+        viewer.record_folders.insert(folder.clone());
+        viewer.read_folder_records();
+        settle(&mut viewer);
+        assert!(viewer.records.contains_key(&a) && viewer.kw.photos.contains_key(&a));
+
+        // The change stays in memory: nothing is written to the file.
+        viewer.files_writable = false;
+        viewer.current = Some(a.clone());
+        let wald = vec!["Wald".to_owned()];
+        viewer.change_keywords(vec![Step::Add(wald.clone())]);
+        assert!(viewer.records[&a].edited);
+        viewer.read_folder_records();
+        settle(&mut viewer);
+        assert!(viewer.kw.photos[&a].contains(&wald), "a pass keeps the change");
+
+        viewer.records_unsaved.insert(folder.clone());
+        viewer.finish_record_writes();
+        let kept = record_store::load(&viewer.record_store_dir().unwrap(), &folder);
+        assert_eq!(kept.iter().map(|record| record.path.clone()).collect::<Vec<_>>(), vec![b]);
+        let _ = std::fs::remove_dir_all(viewer.settings.path.parent().unwrap());
+    }
+    /// The keywords of folders seen before stay known; renaming a keyword
+    /// still changes the open folder's photos only.
+    #[test]
+    fn a_renamed_keyword_leaves_the_photos_of_other_folders_alone() {
+        use crate::keywords::tests::{path as keyword, set};
+        use crate::keywords::{Change, Step};
+        let mut viewer = app();
+        let root = viewer.settings.path.parent().unwrap().join("rename-scope");
+        let (one, two) = (root.join("one"), root.join("two"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let (shown, other) = (one.join("a.jpg"), two.join("b.jpg"));
+        for photo in [&shown, &other] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150])).save(photo).unwrap();
+            let edit = review_xmp::Edit { keywords: Some(Change(vec![Step::Add(keyword("Wald"))])), ..Default::default() };
+            assert!(review_xmp::write_parts(photo, &edit).1.is_empty());
+        }
+        let untouched = std::fs::read(&other).unwrap();
+        viewer.files_writable = true;
+        viewer.settings.preferences.write_xmp = true;
+        viewer.kw.list.absorb(&set(&["Wald"]));
+        let settle = |app: &mut PhotoApp, done: &dyn Fn(&PhotoApp) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done(app) && Instant::now() < deadline {
+                app.poll();
+                thread::sleep(Duration::from_millis(10));
+            }
+            app.poll();
+        };
+        // The other folder first, then the one that is shown.
+        for folder in [&other, &shown] {
+            viewer.paths = vec![folder.clone()];
+            viewer.visible = viewer.paths.clone();
+            viewer.keywords_folder_changed();
+            viewer.read_folder_records();
+            settle(&mut viewer, &|app| !app.record_pass);
+        }
+        assert!(viewer.kw.photos.contains_key(&other), "known from before");
+        viewer.rename_keyword(&keyword("Wald"), "Forst");
+        let renamed = set(&["Forst"]);
+        settle(&mut viewer, &|_| review_xmp::read_keywords(&shown).is_ok_and(|read| read.same_keywords(&renamed)));
+        assert!(review_xmp::read_keywords(&shown).unwrap().same_keywords(&renamed));
+        thread::sleep(Duration::from_millis(100));
+        viewer.poll();
+        assert_eq!(std::fs::read(&other).unwrap(), untouched, "the other folder's photo");
+        assert!(viewer.kw.photos[&other].same_keywords(&set(&["Wald"])));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn keywords_reach_the_photo_files_and_a_new_session_reads_them() {
         use crate::keywords::tests::{path as keyword, set};
@@ -6135,7 +6416,7 @@ mod tests {
         other.files_writable = true;
         other.paths = photos.clone();
         other.keywords_folder_changed();
-        other.import_file_reviews();
+        other.read_folder_records();
         let deadline = Instant::now() + Duration::from_secs(5);
         while (other.kw.photos.len() < 2 || other.review_import_running) && Instant::now() < deadline {
             other.poll();

@@ -110,7 +110,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     command!(Command::PreviousPhoto, "previous", "Previous photo", NAVIGATE, ["Left"]),
     command!(Command::FirstPhoto, "first", "First photo", NAVIGATE, ["Home"]),
     command!(Command::LastPhoto, "last", "Last photo", NAVIGATE, ["End"]),
-    command!(Command::Loupe, "loupe", "Photo view (Loupe)", VIEW, ["E", "Enter"]),
+    command!(Command::Loupe, "loupe", "Photo only", VIEW, ["E", "Enter"]),
     command!(Command::Grid, "grid", "Thumbnail grid", VIEW, ["G"]),
     command!(Command::Photo, "photo", "Photo with filmstrip", VIEW, ["Shift+G"]),
     command!(Command::Compare, "compare", "Compare view", VIEW, ["C"]),
@@ -120,9 +120,9 @@ pub const COMMANDS: &[CommandInfo] = &[
     command!(Command::Map, "map", "Map", VIEW, ["Ctrl+Shift+M"]),
     command!(Command::GpsMarkers, "gps-markers", "GPS badges on thumbnails", VIEW, []),
     command!(Command::TileKeywords, "tile-keywords", "Keywords under thumbnails", VIEW, []),
-    command!(Command::Fullscreen, "fullscreen", "Fullscreen photo", VIEW, ["F"]),
-    command!(Command::WindowFullscreen, "window-fullscreen", "Fullscreen window (keeps the layout)", VIEW, ["F11"]),
-    command!(Command::Exit, "exit", "Leave fullscreen, statistics, map, compare, photo view, or slideshow", VIEW, ["Escape"]),
+    command!(Command::Fullscreen, "fullscreen", "Fullscreen", VIEW, ["F"]),
+    command!(Command::WindowFullscreen, "window-fullscreen", "Fullscreen with panels", VIEW, ["F11"]),
+    command!(Command::Exit, "exit", "Back one step", VIEW, ["Escape"]),
     command!(Command::ToggleZoom, "toggle-zoom", "Toggle zoom (fit ↔ 100%)", VIEW, ["Z", "Space"]),
     command!(Command::ZoomIn, "zoom-in", "Zoom in", VIEW, ["Ctrl+Equals", "Ctrl+Plus"]),
     command!(Command::ZoomOut, "zoom-out", "Zoom out", VIEW, ["Ctrl+Minus"]),
@@ -134,7 +134,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     command!(Command::Info, "info", "Photo information", VIEW, ["Ctrl+I"]),
     command!(Command::InfoOverlay, "info-overlay", "Info overlay: next set", VIEW, ["I"]),
     command!(Command::Keywords, "keywords", "Keywords", VIEW, ["Ctrl+K"]),
-    command!(Command::Location, "location", "Edit location…", VIEW, ["Ctrl+G"]),
+    command!(Command::Location, "location", "Edit location on the map…", VIEW, ["Ctrl+G"]),
     command!(Command::Folders, "folders", "Folder tree", VIEW, ["Ctrl+B"]),
     command!(Command::Subfolders, "subfolders", "Include subfolders", VIEW, []),
     command!(Command::UndoKeywords, "undo-keywords", "Undo the last keyword change", REVIEW, ["Ctrl+Z"]),
@@ -164,13 +164,13 @@ pub const COMMANDS: &[CommandInfo] = &[
     command!(Command::UnflagAndNext, "unflag-next", "Remove flag, go to next", REVIEW, ["Shift+U"]),
     command!(Command::FlagUp, "flag-up", "Raise flag (reject → none → pick)", REVIEW, ["Ctrl+Up"]),
     command!(Command::FlagDown, "flag-down", "Lower flag (pick → none → reject)", REVIEW, ["Ctrl+Down"]),
-    command!(Command::OpenImages, "open-images", "Open images…", APP, ["Ctrl+O"]),
+    command!(Command::OpenImages, "open-images", "Open photos…", APP, ["Ctrl+O"]),
     command!(Command::OpenFolder, "open-folder", "Open folder…", APP, ["Ctrl+Shift+I", "Ctrl+Shift+O"]),
     command!(Command::CopyToFolder, "copy-to-folder", "Copy to folder…", APP, []),
     command!(Command::MoveToFolder, "move-to-folder", "Move to folder…", APP, []),
     command!(Command::SelectAll, "select-all", "Select all", SELECTION, ["Ctrl+A"]),
     command!(Command::SelectNone, "select-none", "Select none", SELECTION, ["Ctrl+D"]),
-    command!(Command::Filters, "filters", "Filter search", FILTER, ["Ctrl+F"]),
+    command!(Command::Filters, "filters", "Add filter", FILTER, ["Ctrl+F"]),
     command!(Command::FilterBar, "filter-bar", "Show or hide the filter bar", FILTER, ["Ctrl+Shift+F"]),
     command!(Command::FilterToggle, "filter-toggle", "Switch the filter off or on", FILTER, ["Ctrl+L"]),
     command!(Command::Export, "export", "Export ratings and flags (CSV)…", APP, ["Ctrl+Shift+E"]),
@@ -599,24 +599,16 @@ impl Editor {
                 ui.add_space(8.);
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button(crate::lang::t("shortcuts.reset")).clicked() {
+                    if ui.add(crate::dialogs::button(crate::lang::t("shortcuts.reset"))).clicked() {
                         draft = Keymap::new(&BTreeMap::new());
                         self.capturing = None;
                         self.message = None;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(crate::lang::t("shortcuts.save")).color(crate::theme::pal().on_accent),
-                                )
-                                .fill(crate::theme::pal().accent_fill),
-                            )
-                            .clicked()
-                        {
+                        if ui.add(crate::dialogs::primary(ui, crate::lang::t("shortcuts.save"))).clicked() {
                             result = EditorResult::Save(draft.overrides());
                         }
-                        if ui.button(crate::lang::t("dialog.cancel")).clicked() {
+                        if ui.add(crate::dialogs::button(crate::lang::t("dialog.cancel"))).clicked() {
                             result = EditorResult::Close;
                         }
                     });

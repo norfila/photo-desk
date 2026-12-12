@@ -153,7 +153,7 @@ impl Dialogs {
                 setting_row(ui, t("preferences.appearance"), Some(t("preferences.appearance_hint")), CONTROL, |ui| {
                     dropdown(ui, "appearance", &mut draft.appearance, &appearances)
                 });
-                let backgrounds = choices(&[("#121416", "preferences.background_charcoal"), ("#08090a", "preferences.background_black"), ("#303030", "preferences.background_gray")]);
+                let backgrounds = choices(&[("auto", "preferences.background_auto"), ("dark", "preferences.background_dark")]);
                 setting_row(ui, t("preferences.background"), None, CONTROL, |ui| dropdown(ui, "photo-background", &mut draft.background, &backgrounds));
                 switch_row(ui, t("preferences.merge_title_bar"), Some(t("preferences.merge_title_bar_hint")), &mut draft.merge_title_bar);
                 switch_row(ui, t("preferences.show_ribbon"), Some(t("preferences.show_ribbon_hint")), &mut draft.show_ribbon);
@@ -379,7 +379,9 @@ pub(crate) fn button(label: &str) -> Button<'_> {
     Button::new(label).min_size(egui::vec2(82.0, 30.0))
 }
 pub(crate) fn primary<'a>(ui: &egui::Ui, label: &'a str) -> Button<'a> {
-    Button::new(RichText::new(label).color(ui.visuals().selection.stroke.color))
+    // The accent itself is 4.49:1 on this fill in the light set; `lit` is
+    // the text colour of every lit control.
+    Button::new(RichText::new(label).color(crate::theme::pal().lit))
         .fill(ui.visuals().selection.bg_fill)
         .min_size(egui::vec2(108.0, 30.0))
 }

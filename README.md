@@ -45,7 +45,7 @@ when you move it.
 
 Runs on 64-bit Windows 10 and 11. The build is unsigned, so Windows may warn the
 first time, and it has no automatic updater. To open photos by double-click in
-Explorer, use **Tools → Preferences… → System → Set up double-click opening…**.
+Explorer, use **File → Preferences… → System → Set up double-click opening…**.
 
 ## Build from source
 
@@ -71,6 +71,9 @@ build details, including a plain `cargo build`, are in the
 
 - Preferences and filter presets: `%LOCALAPPDATA%\Photo viewer\settings.json`
 - Review index for fast filtering: `%LOCALAPPDATA%\Photo viewer\reviews.json`
+- What was read from the photos (details, keywords, the ratings and flags in the files) and their
+  thumbnails, per photo folder, so a folder seen before is ready at once:
+  `%LOCALAPPDATA%\Photo viewer\store`. It is safe to delete; both are then made again.
 - Keyword lists for the tree and the type-ahead: `%LOCALAPPDATA%\Photo viewer\keywords.json`
 - Map tiles, when street or satellite view is on: `%LOCALAPPDATA%\Photo viewer\map-tiles`
 
@@ -84,3 +87,10 @@ build details, including a plain `cargo build`, are in the
 
 Bundled libraries, map data and their licenses are listed in
 [rust-viewer/THIRD_PARTY_NOTICES.md](rust-viewer/THIRD_PARTY_NOTICES.md).
+
+## License
+
+Photo viewer's own code is licensed under the [MIT License](LICENSE).
+The libraries bundled with the built app keep their own licenses. The HEIC
+support includes x265, which is under GPLv2; see the third-party notices for
+its source code.

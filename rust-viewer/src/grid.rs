@@ -168,7 +168,7 @@ impl PhotoApp {
                 self.sort_by(self.sort_key(), !descending);
             }
             if self.sorting.waiting {
-                ui.label(RichText::new(t("sort.reading")).size(11.).color(pal().muted));
+                ui.label(RichText::new(t("sort.reading")).size(theme::SMALL).color(pal().muted));
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let mut width = self.settings.browsing.tile;

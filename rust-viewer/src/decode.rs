@@ -470,6 +470,8 @@ pub fn read_metadata(path: &Path) -> Result<Metadata, String> {
 
 /// Extra container packets are read only for the information panel. Thumbnail
 /// selection and folder filters keep the inexpensive photographic EXIF path.
+/// A change to what this reads needs a new `records::FORMAT`, so that
+/// details kept on disk are read again.
 pub fn read_metadata_full(path: &Path) -> Result<Metadata, String> {
     let (mut metadata, _) = metadata_and_orientation(path, true)?;
     metadata_extra::scan_container(path, &mut metadata);
@@ -672,8 +674,8 @@ fn metadata_and_orientation(path: &Path, expanded: bool) -> Result<(Metadata, u3
         }
     }
     if !result.contains_key("width") {
-        if let Ok([width, height]) = image::image_dimensions(path)
-            .map(|(w, h)| [w, h])
+        if let Ok([width, height]) = jpeg_dimensions(path)
+            .or_else(|_| image::image_dimensions(path).map(|(w, h)| [w, h]).map_err(|e| e.to_string()))
             .or_else(|_| native::dimensions(path))
             .or_else(|_| header_dimensions(path))
         {
@@ -770,6 +772,52 @@ fn gps_summary(exif: &exif::Exif) -> Vec<(&'static str, String)> {
         }
     }
     summary
+}
+
+/// A JPEG's size from its frame header, reached by skipping from marker to
+/// marker. `image` reads the whole file to say it, which for a folder of
+/// photos without the size in their EXIF data is most of the time spent on
+/// their details.
+fn jpeg_dimensions(path: &Path) -> Result<[u32; 2], String> {
+    let not_found = || "No JPEG frame header was found".to_string();
+    let mut file = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
+    let mut two = [0u8; 2];
+    file.read_exact(&mut two).map_err(|e| e.to_string())?;
+    if two != [0xFF, 0xD8] {
+        return Err(not_found());
+    }
+    for _ in 0..4096 {
+        file.read_exact(&mut two).map_err(|e| e.to_string())?;
+        if two[0] != 0xFF {
+            return Err(not_found());
+        }
+        // Fill bytes may stand before a marker.
+        while two[1] == 0xFF {
+            file.read_exact(&mut two[1..]).map_err(|e| e.to_string())?;
+        }
+        let marker = two[1];
+        match marker {
+            0x01 | 0xD0..=0xD8 => continue,
+            0xD9 | 0xDA => return Err(not_found()),
+            _ => {}
+        }
+        file.read_exact(&mut two).map_err(|e| e.to_string())?;
+        let length = u16::from_be_bytes(two);
+        if length < 2 {
+            return Err(not_found());
+        }
+        // Start of frame, of any coding; C4, C8 and CC are other tables.
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let mut frame = [0u8; 5];
+            file.read_exact(&mut frame).map_err(|e| e.to_string())?;
+            let height = u16::from_be_bytes([frame[1], frame[2]]) as u32;
+            let width = u16::from_be_bytes([frame[3], frame[4]]) as u32;
+            // A height of 0 is given later in the file; `image` finds it.
+            return if width > 0 && height > 0 { Ok([width, height]) } else { Err(not_found()) };
+        }
+        file.seek_relative(i64::from(length) - 2).map_err(|e| e.to_string())?;
+    }
+    Err(not_found())
 }
 
 fn header_dimensions(path: &Path) -> Result<[u32; 2], String> {
@@ -1174,6 +1222,14 @@ mod native {
     }
 }
 
+/// What the file system says about a photo now (its name, path, times and
+/// whether it is read-only), over details kept from an earlier read of it.
+pub(crate) fn refresh_file_fields(path: &Path, stat: &std::fs::Metadata, metadata: &mut Metadata) {
+    metadata.insert("file_name".into(), path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    metadata.insert("path".into(), path.to_string_lossy().into_owned());
+    metadata_extra::add_file_fields(stat, metadata);
+}
+
 #[path = "decode/heif.rs"]
 mod heif;
 #[path = "decode/metadata_extra.rs"]
@@ -1186,6 +1242,39 @@ pub mod quick;
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The frame header gives the size `image` gives, also behind metadata
+    /// larger than any fixed amount read from the start.
+    #[test]
+    fn a_jpeg_size_is_read_from_its_frame_header() {
+        let folder = std::env::temp_dir().join(format!("photo-viewer-jpeg-size-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let plain = folder.join("plain.jpg");
+        image::RgbImage::from_pixel(37, 21, image::Rgb([90, 120, 150])).save(&plain).unwrap();
+        assert_eq!(jpeg_dimensions(&plain), Ok([37, 21]));
+        assert_eq!(image::image_dimensions(&plain).unwrap(), (37, 21));
+
+        // Two 64 KB application segments and fill bytes before the frame.
+        let bytes = std::fs::read(&plain).unwrap();
+        let mut padded = vec![0xFF, 0xD8];
+        for _ in 0..2 {
+            padded.extend([0xFF, 0xFF, 0xEF, 0xFF, 0xFF]);
+            padded.extend(std::iter::repeat_n(0u8, 0xFFFF - 2));
+        }
+        padded.extend(&bytes[2..]);
+        let large = folder.join("large.jpg");
+        std::fs::write(&large, &padded).unwrap();
+        assert_eq!(jpeg_dimensions(&large), Ok([37, 21]));
+        assert_eq!(image::image_dimensions(&large).unwrap(), (37, 21));
+
+        // Not a JPEG, or cut off before its frame: left to the other readers.
+        let png = folder.join("other.png");
+        image::RgbImage::from_pixel(5, 5, image::Rgb([1, 2, 3])).save(&png).unwrap();
+        assert!(jpeg_dimensions(&png).is_err());
+        let cut = folder.join("cut.jpg");
+        std::fs::write(&cut, &padded[..70_000]).unwrap();
+        assert!(jpeg_dimensions(&cut).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
     #[test]
     fn histogram_samples_an_even_grid_of_the_whole_photo() {
         // 4096 × 1024 pixels. Taking every 16th pixel in one long line would

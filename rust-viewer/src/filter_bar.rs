@@ -389,9 +389,16 @@ impl PhotoApp {
         } else {
             t("filter.switch.off")
         };
-        let response = crate::dialogs::switch(ui, self.filter.enabled, has_rules).on_hover_text(self.hint(label, Command::FilterToggle));
+        // Named, so the switch is not read as the bar's own on and off; as
+        // with a checkbox, its name switches it too.
+        let hint = self.hint(label, Command::FilterToggle);
+        let color = if has_rules { pal().text_soft } else { pal().disabled };
+        let name = ui
+            .add(egui::Label::new(RichText::new(t("filter.title")).size(12.).color(color)).sense(if has_rules { Sense::click() } else { Sense::hover() }))
+            .on_hover_text(&hint);
+        let response = crate::dialogs::switch(ui, self.filter.enabled, has_rules).on_hover_text(&hint);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, has_rules, self.filter.enabled, label));
-        if response.clicked() {
+        if response.clicked() || name.clicked() {
             self.toggle_filter();
         }
     }
@@ -463,7 +470,8 @@ impl PhotoApp {
                 _ if shown.is_some_and(|s| star <= s) => {
                     if lit { pal().accent } else { pal().accent.gamma_multiply(0.4) }
                 }
-                _ => pal().faint,
+                // Unlit, but still seen: 3:1 against the bar.
+                _ => pal().dim,
             };
             paint_star(ui.painter(), center, 7.5, color);
         }
@@ -584,11 +592,12 @@ impl PhotoApp {
             let mut action = None;
             for response in [&body, &chip.op] {
                 response.context_menu(|ui| {
-                    if ui.button(if paused { t("rule.resume") } else { t("rule.pause") }).clicked() {
+                    let (icon, label) = if paused { (IslandIcon::Play(true), t("rule.resume")) } else { (IslandIcon::Play(false), t("rule.pause")) };
+                    if self.menu_line(ui, Mark::Icon(icon), label, None, true, None) {
                         action = Some(false);
                         ui.close();
                     }
-                    if ui.button(t("filter.remove")).clicked() {
+                    if self.menu_line(ui, Mark::Icon(IslandIcon::Trash), t("filter.remove"), None, true, None) {
                         action = Some(true);
                         ui.close();
                     }
@@ -797,8 +806,8 @@ impl PhotoApp {
         match (kind, rule.op.as_str()) {
             (Kind::Rating, _) => self.rating_values(ui, &mut rule),
             (Kind::Location, "within") => {
-                ui.label(RichText::new(t("map.rule_hint")).size(11.).color(pal().muted));
-                if ui.button(t("map.show_area")).clicked() {
+                ui.label(RichText::new(t("map.rule_hint")).size(theme::SMALL).color(pal().muted));
+                if ui.add(crate::dialogs::button(t("map.show_area"))).clicked() {
                     let area = crate::filters::Area::from_values(&rule.values);
                     self.open_map(area);
                     outcome = Outcome::Done;
@@ -842,7 +851,7 @@ impl PhotoApp {
                         self.fui.slider_rect = Some(_slider);
                     }
                 } else if self.meta_done < self.meta_total {
-                    ui.label(RichText::new(t("filter.reading_short")).size(11.).color(pal().muted));
+                    ui.label(RichText::new(t("filter.reading_short")).size(theme::SMALL).color(pal().muted));
                 }
             }
             (Kind::Date, "last_days") => {
@@ -873,7 +882,7 @@ impl PhotoApp {
                 if !days.is_empty() {
                     calendar(ui, &days, &mut rule);
                 } else if self.meta_done < self.meta_total {
-                    ui.label(RichText::new(t("filter.reading_short")).size(11.).color(pal().muted));
+                    ui.label(RichText::new(t("filter.reading_short")).size(theme::SMALL).color(pal().muted));
                 }
             }
         }
@@ -910,7 +919,7 @@ impl PhotoApp {
             ui.spacing_mut().item_spacing.x = spacing;
             for (i, center) in centers.into_iter().enumerate() {
                 let lit = stars.is_some_and(|s| i as u8 + 1 <= s);
-                paint_star(ui.painter(), center, 8., if lit { pal().accent } else { pal().faint });
+                paint_star(ui.painter(), center, 8., if lit { pal().accent } else { pal().dim });
             }
             if let Some(star) = clicked {
                 rule.values = vec![star.to_string()];
@@ -1102,14 +1111,14 @@ impl PhotoApp {
             response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
         };
         if entries.is_empty() {
-            ui.label(RichText::new(t("preset.none")).size(11.).color(pal().muted));
+            ui.label(RichText::new(t("preset.none")).size(theme::SMALL).color(pal().muted));
         }
         for entry in entries {
             if let Some((key, text)) = self.fui.renaming.as_mut().filter(|(key, _)| *key == entry.key) {
                 let mut confirmed = false;
                 ui.horizontal(|ui| {
                     confirmed = name_box(ui, text, &mut self.fui.focus_name, "preset-rename");
-                    confirmed |= ui.button(t("preset.rename_confirm")).clicked();
+                    confirmed |= ui.add(crate::dialogs::primary(ui, t("preset.rename_confirm"))).clicked();
                 });
                 if confirmed && !text.trim().is_empty() {
                     action = Some(PresetAction::Rename(key.clone(), text.trim().to_owned()));
@@ -1181,7 +1190,7 @@ impl PhotoApp {
                 let mut confirmed = false;
                 ui.horizontal(|ui| {
                     confirmed = name_box(ui, name, &mut self.fui.focus_name, "preset-new");
-                    confirmed |= ui.button(t("preset.save_confirm")).clicked();
+                    confirmed |= ui.add(crate::dialogs::primary(ui, t("preset.save_confirm"))).clicked();
                 });
                 if confirmed && !name.trim().is_empty() {
                     action = Some(PresetAction::Save(name.trim().to_owned()));
@@ -1347,10 +1356,10 @@ impl PhotoApp {
                     egui::vec2(ui.available_width(), 32.),
                     egui::Layout::right_to_left(Align::Center),
                     |ui| {
-                        if ui.button(t("preset.import_keep")).clicked() {
+                        if ui.add(crate::dialogs::primary(ui, t("preset.import_keep"))).clicked() {
                             choice = Some(false);
                         }
-                        if ui.button(t("preset.import_replace")).clicked() {
+                        if ui.add(crate::dialogs::button(t("preset.import_replace"))).clicked() {
                             choice = Some(true);
                         }
                     },
@@ -1566,7 +1575,7 @@ fn calendar(ui: &mut egui::Ui, days: &[(String, usize)], rule: &mut Rule) {
                 rect.min + egui::vec2((column as f32 + 0.5) * cell.x, 8.),
                 egui::Align2::CENTER_CENTER,
                 name,
-                FontId::proportional(10.),
+                FontId::proportional(theme::TINY),
                 pal().dim,
             );
         }
@@ -1735,7 +1744,7 @@ fn range_slider(ui: &mut egui::Ui, numbers: &[(f64, String, usize)], rule: &mut 
         painter.circle_stroke(egui::pos2(x_of(*index), line_y), 6., Stroke::new(1.5_f32, pal().window));
     }
     let label = |index: usize, align: egui::Align2, x: f32| {
-        painter.text(egui::pos2(x, rect.bottom() - 6.), align, lang::decimal(&numbers[index].1), FontId::proportional(10.5), pal().dim);
+        painter.text(egui::pos2(x, rect.bottom() - 6.), align, lang::decimal(&numbers[index].1), FontId::proportional(theme::TINY), pal().dim);
     };
     label(0, egui::Align2::LEFT_CENTER, rect.left() + 2.);
     label(last, egui::Align2::RIGHT_CENTER, rect.right() - 2.);

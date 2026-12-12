@@ -204,8 +204,40 @@ impl PhotoApp {
             self.sort_data_read();
         }
     }
-    /// The entries that choose the order, in the View menu and in the grid's
-    /// own menu.
+    /// The order of the filmstrip, small enough for its header line: the
+    /// direction and the sort key. A click opens the same entries as the
+    /// grid header's menu.
+    pub(super) fn sort_link(&mut self, ui: &mut egui::Ui) {
+        let id = Id::unique("filmstrip-sort-menu");
+        let open = egui::Popup::is_id_open(ui.ctx(), id);
+        let descending = self.settings.browsing.descending;
+        let glyph = if descending { icons::SORT_DESCENDING } else { icons::SORT_ASCENDING };
+        let color = if open { pal().lit } else { pal().muted };
+        let text = format!("{} {}", t("sort.title"), self.sort_key().label());
+        let response = ui
+            .scope(|ui| {
+                ui.spacing_mut().button_padding = egui::vec2(6., 0.);
+                ui.add(
+                    egui::Button::new((
+                        RichText::new(glyph.to_string()).font(icons::font(13.)).color(color),
+                        RichText::new(text).size(theme::SMALL).color(color),
+                    ))
+                    .frame_when_inactive(false)
+                    .selected(open),
+                )
+            })
+            .inner
+            .on_hover_text(t(if descending { "sort.descending" } else { "sort.ascending" }));
+        if response.clicked() {
+            egui::Popup::toggle_id(ui.ctx(), id);
+        }
+        popup_below(id, &response, |ui| {
+            popup_style(ui, 200.);
+            self.sort_entries(ui);
+        });
+    }
+    /// The entries that choose the order, in the grid's and the filmstrip's
+    /// menus.
     pub(super) fn sort_entries(&mut self, ui: &mut egui::Ui) {
         let (chosen, descending) = (self.sort_key(), self.settings.browsing.descending);
         for key in SortKey::ALL {

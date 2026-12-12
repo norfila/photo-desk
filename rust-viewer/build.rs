@@ -7,6 +7,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../assets/photo-viewer.ico");
     println!("cargo:rerun-if-changed=assets/viewer.manifest");
     println!("cargo:rerun-if-env-changed=PHOTO_VIEWER_ZIG");
+    copy_languages();
     if !env::var("TARGET").unwrap_or_default().contains("windows") {
         return;
     }
@@ -145,4 +146,32 @@ fn rc_path(path: &Path) -> String {
     path.to_string_lossy()
         .trim_start_matches(r"\\?\")
         .replace('\\', "\\\\")
+}
+
+/// Copy lang/*.toml beside the program that cargo builds. The program reads
+/// its language files from there, and a file there overrides the English
+/// built in, so an old copy would show old texts. (scripts/build-rust.ps1
+/// copies them into the release folder in the same way.)
+fn copy_languages() {
+    let source = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("lang");
+    println!("cargo:rerun-if-changed=lang");
+    // OUT_DIR lies in <profile>/build/, one or two folders down depending
+    // on the version of Cargo; the program is built into <profile>.
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let Some(profile) = out.ancestors().find(|dir| dir.file_name().is_some_and(|name| name == "build")).and_then(Path::parent) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&source) else {
+        return;
+    };
+    let target = profile.join("lang");
+    if fs::create_dir_all(&target).is_err() {
+        return;
+    }
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|extension| extension == "toml") {
+            let _ = fs::copy(&path, target.join(entry.file_name()));
+        }
+    }
 }

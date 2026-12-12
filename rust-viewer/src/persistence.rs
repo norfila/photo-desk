@@ -21,6 +21,10 @@ pub struct ViewPreferences {
     /// Trial: the top row in the place of the window's title bar.
     pub merge_title_bar: bool,
     pub external_focused: bool,
+    /// Behind the photo: `auto` (as the appearance) or `dark` (always
+    /// dark). Saved as `photo_background`; the older `background` key held a
+    /// colour only, its default charcoal for "not chosen".
+    #[serde(rename = "photo_background")]
     pub background: String,
     /// Light or dark: `system` (as Windows), `light` or `dark`.
     pub appearance: String,
@@ -108,6 +112,9 @@ impl Overlay {
         overlay
     }
 }
+/// The photo backgrounds that can be chosen: as the appearance, or always
+/// dark (for judging colour, also in the light appearance).
+pub const PHOTO_BACKGROUNDS: [&str; 2] = ["auto", "dark"];
 impl Default for ViewPreferences {
     fn default() -> Self {
         Self {
@@ -116,7 +123,7 @@ impl Default for ViewPreferences {
             start_fullscreen: false,
             merge_title_bar: false,
             external_focused: true,
-            background: "#121416".into(),
+            background: "auto".into(),
             appearance: "system".into(),
             slideshow_seconds: 4,
             photo_sizing: "fill".into(),
@@ -181,8 +188,19 @@ impl ViewPreferences {
                 }
             }
         }
-        if let Some(value) = object.get("background").and_then(Value::as_str) {
-            preferences.background = value.into();
+        // Charcoal, Black and Gray were chosen as colours: all three are
+        // "always dark" now.
+        if let Some(value) = object.get("photo_background").and_then(Value::as_str) {
+            preferences.background = if value.starts_with('#') { "dark" } else { value }.into();
+        } else if let Some(value) = object.get("background").and_then(Value::as_str) {
+            // Charcoal was the default before the background could follow
+            // the appearance: read it as not chosen. Another colour was.
+            preferences.background = match value {
+                "#121416" => "auto",
+                colour if colour.starts_with('#') => "dark",
+                other => other,
+            }
+            .into();
         }
         if let Some(value) = object.get("appearance").and_then(Value::as_str) {
             if ["system", "light", "dark"].contains(&value) {
@@ -232,8 +250,8 @@ impl ViewPreferences {
         preferences
     }
     pub fn normalize(&mut self) {
-        if !["#121416", "#08090a", "#303030"].contains(&self.background.as_str()) {
-            self.background = "#121416".into();
+        if !PHOTO_BACKGROUNDS.contains(&self.background.as_str()) {
+            self.background = "auto".into();
         }
         if !["fit", "fill"].contains(&self.photo_sizing.as_str()) {
             self.photo_sizing = "fill".into();
@@ -715,12 +733,31 @@ mod tests {
         );
         fs::write(&path, r##"{"version":1,"preferences":{"background":"bad","photo_sizing":"none","slideshow_seconds":999},"favorites":[null,{},1],"window_size":[-1,999999]}"##).unwrap();
         let loaded = SettingsStore::load(&path);
-        assert_eq!(loaded.preferences.background, "#121416");
+        assert_eq!(loaded.preferences.background, "auto");
         assert_eq!(loaded.preferences.photo_sizing, "fill");
         assert_eq!(loaded.preferences.slideshow_seconds, 60);
         assert_eq!(loaded.window_size, [640.0, 4320.0]);
         assert!(loaded.presets.user.is_empty());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    /// The old default charcoal is read once as "as the appearance"; a
+    /// dark colour chosen since, charcoal included, is "always dark".
+    #[test]
+    fn the_old_default_background_follows_the_appearance_and_a_choice_stays() {
+        let read = |value: serde_json::Value| ViewPreferences::from_value(&value).background;
+        assert_eq!(read(serde_json::json!({"background": "#121416"})), "auto");
+        assert_eq!(read(serde_json::json!({"background": "#08090a"})), "dark");
+        assert_eq!(read(serde_json::json!({})), "auto");
+        for chosen in ["#121416", "#08090a", "#303030"] {
+            assert_eq!(read(serde_json::json!({"photo_background": chosen})), "dark", "{chosen} was chosen: always dark");
+        }
+        assert_eq!(read(serde_json::json!({"photo_background": "auto"})), "auto");
+        assert_eq!(read(serde_json::json!({"photo_background": "purple"})), "auto");
+        let mut chosen = ViewPreferences::default();
+        chosen.background = "dark".into();
+        let saved = serde_json::to_value(&chosen).unwrap();
+        assert!(saved.get("background").is_none(), "{saved}");
+        assert_eq!(ViewPreferences::from_value(&saved).background, "dark", "always dark, chosen, stays");
     }
     #[test]
     fn failed_persistence_does_not_keep_a_phantom_preset() {

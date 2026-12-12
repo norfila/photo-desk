@@ -20,6 +20,9 @@ mod metadata;
 mod persistence;
 mod platform;
 mod presets;
+mod record_store;
+mod records;
+mod thumb_store;
 #[cfg(test)]
 mod regression;
 mod review_xmp;

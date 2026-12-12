@@ -58,6 +58,16 @@ pub(super) struct TileEvents {
     location: bool,
     reveal: bool,
     focus: bool,
+    /// A command from the menu (keywords), for the photo right-clicked,
+    /// which is selected first.
+    command: Option<Command>,
+    /// A rating or flag from the menu, for every photo it was opened for.
+    review: Option<Review>,
+}
+/// A rating or a flag chosen in a thumbnail's menu.
+enum Review {
+    Rate(u8),
+    Flag(&'static str),
 }
 impl PhotoApp {
     /// Draws the tile of `path` into `rect` and notes what was done to it.
@@ -150,7 +160,7 @@ impl PhotoApp {
             egui::pos2(rect.min.x + 8., rect.max.y - 33. - lifted),
             egui::Align2::LEFT_TOP,
             name,
-            FontId::proportional(10.5),
+            FontId::proportional(theme::TINY),
             text_color,
         );
         // The keywords, as far as they fit; all of them, with their
@@ -160,7 +170,7 @@ impl PhotoApp {
             Some((names, whole)) => {
                 let line = Rect::from_min_max(egui::pos2(rect.min.x + 8., rect.max.y - 33.), egui::pos2(rect.max.x - 8., rect.max.y - 19.));
                 let color = if is_selected || also_selected { text_color } else { pal().text_soft };
-                let mut job = egui::text::LayoutJob::simple_singleline(names, FontId::proportional(10.), color);
+                let mut job = egui::text::LayoutJob::simple_singleline(names, FontId::proportional(theme::TINY), color);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(line.width());
                 let galley = ui.painter().layout_job(job);
                 ui.painter().galley(line.min, galley, color);
@@ -227,26 +237,21 @@ impl PhotoApp {
                 events.secondary = Some(active);
             }
         }
+        // The same list as the Photos menu: for the photo right-clicked,
+        // and Copy, Move and Show for the selection it belongs to.
         response.context_menu(|ui| {
-            ui.set_min_width(220.);
-            if self.menu_item(ui, t("command.copy-to-folder"), Some(Command::CopyToFolder), false) {
-                events.transfer = Some(transfer::Mode::Copy);
-            }
-            if self.menu_item(ui, t("command.move-to-folder"), Some(Command::MoveToFolder), false) {
-                events.transfer = Some(transfer::Mode::Move);
-            }
-            ui.separator();
+            ui.set_min_width(250.);
             let targets = self.menu_targets.clone();
-            let clicked = targets.iter().find(|photo| self.current.as_ref() == Some(*photo)).or(targets.first());
-            if let Some(clicked) = clicked {
-                events.coordinates = self.coordinates_menu(ui, clicked, &targets).or(events.coordinates.take());
-                if self.menu_item(ui, t("command.location"), Some(Command::Location), false) {
-                    events.location = true;
-                }
-                ui.separator();
-            }
-            if self.menu_item(ui, t("menu.explorer"), None, false) {
-                events.reveal = true;
+            let clicked = targets.iter().find(|photo| self.current.as_ref() == Some(*photo)).or(targets.first()).cloned();
+            match self.photo_entries(ui, clicked.as_deref(), &targets) {
+                Some(menus::PhotoAsk::Command(command)) => events.command = Some(command),
+                Some(menus::PhotoAsk::Rate(stars)) => events.review = Some(Review::Rate(stars)),
+                Some(menus::PhotoAsk::Flag(flag)) => events.review = Some(Review::Flag(flag)),
+                Some(menus::PhotoAsk::Transfer(mode)) => events.transfer = Some(mode),
+                Some(menus::PhotoAsk::Location) => events.location = true,
+                Some(menus::PhotoAsk::Reveal) => events.reveal = true,
+                Some(menus::PhotoAsk::Position(ask)) => events.coordinates = Some(ask),
+                None => {}
             }
         });
     }
@@ -267,6 +272,14 @@ impl PhotoApp {
         }
         if events.focus {
             self.focus()
+        }
+        if let Some(command) = events.command {
+            self.run_command(command);
+        }
+        match events.review {
+            Some(Review::Rate(stars)) => self.rate_photos(&self.menu_targets.clone(), stars),
+            Some(Review::Flag(flag)) => self.flag_photos(&self.menu_targets.clone(), flag),
+            None => {}
         }
         if let Some(mode) = events.transfer {
             let targets = std::mem::take(&mut self.menu_targets);

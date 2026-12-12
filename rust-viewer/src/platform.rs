@@ -47,7 +47,8 @@ use windows::Win32::UI::Shell::{
     SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, EnumThreadWindows, GetClassNameW, SW_SHOWNORMAL,
+    AllowSetForegroundWindow, EnumThreadWindows, GetClassNameW, SPI_GETWHEELSCROLLLINES, SW_SHOWNORMAL,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -85,6 +86,28 @@ fn set_cloaked(window: HWND, cloaked: bool) -> bool {
         .is_ok()
     }
 }
+/// How many lines Windows scrolls for one notch of the mouse wheel, as set in
+/// its mouse settings: 3 unless it says otherwise. "One screen at a time"
+/// counts as 10 lines.
+pub fn wheel_scroll_lines() -> f32 {
+    let mut lines: u32 = 3;
+    // SAFETY: the pointer is to a u32 that lives through the call, as this
+    // action asks for.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some(std::ptr::from_mut(&mut lines).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    match lines {
+        _ if read.is_err() => 3.,
+        u32::MAX => 10.,
+        lines => lines.clamp(1, 100) as f32,
+    }
+}
+
 /// Give the window's title bar this background and text colour (red, green,
 /// blue), so it reads as part of the app. Call on the UI thread. Windows 11
 /// does this. `None` while there is no window yet (ask again), `Some(false)`

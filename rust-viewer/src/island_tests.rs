@@ -539,18 +539,19 @@ fn folder_view_has_one_compact_top_bar_and_a_filter_bar_below_it() {
         find_text(&output, "Fit").is_none() && find_text(&output, "Fill").is_none(),
         "Fit and Fill are in the zoom menu, not words in the bar"
     );
-    let file = find_text(&output, "File").expect("File menu");
-    let view = find_text(&output, "View").expect("View menu");
-    let tools = find_text(&output, "Tools").expect("Tools menu");
-    let filter = find_text(&output, "Filter").expect("filter button");
+    let menus = ["File", "Edit", "View", "Photos", "Help"].map(|name| find_text(&output, name).unwrap_or_else(|| panic!("{name} menu")));
+    let filter = find_texts(&output, "Filter").into_iter().find(|rect| rect.bottom() <= 44.).expect("filter button");
     let zoom = find_text_ending(&output, "%").expect("zoom number");
-    for rect in [file, view, tools, filter, zoom] {
+    for rect in menus.iter().chain([&filter, &zoom]) {
         assert!(rect.bottom() <= 44., "{rect:?} is in the single bar");
     }
-    assert!(file.right() < view.left() && view.right() < tools.left() && tools.right() < filter.left());
+    assert!(menus.windows(2).all(|pair| pair[0].right() < pair[1].left()), "in order: {menus:?}");
+    assert!(menus[4].right() < filter.left());
+    assert!(find_text(&output, "Tools").is_none(), "Tools is gone");
+    assert!(find_texts(&output, "Filter").into_iter().any(|rect| rect.top() > 44.), "the bar's switch is named Filter");
     // The filter bar is one slim row between the toolbar and the photo.
     let presets = find_text(&output, "Presets").expect("presets in the filter bar");
-    let add = find_text(&output, "Add").expect("add a rule");
+    let add = find_text(&output, "Add filter").expect("add a rule");
     for rect in [presets, add] {
         assert!(rect.top() >= 44. && rect.bottom() <= app.canvas_rect.top(), "{rect:?}");
     }
@@ -596,14 +597,14 @@ fn the_menu_entry_under_the_pointer_is_lit() {
         find_texts(output, name).into_iter().find(|rect| rect.top() >= 44.).unwrap_or_else(|| panic!("{name} in the View menu"))
     };
     let light = crate::theme::pal().button_hover;
-    assert!(filled_around(&open, light, in_menu(&open, "Compare")).is_empty(), "nothing lit yet");
+    assert!(filled_around(&open, light, in_menu(&open, "Hide panels")).is_empty(), "nothing lit yet");
 
-    frame(&mut app, 1280., 0.3, vec![Event::PointerMoved(in_menu(&open, "Compare").center())]);
+    frame(&mut app, 1280., 0.3, vec![Event::PointerMoved(in_menu(&open, "Hide panels").center())]);
     let lit = frame(&mut app, 1280., 0.4, vec![]);
-    let around = filled_around(&lit, light, in_menu(&lit, "Compare"));
+    let around = filled_around(&lit, light, in_menu(&lit, "Hide panels"));
     assert_eq!(around.len(), 1, "one light behind the entry: {around:?}");
     assert!(around[0].width() > 230., "across the menu: {:?}", around[0]);
-    for neighbour in ["Photo", "Statistics"] {
+    for neighbour in ["Photo only", "Fullscreen with panels"] {
         assert!(!around[0].intersects(in_menu(&lit, neighbour)), "{neighbour} is not lit");
     }
     // Its shortcut stays readable on the light.
@@ -616,75 +617,102 @@ fn the_menu_entry_under_the_pointer_is_lit() {
             _ => None,
         }
     }
-    let shortcut = lit.shapes.iter().find_map(|shape| colour_of(&shape.shape, "C", around[0]));
+    let shortcut = lit.shapes.iter().find_map(|shape| colour_of(&shape.shape, "Tab", around[0]));
     assert_eq!(shortcut, Some(crate::theme::pal().text_soft));
 
     frame(&mut app, 1280., 0.5, vec![Event::PointerMoved(egui::pos2(1200., 850.))]);
     let away = frame(&mut app, 1280., 0.6, vec![]);
-    assert!(filled_around(&away, light, in_menu(&away, "Compare")).is_empty(), "the light goes with the pointer");
+    assert!(filled_around(&away, light, in_menu(&away, "Hide panels")).is_empty(), "the light goes with the pointer");
 }
 
+/// The menus are sorted by what they act on, and hold only what has no
+/// button that is always on screen: the views, the panels and the zoom are
+/// switched in the top row, not in View.
 #[test]
 fn the_menus_hold_the_commands_and_the_pointer_moves_between_them() {
-    // Tall enough for the View menu to show whole (a lower window scrolls it).
+    // Tall enough for every menu to show whole (a lower window scrolls it).
     WINDOW_HEIGHT.set(900.);
     let mut app = folder_view();
     frame(&mut app, 1280., 0., vec![]);
     let bar = frame(&mut app, 1280., 0.1, vec![]);
-    let file = find_text(&bar, "File").unwrap();
-    let view = find_text(&bar, "View").unwrap();
-    let tools = find_text(&bar, "Tools").unwrap();
-    // File: where the photos are, opening, and what is done with the file.
+    let [file, edit, view, photos, help] =
+        ["File", "Edit", "View", "Photos", "Help"].map(|name| find_text(&bar, name).unwrap_or_else(|| panic!("{name} menu")));
+    let in_menu = |output: &FullOutput, entry: &str, menu: &str| {
+        let rect = find_texts(output, entry).into_iter().find(|rect| rect.top() >= 40.);
+        rect.unwrap_or_else(|| panic!("{entry} is in the {menu} menu"))
+    };
+    // File: the app and what is open.
     let open = click(&mut app, 1280., file.center(), 0.2);
-    for entry in [
-        r"D:\Photos\2026 Iceland",
-        "Open folder…",
-        "Open images…",
-        "Copy to folder…",
-        "Move to folder…",
-        "Show in Explorer",
-        "Export ratings and flags…",
-    ] {
-        let rect = find_text(&open, entry).unwrap_or_else(|| panic!("{entry} is in the File menu"));
-        assert!(rect.top() >= 40., "{entry} is in the menu under the bar: {rect:?}");
+    for entry in [r"D:\Photos\2026 Iceland", "Open folder…", "Open photos…", "Export ratings and flags…", "Preferences…"] {
+        in_menu(&open, entry, "File");
     }
-    assert!(find_text(&open, "Preferences…").is_none());
+    for elsewhere in ["Copy to folder…", "Show in Explorer"] {
+        assert!(find_text(&open, elsewhere).is_none(), "{elsewhere} is in Photos, not File");
+    }
     // With a menu open, moving onto the next one opens it instead.
-    frame(&mut app, 1280., 0.4, vec![Event::PointerMoved(view.center())]);
-    let open = frame(&mut app, 1280., 0.5, vec![]);
+    frame(&mut app, 1280., 0.3, vec![Event::PointerMoved(edit.center())]);
+    let open = frame(&mut app, 1280., 0.35, vec![]);
     assert!(find_text(&open, "Open folder…").is_none(), "File closed");
-    for entry in [
-        "Photo information",
-        "Filter bar",
-        "GPS badges on thumbnails",
-        "Keywords under thumbnails",
-        "Zoom in",
-        "Fit entire photo",
-        "Fill viewing area",
-        "Actual pixels (100%)",
-        "Rotate clockwise",
-        "Fullscreen photo",
-        "Start slideshow",
-    ] {
-        assert!(find_text(&open, entry).is_some(), "{entry} is in the View menu");
+    for entry in ["Undo the last keyword change", "Select all", "Select none"] {
+        in_menu(&open, entry, "Edit");
     }
-    assert!(find_text(&open, "Rotate counterclockwise").is_none(), "keyboard-only");
-    // The four views are in the menu as well as in the switch.
-    for name in ["Photo", "Compare", "Statistics", "Map"] {
-        assert_eq!(find_texts(&open, name).len(), 2, "{name}: switch and View menu");
+    // View: the window. Nothing in it repeats a button of the top row.
+    frame(&mut app, 1280., 0.4, vec![Event::PointerMoved(view.center())]);
+    let open = frame(&mut app, 1280., 0.45, vec![]);
+    for entry in ["Photo only", "Hide panels", "Fullscreen with panels", "Start slideshow", "Info overlay", "Thumbnails"] {
+        in_menu(&open, entry, "View");
     }
-    let map = find_texts(&open, "Map").into_iter().find(|rect| rect.top() >= 44.).unwrap();
-    click(&mut app, 1280., map.center(), 0.6);
-    assert_eq!(app.folder_view, FolderView::Map);
-    let closed = frame(&mut app, 1280., 0.8, vec![]);
-    assert!(find_text(&closed, "Photo information").is_none(), "choosing closes the menu");
-    // Tools: setting the program up.
-    let open = click(&mut app, 1280., tools.center(), 1.0);
-    for entry in ["Preferences…", "Keyboard shortcuts", "Customize shortcuts…"] {
-        assert!(find_text(&open, entry).is_some(), "{entry} is in the Tools menu");
+    for name in ["Compare", "Statistics", "Map"] {
+        assert_eq!(find_texts(&open, name).len(), 1, "{name}: only in the switch");
     }
-    let preferences = find_text(&open, "Preferences…").unwrap();
-    click(&mut app, 1280., preferences.center(), 1.2);
+    for repeated in ["Folder tree", "Photo information", "Filter bar", "Zoom in", "Fit entire photo", "Rotate clockwise", "Sort by"] {
+        assert!(find_text(&open, repeated).is_none(), "{repeated} has its place in the top row or a header");
+    }
+    // A submenu opens with the pointer on it; a tick shows what is on.
+    let thumbnails = in_menu(&open, "Thumbnails", "View").center();
+    frame(&mut app, 1280., 0.5, vec![Event::PointerMoved(thumbnails)]);
+    frame(&mut app, 1280., 0.52, vec![]);
+    let open = frame(&mut app, 1280., 0.54, vec![]);
+    let badges = in_menu(&open, "GPS badges on thumbnails", "Thumbnails");
+    in_menu(&open, "Keywords under thumbnails", "Thumbnails");
+    assert!(!app.settings.preferences.gps_markers);
+    click(&mut app, 1280., badges.center(), 0.6);
+    assert!(app.settings.preferences.gps_markers, "chosen in the submenu");
+    let closed = frame(&mut app, 1280., 0.7, vec![]);
+    assert!(find_text(&closed, "Hide panels").is_none(), "choosing closes the menu");
+    // Photos: what can be done with the photos, the same list as their
+    // right-click menus.
+    let open = click(&mut app, 1280., photos.center(), 0.8);
+    for entry in ["Rating", "Flag", "Keywords…", "Edit location on the map…", "Position", "Copy to folder…", "Move to folder…", "Show in Explorer"] {
+        in_menu(&open, entry, "Photos");
+    }
+    let rating = in_menu(&open, "Rating", "Photos").center();
+    frame(&mut app, 1280., 0.9, vec![Event::PointerMoved(rating)]);
+    frame(&mut app, 1280., 0.92, vec![]);
+    let open = frame(&mut app, 1280., 0.94, vec![]);
+    let three = in_menu(&open, "3 stars", "Rating");
+    let photo = app.current.clone().unwrap();
+    click(&mut app, 1280., three.center(), 1.0);
+    assert_eq!(app.reviews.rating(&photo), 3, "rated from the menu");
+    // Help: the shortcuts, and About with the licences; Esc closes it.
+    let open = click(&mut app, 1280., help.center(), 1.1);
+    click(&mut app, 1280., in_menu(&open, "Keyboard shortcuts", "Help").center(), 1.12);
+    assert!(app.help, "the shortcut window opened");
+    app.help = false;
+    let open = click(&mut app, 1280., help.center(), 1.14);
+    let entry = in_menu(&open, "About Photo viewer", "Help");
+    click(&mut app, 1280., entry.center(), 1.18);
+    let about = frame(&mut app, 1280., 1.22, vec![]);
+    assert!(app.about);
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    for text in [version.as_str(), "Third-party licenses", "Open this folder", "Close"] {
+        assert!(find_text(&about, text).is_some(), "{text} in About");
+    }
+    press(&mut app, egui::Key::Escape, Modifiers::NONE, 1.24);
+    assert!(!app.about, "Esc closes About");
+    // Preferences are in File.
+    let open = click(&mut app, 1280., file.center(), 1.3);
+    click(&mut app, 1280., in_menu(&open, "Preferences…", "File").center(), 1.4);
     assert!(app.dialogs.busy(), "Preferences opened");
 }
 
@@ -1044,7 +1072,7 @@ fn the_search_lists_a_fields_values_and_finds_presets_by_name() {
     let mut app = indexed_folder();
     frame(&mut app, 1280., 0., vec![]);
     let output = frame(&mut app, 1280., 0.05, vec![]);
-    let add = find_text(&output, "Add").expect("add in the filter bar");
+    let add = find_text(&output, "Add filter").expect("add in the filter bar");
     click(&mut app, 1280., add.center(), 0.1);
     assert!(app.fui.palette_open, "the bar's Add opens the search");
     // With nothing typed: presets, then the common fields.
@@ -1737,6 +1765,52 @@ fn selected(app: &PhotoApp) -> Vec<String> {
     names(&app.selection.selected(&app.visible, app.current.as_ref()))
 }
 
+/// A rating or flag chosen in a thumbnail's menu goes to every selected
+/// photo, and the menu says how many; the keys still rate the photo in view.
+#[test]
+fn a_rating_from_the_menu_goes_to_the_whole_selection() {
+    let mut app = strip_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    frame(&mut app, 1280., 0.02, vec![]);
+    let p02 = tile(&mut app, "p02.jpg", 0.05);
+    click(&mut app, 1280., p02, 0.1);
+    let p04 = tile(&mut app, "p04.jpg", 0.2);
+    click_with(&mut app, p04, Modifiers::SHIFT, 0.3);
+    assert_eq!(selected(&app), ["p02.jpg", "p03.jpg", "p04.jpg"]);
+    let p03 = tile(&mut app, "p03.jpg", 0.4);
+    let menu = right_click(&mut app, p03, 0.5);
+    let rating = find_text(&menu, "Rating · 3 photos").expect("the entry names the count");
+    frame(&mut app, 1280., 0.6, vec![Event::PointerMoved(rating.center())]);
+    frame(&mut app, 1280., 0.62, vec![]);
+    let open = frame(&mut app, 1280., 0.64, vec![]);
+    let two = find_text(&open, "2 stars").expect("the rating submenu");
+    assert!(
+        find_texts(&open, "2").into_iter().all(|key| (key.center().y - two.center().y).abs() > 4.),
+        "no key beside an entry that rates three photos (the key rates one)"
+    );
+    click(&mut app, 1280., two.center(), 0.7);
+    for photo in ["p02.jpg", "p03.jpg", "p04.jpg"] {
+        assert_eq!(app.reviews.rating(Path::new(photo)), 2, "{photo} rated");
+    }
+    assert_eq!(app.reviews.rating(Path::new("p01.jpg")), 0, "outside the selection");
+    // The flag the same way; the tick shows what all of them have.
+    let menu = right_click(&mut app, p03, 0.8);
+    let flag = find_text(&menu, "Flag · 3 photos").unwrap();
+    frame(&mut app, 1280., 0.9, vec![Event::PointerMoved(flag.center())]);
+    frame(&mut app, 1280., 0.92, vec![]);
+    let open = frame(&mut app, 1280., 0.94, vec![]);
+    click(&mut app, 1280., find_text(&open, "Pick").expect("the flag submenu").center(), 1.0);
+    for photo in ["p02.jpg", "p03.jpg", "p04.jpg"] {
+        assert_eq!(app.reviews.flag(Path::new(photo)), "pick", "{photo} picked");
+    }
+    // A key rates only the photo in view.
+    press(&mut app, egui::Key::Num5, Modifiers::NONE, 1.1);
+    let shown = app.current.clone().unwrap();
+    assert_eq!(app.reviews.rating(&shown), 5);
+    let others = ["p02.jpg", "p03.jpg", "p04.jpg"].iter().filter(|photo| Path::new(photo) != shown).count();
+    assert_eq!(["p02.jpg", "p03.jpg", "p04.jpg"].iter().filter(|photo| app.reviews.rating(Path::new(photo)) == 2).count(), others);
+}
+
 /// Ctrl+click adds a photo, Shift+click the run from the last clicked one,
 /// Ctrl+A and Ctrl+D select all and none, and the arrow keys go back to one
 /// photo, as in Lightroom. C compares the active photo with the next selected.
@@ -1983,6 +2057,31 @@ fn a_keyword_on_part_of_the_selection_goes_to_all_of_it_with_one_tick() {
     }
     app.change_keywords(vec![Step::Remove(keyword("Bauwerk"))]);
     assert!(app.kw.photos[&first].is_empty() && app.kw.photos[&second].is_empty());
+}
+
+/// A selection with a GIF in it: the note says the GIF is left out, and
+/// a keyword goes to the other photos only.
+#[test]
+fn a_keyword_leaves_out_a_selected_photo_whose_format_cannot_hold_it() {
+    let mut app = keyword_panel();
+    let first = app.current.clone().unwrap();
+    let (second, gif) = (PathBuf::from("second.jpg"), PathBuf::from("animation.gif"));
+    app.paths.extend([second.clone(), gif.clone()]);
+    app.visible = app.paths.clone();
+    let shown = app.visible.clone();
+    let active = app.selection.click(&shown, app.current.as_ref(), &gif, Click { ctrl: false, shift: true });
+    app.current = Some(active);
+    assert_eq!(app.keyword_targets().len(), 3);
+    let output = frame(&mut app, 1280., 0.5, vec![]);
+    assert!(
+        find_text(&output, "For 2 of the 3 selected photos\n1 has a file format that cannot hold keywords and is left out").is_some(),
+        "the note names what is left out"
+    );
+    click(&mut app, 1280., find_text(&output, "Wald").unwrap().center(), 0.6);
+    for photo in [&first, &second] {
+        assert!(app.kw.photos[photo].contains(&keyword("Wald")), "{photo:?}");
+    }
+    assert!(app.kw.photos.get(&gif).is_none_or(|set| !set.contains(&keyword("Wald"))), "the GIF is left as it is");
 }
 
 /// Where a photo's marker is on the map.
@@ -2488,12 +2587,16 @@ fn positions_that_wait_are_asked_about_before_they_would_be_lost() {
 }
 
 /// The right-click menu of a photo in the filmstrip copies its coordinates
-/// as text that pastes onto other photos.
+/// as text that pastes onto other photos. They are under Position.
 #[test]
 fn coordinates_are_copied_and_pasted_as_text() {
     let mut app = on_the_map();
     let photo = tile(&mut app, "a.jpg", 0.3);
     let menu = right_click(&mut app, photo, 0.4);
+    let position = find_text(&menu, "Position").expect("Position in the menu").center();
+    frame(&mut app, 1280., 0.42, vec![Event::PointerMoved(position)]);
+    frame(&mut app, 1280., 0.44, vec![]);
+    let menu = frame(&mut app, 1280., 0.46, vec![]);
     for entry in ["Copy coordinates", "Paste coordinates", "Remove coordinates"] {
         assert!(find_text(&menu, entry).is_some(), "{entry} in the menu");
     }
@@ -2698,6 +2801,31 @@ fn the_grid_draws_and_loads_only_the_rows_in_view() {
     assert_eq!(app.thumb_room, grid::THUMB_ROOM);
 }
 
+/// A notch of the mouse wheel scrolls the grid as far as Windows' mouse
+/// settings say: 100 points at its usual 3 lines.
+#[test]
+fn a_wheel_notch_scrolls_the_grid_as_far_as_windows_says() {
+    let mut app = grid_folder(400);
+    let step = crate::platform::wheel_scroll_lines() * 100. / 3.;
+    assert_eq!(app.ctx.options(|o| o.input_options.line_scroll_speed), step);
+    let before = grid_tile(&mut app, "g000.jpg", 0.1);
+    frame(&mut app, 1280., 0.12, vec![Event::PointerMoved(before + egui::vec2(0., 100.))]);
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0., -1.),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut app, 1280., 0.14, vec![wheel]);
+    for frame_number in 1..40 {
+        frame(&mut app, 1280., 0.14 + frame_number as f64 * 0.02, vec![]);
+    }
+    let after = grid_tile(&mut app, "g000.jpg", 1.);
+    let moved = before.y - after.y;
+    assert!((moved - step).abs() < 2., "one notch scrolled {moved}, not {step}");
+}
+
 /// Up and Down step by rows and stay in their column at the first and last
 /// row; Left, Right, Home and End are what they are everywhere.
 #[test]
@@ -2863,7 +2991,13 @@ fn an_order_by_capture_date_waits_for_the_folder_to_be_read() {
     assert!(app.sorting.waiting);
     assert_eq!(names(&app.paths), ["b.jpg", "a.jpg", "c.jpg"], "what is known so far");
     let generation = app.meta_token.load(Ordering::Relaxed);
-    app.meta_tx.send((generation, PathBuf::from("c.jpg"), late)).unwrap();
+    let found = crate::records::Found {
+        path: PathBuf::from("c.jpg"),
+        stamp: None,
+        counted: true,
+        answer: crate::records::Answer::Read { details: late, file: None },
+    };
+    app.meta_tx.send((generation, vec![found], true)).unwrap();
     frame(&mut app, 1280., 0.1, vec![]);
     assert!(!app.sorting.waiting);
     assert_eq!(names(&app.paths), ["c.jpg", "b.jpg", "a.jpg"]);
@@ -3027,14 +3161,17 @@ fn the_folder_tree_opens_folders_and_reads_only_what_is_opened() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The tree is in the View menu, and it is not shown in the photo view.
+/// The tree has its button in the top row (and Ctrl+B), not an entry in
+/// the View menu, and it is not shown in the photo view.
 #[test]
-fn the_folder_tree_is_a_view_menu_entry_and_leaves_the_photo_view_alone() {
+fn the_folder_tree_has_its_button_and_leaves_the_photo_view_alone() {
     let mut app = strip_folder();
     let bar = frame(&mut app, 1280., 0., vec![]);
     click(&mut app, 1280., find_text(&bar, "View").unwrap().center(), 0.1);
     let menu = frame(&mut app, 1280., 0.3, vec![]);
-    click(&mut app, 1280., find_text(&menu, "Folder tree").expect("the View menu").center(), 0.4);
+    assert!(find_text(&menu, "Folder tree").is_none(), "its button is always in sight");
+    press(&mut app, egui::Key::Escape, Modifiers::NONE, 0.35);
+    press(&mut app, egui::Key::B, Modifiers::CTRL, 0.4);
     let shown = frame(&mut app, 1280., 0.6, vec![]);
     assert!(app.settings.browsing.folders);
     assert!(find_text(&shown, "Folders").is_some() && find_text(&shown, "Add the folder that holds your photos with the button above; its subfolders appear under it.").is_none());
@@ -3059,6 +3196,70 @@ fn the_grid_welcomes_when_nothing_is_open() {
     assert_eq!(app.folder_view, FolderView::Grid);
     assert!(find_text(&shown, &t("canvas.welcome")).is_some());
     assert!(find_text(&shown, "No photos in this folder").is_none());
+    // The photo view too, and neither shows what needs photos: no filter,
+    // no "0 / 0", no zoom figure (a placeholder's 173152%), no empty
+    // filmstrip, and an information panel that says why it is empty.
+    app.info = true;
+    press(&mut app, egui::Key::G, Modifiers::SHIFT, 0.3);
+    frame(&mut app, 1280., 0.4, vec![]);
+    let shown = frame(&mut app, 1280., 0.5, vec![]);
+    assert_eq!(app.folder_view, FolderView::Photo);
+    assert!(app.nothing_open());
+    assert!(find_text(&shown, &t("canvas.welcome")).is_some());
+    for absent in ["Filter", "Presets", "0 / 0", "RATING AND FLAG"] {
+        assert!(find_text(&shown, absent).is_none(), "{absent} with nothing open");
+    }
+    assert!(find_text_ending(&shown, "%").is_none(), "no zoom figure");
+    assert!(app.filmstrip_rect.is_none(), "no empty filmstrip");
+    assert!(find_text(&shown, "No photo selected").is_some());
+    for button in ["Open a folder", "Choose photos"] {
+        let rect = find_text(&shown, button).unwrap_or_else(|| panic!("{button} on the welcome"));
+        assert!(app.canvas_rect.contains_rect(rect), "{button} in the photo area");
+    }
+}
+
+/// In the light appearance the photo area, the floating toolbar and the
+/// labels on the photo are light as well. A dark background chosen in the
+/// preferences stays, and what lies on it is then drawn dark.
+#[test]
+fn the_photo_area_follows_the_light_appearance() {
+    let mut app = viewer();
+    app.settings.preferences.show_ribbon = true;
+    app.ctx.set_theme(egui::ThemePreference::Light);
+    frame(&mut app, 1280., 0., vec![]);
+    let output = frame(&mut app, 1280., 0.1, vec![]);
+    let light = &crate::theme::LIGHT;
+    assert!(!crate::theme::pal().dark && !app.photo_dark());
+    assert!(!filled_around(&output, light.well, app.canvas_rect.shrink(1.)).is_empty(), "a light photo area");
+    let toolbar = app.chrome_rect.expect("the floating toolbar");
+    let fill = crate::theme::island_fill();
+    assert!(fill.r() > 200, "a light toolbar: {fill:?}");
+    assert!(!filled_around(&output, fill, toolbar.shrink(6.)).is_empty(), "the toolbar has the light surface");
+    // "Always dark" chosen in the preferences: the photo lies on charcoal,
+    // and the toolbar over it is dark.
+    app.settings.preferences.background = "dark".into();
+    frame(&mut app, 1280., 0.2, vec![]);
+    let output = frame(&mut app, 1280., 0.3, vec![]);
+    assert!(app.photo_dark());
+    assert!(!filled_around(&output, crate::theme::DARK.well, app.canvas_rect.shrink(1.)).is_empty());
+    let dark_fill = crate::theme::DARK.raised;
+    let toolbar = app.chrome_rect.unwrap();
+    let island: Vec<Rect> = output_fills(&output).into_iter().filter(|(rect, fill)| rect.contains_rect(toolbar.shrink(6.)) && fill.r() < 60 && fill.a() > 200).map(|(rect, _)| rect).collect();
+    assert!(!island.is_empty(), "the toolbar is dark on a dark background (raised {dark_fill:?})");
+}
+
+/// Every filled rect drawn, with its fill.
+fn output_fills(output: &FullOutput) -> Vec<(Rect, Color32)> {
+    fn visit(shape: &egui::Shape, found: &mut Vec<(Rect, Color32)>) {
+        match shape {
+            egui::Shape::Rect(rect) => found.push((rect.rect, rect.fill)),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| visit(shape, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    output.shapes.iter().for_each(|shape| visit(&shape.shape, &mut found));
+    found
 }
 
 /// A folder clicked in the tree while positions wait is opened after the
@@ -3313,12 +3514,12 @@ fn the_filmstrip_survives_a_much_shorter_list() {
 /// below the window's edge.
 #[test]
 fn a_menu_taller_than_the_window_scrolls() {
-    WINDOW_HEIGHT.set(600.);
+    WINDOW_HEIGHT.set(300.);
     let mut app = strip_folder();
     let bar = frame(&mut app, 1280., 0., vec![]);
-    click(&mut app, 1280., find_text(&bar, "View").unwrap().center(), 0.1);
+    click(&mut app, 1280., find_text(&bar, "Photos").unwrap().center(), 0.1);
     let menu = frame(&mut app, 1280., 0.3, vec![]);
-    let first = find_texts(&menu, "Compare").into_iter().max_by(|a, b| a.top().total_cmp(&b.top())).expect("the View menu");
+    let first = find_texts(&menu, "Rating").into_iter().max_by(|a, b| a.top().total_cmp(&b.top())).expect("the Photos menu");
     assert!(first.top() > 44., "the menu hangs under the top row: {first:?}");
     frame(&mut app, 1280., 0.4, vec![Event::PointerMoved(first.center())]);
     let wheel = Event::MouseWheel {
@@ -3333,13 +3534,13 @@ fn a_menu_taller_than_the_window_scrolls() {
     for step in 1..40 {
         output = frame(&mut app, 1280., 0.44 + step as f64 * 0.02, vec![]);
     }
-    let last = find_text(&output, "Start slideshow").expect("the menu's last entry");
-    assert!(last.bottom() < 600. && last.top() > 44., "{last:?}");
+    let last = find_text(&output, "Show in Explorer").expect("the menu's last entry");
+    assert!(last.bottom() < 300. && last.top() > 44., "{last:?}");
 }
 
 /// Trial, the top row as title bar: the window's buttons take the right end
-/// of the row, and in a narrow window the row gives up the zoom steps and
-/// the rotation before it gives up the stretch the window is moved by.
+/// of the row, and in a narrow window the view switch shows its icons alone
+/// before the row gives up the stretch the window is moved by.
 #[test]
 fn the_merged_top_row_keeps_a_stretch_to_move_the_window_by() {
     let mut app = strip_folder();
@@ -3354,7 +3555,7 @@ fn the_merged_top_row_keeps_a_stretch_to_move_the_window_by() {
         // Right of it: at least the zoom menu, information and fullscreen,
         // then the window's three buttons.
         assert!(to <= width - 3. * 46. - 130., "at {width}: the stretch ends at {to}");
-        assert!(from > find_text(&output, "Tools").unwrap().right());
+        assert!(from > find_text(&output, "Help").unwrap().right());
     }
     // Not in fullscreen, where there is no title bar to stand in for.
     app.set_window_fullscreen(true);
@@ -3574,8 +3775,8 @@ fn preferences_are_grouped_in_sections_and_saved() {
     }
     assert!(find_text(&output, "Date format").is_some() && find_text(&output, "Number format").is_some());
     let sections = [
-        ("Appearance", &["Color mode", "Image background", "Top row in place of the title bar (trial)", "Keep the floating toolbar visible"][..]),
-        ("Viewing", &["Photo sizing", "Start photos in fullscreen", "Open external images in focused view", "Keep the shown photo in the middle of the filmstrip", "Slideshow interval"]),
+        ("Appearance", &["Color mode", "Photo background", "Top row in place of the title bar (trial)", "Always show the toolbar over the photo"][..]),
+        ("Viewing", &["Photo sizing", "Start photos in fullscreen", "Show photos opened from Windows in the photo-only view", "Keep the shown photo in the middle of the filmstrip", "Slideshow interval"]),
         ("Info overlay", &["Position", "Set 1", "Set 2"]),
         ("Keyboard", &["Keyboard shortcuts", "Change…"]),
         ("System", &["Open from Windows", "Set up double-click opening…", "Export…", "Import…"]),

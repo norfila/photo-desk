@@ -68,6 +68,8 @@ $languages = Join-Path $output 'lang'
 New-Item -ItemType Directory -Path $languages -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $rustProject 'lang') -Filter '*.toml' | Copy-Item -Destination $languages -Force
 Copy-Item -LiteralPath (Join-Path $rustProject 'THIRD_PARTY_NOTICES.md') -Destination $output -Force
+# Photo viewer's own licence.
+Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination (Join-Path $output 'LICENSE.txt') -Force
 $licenses = Join-Path $output 'licenses'
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $codecAssets 'licenses') -Directory |

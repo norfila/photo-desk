@@ -14,14 +14,18 @@
 //! picture in its EXIF block ("quick"): it is read from the first kilobytes,
 //! while the real thumbnail needs the whole file. Every quick picture asked
 //! for comes before any full decode, so a screen fills at once.
-use crate::{decode, types::Decoded};
+//!
+//! Thumbnails are also kept on disk (`thumb_store`): one missing from memory
+//! comes from there before it is made again, and in the quick round already,
+//! since reading it is as fast as reading the embedded picture.
+use crate::{decode, thumb_store, types::Decoded};
 use eframe::egui;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Condvar, Mutex, RwLock,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -219,9 +223,46 @@ impl Cache {
         }
     }
 }
+/// A thumbnail just made, to be kept on disk.
+struct ThumbWrite {
+    store: PathBuf,
+    path: PathBuf,
+    made: thumb_store::Key,
+    data: Arc<Decoded>,
+}
+/// Where thumbnails are kept on disk, if anywhere, and the thread that
+/// writes them, so that decoding does not wait for the disk.
+#[derive(Clone)]
+struct Kept {
+    store: Arc<RwLock<Option<PathBuf>>>,
+    writer: Sender<ThumbWrite>,
+    /// Thumbnails handed to the writer and not yet written.
+    waiting: Arc<AtomicUsize>,
+}
+impl Kept {
+    fn store(&self) -> Option<PathBuf> {
+        self.store.read().unwrap().clone()
+    }
+    fn load(&self, path: &Path) -> Option<Arc<Decoded>> {
+        thumb_store::load(&self.store()?, path).map(Arc::new)
+    }
+    /// The photo's key before it is decoded, when thumbnails are kept.
+    fn key(&self, path: &Path) -> Option<thumb_store::Key> {
+        self.store.read().unwrap().as_ref().and_then(|_| thumb_store::key(path))
+    }
+    fn save(&self, path: &Path, made: thumb_store::Key, data: &Arc<Decoded>) {
+        if let Some(store) = self.store() {
+            self.waiting.fetch_add(1, Ordering::Relaxed);
+            if self.writer.send(ThumbWrite { store, path: path.to_path_buf(), made, data: data.clone() }).is_err() {
+                self.waiting.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
 pub struct Loader {
     queues: Vec<Arc<Queue>>,
     thumbs: Arc<Mutex<Cache>>,
+    kept: Kept,
     previews: Arc<Mutex<Cache>>,
     display_edge: Arc<AtomicU32>,
     pub receiver: Receiver<Completion>,
@@ -236,6 +277,19 @@ impl Loader {
         // at screen size (a 2880 × 1920 preview is about 22 MB).
         let previews = Arc::new(Mutex::new(Cache::new(320 * 1024 * 1024)));
         let display_edge = Arc::new(AtomicU32::new(DEFAULT_DISPLAY_EDGE));
+        let (writer, written) = mpsc::channel::<ThumbWrite>();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let left = waiting.clone();
+        thread::Builder::new()
+            .name("photo-thumb-writer".into())
+            .spawn(move || {
+                for write in written {
+                    let _ = thumb_store::save(&write.store, &write.path, write.made, &write.data);
+                    left.fetch_sub(1, Ordering::Relaxed);
+                }
+            })
+            .expect("thumbnail writer");
+        let kept = Kept { store: Arc::new(RwLock::new(None)), writer, waiting };
         let mut queues = Vec::new();
         // Lanes: 0 thumbnail, 1 preview and 2 full detail of the selected
         // photo; 3 filmstrip thumbnails; 4 neighbor previews; 5 the compare
@@ -250,9 +304,10 @@ impl Loader {
             let t = thumbs.clone();
             let p = previews.clone();
             let edge = display_edge.clone();
+            let k = kept.clone();
             thread::Builder::new()
                 .name(format!("photo-decode-{lane}"))
-                .spawn(move || worker(queue, tx, context, t, p, edge))
+                .spawn(move || worker(queue, tx, context, t, p, edge, k))
                 .expect("image worker");
         }
         // Lane 6: the grid's thumbnails, shared by several workers.
@@ -260,18 +315,34 @@ impl Loader {
         queues.push(grid.clone());
         for number in 0..GRID_WORKERS {
             let (queue, tx, context) = (grid.clone(), sender.clone(), ctx.clone());
-            let (t, p, edge) = (thumbs.clone(), previews.clone(), display_edge.clone());
+            let (t, p, edge, k) = (thumbs.clone(), previews.clone(), display_edge.clone(), kept.clone());
             thread::Builder::new()
                 .name(format!("photo-decode-grid-{number}"))
-                .spawn(move || worker(queue, tx, context, t, p, edge))
+                .spawn(move || worker(queue, tx, context, t, p, edge, k))
                 .expect("image worker");
         }
         Self {
             queues,
             thumbs,
+            kept,
             previews,
             display_edge,
             receiver,
+        }
+    }
+    /// Keep thumbnails on disk under `store` from now on.
+    pub fn keep_thumbnails_in(&self, store: PathBuf) {
+        *self.kept.store.write().unwrap() = Some(store);
+    }
+    /// On closing: stops decoding and gives the thumbnails made last, which
+    /// are those of the screen in view, up to `limit` to reach the disk.
+    pub fn finish_thumbnail_writes(&self, limit: std::time::Duration) {
+        for q in &self.queues {
+            q.close();
+        }
+        let until = std::time::Instant::now() + limit;
+        while self.kept.waiting.load(Ordering::Relaxed) > 0 && std::time::Instant::now() < until {
+            thread::sleep(std::time::Duration::from_millis(5));
         }
     }
     /// Size previews for the screen the window is on (physical pixels).
@@ -434,11 +505,27 @@ fn worker(
     thumbs: Arc<Mutex<Cache>>,
     previews: Arc<Mutex<Cache>>,
     display_edge: Arc<AtomicU32>,
+    kept: Kept,
 ) {
     while let Some(job) = queue.pop() {
         if job.quick {
             // Not once the real thumbnail is there.
             let cached = thumbs.lock().unwrap().get(&job.path).is_some();
+            // A thumbnail kept on disk is read as fast as the embedded
+            // picture, and is the real one.
+            if let Some(data) = (!cached).then(|| kept.load(&job.path)).flatten() {
+                thumbs.lock().unwrap().put(job.path.clone(), data.clone());
+                queue.done(&job);
+                if queue.closed.load(Ordering::Relaxed) {
+                    break;
+                }
+                let completion = Completion { path: job.path, token: job.token, stage: job.stage, quick: false, result: Ok(data) };
+                if sender.send(completion).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+                continue;
+            }
             let quick = if cached { None } else { decode::quick::embedded(&job.path) };
             queue.done(&job);
             if queue.closed.load(Ordering::Relaxed) {
@@ -455,7 +542,7 @@ fn worker(
         }
         let edge = display_edge.load(Ordering::Relaxed);
         let cached = match job.stage {
-            Stage::Thumbnail => thumbs.lock().unwrap().get(&job.path),
+            Stage::Thumbnail => thumbs.lock().unwrap().get(&job.path).or_else(|| kept.load(&job.path)),
             Stage::Preview => previews
                 .lock()
                 .unwrap()
@@ -463,6 +550,9 @@ fn worker(
                 .filter(|data| covers(data, edge)),
             Stage::Full => None,
         };
+        // Taken before decoding: a photo changed meanwhile is not kept with
+        // its newer stamp.
+        let made = (job.stage == Stage::Thumbnail && cached.is_none()).then(|| kept.key(&job.path)).flatten();
         let result = cached.map(Ok).unwrap_or_else(|| {
             decode::decode(
                 &job.path,
@@ -480,6 +570,9 @@ fn worker(
             break;
         }
         if let Ok(data) = &result {
+            if let Some(made) = made {
+                kept.save(&job.path, made, data);
+            }
             match job.stage {
                 Stage::Thumbnail => thumbs.lock().unwrap().put(job.path.clone(), data.clone()),
                 Stage::Preview => previews.lock().unwrap().put(job.path.clone(), data.clone()),
@@ -578,6 +671,48 @@ mod tests {
         q.done(&job("0.jpg"));
         q.replace_range([job("0.jpg")]);
         assert_eq!(q.jobs.lock().unwrap().len(), 1);
+    }
+    /// A thumbnail made once is kept on disk: another loader (a later
+    /// session) takes it from there, in the quick round already, without
+    /// reading the photo.
+    #[test]
+    fn a_thumbnail_made_once_comes_from_disk_in_the_next_session() {
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!("photo-viewer-loader-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        let (photo, store) = (root.join("photos").join("a.jpg"), root.join("store"));
+        image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb([(x / 5) as u8, (y / 4) as u8, 90])).save(&photo).unwrap();
+        let next = |loader: &Loader| loader.receiver.recv_timeout(Duration::from_secs(10)).expect("a thumbnail");
+
+        let first = Loader::new(egui::Context::default());
+        first.keep_thumbnails_in(store.clone());
+        first.request_range([(photo.clone(), false)]);
+        let made = next(&first).result.expect("decoded");
+        // Written by a thread of its own, which closing waits for.
+        first.finish_thumbnail_writes(Duration::from_secs(5));
+        assert!(thumb_store::load(&store, &photo).is_some(), "written before closing");
+        drop(first);
+
+        // The photo can no longer be decoded, with its size and time kept:
+        // what comes now can only be the kept thumbnail.
+        let stat = std::fs::metadata(&photo).unwrap();
+        std::fs::write(&photo, vec![0; stat.len() as usize]).unwrap();
+        std::fs::File::options().write(true).open(&photo).unwrap().set_modified(stat.modified().unwrap()).unwrap();
+        let second = Loader::new(egui::Context::default());
+        second.keep_thumbnails_in(store.clone());
+        second.request_range([(photo.clone(), true)]);
+        let kept = next(&second);
+        assert!(!kept.quick, "the real thumbnail, in the quick round");
+        let kept = kept.result.expect("kept");
+        assert_eq!((kept.width, kept.height, kept.original_size), (made.width, made.height, [1200, 800]));
+        assert!(made.width.max(made.height) <= 384);
+        // Without a place to keep them, nothing is kept or taken.
+        let third = Loader::new(egui::Context::default());
+        third.request_range([(photo.clone(), false)]);
+        assert!(next(&third).result.is_err(), "the photo itself cannot be decoded");
+        drop((second, third));
+        let _ = std::fs::remove_dir_all(root);
     }
     #[test]
     fn close_drops_pending_work() {

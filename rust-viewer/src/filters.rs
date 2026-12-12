@@ -953,8 +953,17 @@ pub struct Facets {
     names: Vec<String>,
 }
 
+/// Lightroom's develop settings that say something about the photo rather
+/// than a slider: edited in Lightroom, cropped, black and white, and the
+/// camera profile. Only the photo's own: the same names inside a preset
+/// (`crs:Look`) describe the preset.
+const LIGHTROOM_FACTS: [&str; 4] = ["crs:HasSettings", "crs:HasCrop", "crs:ConvertToGrayscale", "crs:CameraProfile"];
+
 /// Whether a metadata key is worth filtering on (not unique per photo, not
-/// a file-system or rendering detail).
+/// a file-system or rendering detail). XMP's media management fields are
+/// editing history and per-photo document IDs. Camera Raw's (`crs:`) are
+/// Lightroom's develop settings, the position of every slider; of those only
+/// a few facts about the photo stay (see `LIGHTROOM_FACTS`).
 pub fn filterable(key: &str) -> bool {
     !matches!(
         key,
@@ -963,6 +972,8 @@ pub fn filterable(key: &str) -> bool {
             | "display_dimensions" | "histogram" | "decoder" | "rendering" | "frame_count"
     ) && !is_builtin(key)
         && !key.starts_with("Metadata/")
+        && !key.contains("xmpMM:")
+        && (!key.contains("crs:") || key.split_once('/').is_some_and(|(_, name)| LIGHTROOM_FACTS.contains(&name)))
         && !key.ends_with("DateTime")
         && !key.ends_with("DateTimeOriginal")
         && !key.ends_with("DateTimeDigitized")

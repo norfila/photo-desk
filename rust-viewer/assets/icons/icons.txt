@@ -34,3 +34,17 @@ sort-descending
 layout-sidebar
 subtask
 tag-plus
+settings
+history
+file-export
+arrow-back-up
+select-all
+deselect
+copy
+folder-symlink
+external-link
+keyboard
+rotate
+current-location
+list-details
+clipboard

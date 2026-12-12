@@ -219,8 +219,12 @@ impl PhotoApp {
         }
     }
     /// A photo's keywords are now `set`: the panel, the folder's counts and
-    /// the filter's index follow.
+    /// the filter's index follow. Its record no longer says what the file
+    /// held when it was read, so it is not written to disk.
     fn keywords_are(&mut self, path: &Path, set: KeywordSet) {
+        if let Some(known) = self.records.get_mut(path) {
+            known.edited = true;
+        }
         if let Some(indexed) = self.metadata.get_mut(path) {
             match set.names().join(", ") {
                 names if names.is_empty() => indexed.remove("keywords"),
@@ -286,6 +290,10 @@ impl PhotoApp {
             self.kw.undo = undo;
             self.kw.undo_list = None;
         }
+    }
+    /// There is a keyword change to take back.
+    pub(super) fn can_undo_keywords(&self) -> bool {
+        !self.kw.undo.is_empty() || self.kw.undo_list.is_some()
     }
     /// Take back the last keyword change, in every photo it touched, and
     /// put the list back as it was if the change was to the list.
@@ -689,7 +697,7 @@ impl PhotoApp {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(tf("keywords.filter_hint", &[("keyword", &name)]));
             let color = if link.hovered() { pal().text } else { pal().muted };
-            ui.painter().text(at.right_center() - egui::vec2(4., 0.), egui::Align2::RIGHT_CENTER, lang::count(in_folder), FontId::proportional(11.), color);
+            ui.painter().text(at.right_center() - egui::vec2(4., 0.), egui::Align2::RIGHT_CENTER, lang::count(in_folder), FontId::proportional(theme::TINY), color);
             if link.clicked() {
                 *ask = Some(Ask::Filter(name.clone()));
             }
@@ -770,15 +778,10 @@ impl PhotoApp {
         if &renamed == old || !self.settings.preferences.write_xmp {
             return;
         }
-        let holders: Vec<PathBuf> = self
-            .kw
-            .photos
-            .iter()
-            .filter(|(_, set)| set.paths().iter().any(|path| path.starts_with(old)))
-            .map(|(path, _)| path.clone())
-            .collect();
+        // The open folder's photos only: the keywords read in other folders
+        // of the session are known too.
         let mut undo = Vec::new();
-        for path in holders {
+        for path in self.keyword_holders(old) {
             let steps = self.kw.photos[&path]
                 .paths()
                 .iter()
@@ -803,10 +806,9 @@ impl PhotoApp {
         self.kw.undo = undo;
     }
 
-    /// A folder was opened: its photos' keywords are read anew.
+    /// Another folder is shown. The keywords read from photos stay for the
+    /// session, with the rest of their records; what can be undone does not.
     pub(super) fn keywords_folder_changed(&mut self) {
-        let current: HashSet<&PathBuf> = self.paths.iter().collect();
-        self.kw.photos.retain(|path, _| current.contains(path));
         self.kw.undo.clear();
         self.kw.counts_dirty = true;
     }
@@ -827,14 +829,19 @@ impl PhotoApp {
         }
     }
 
-    /// Tools → "Read keywords from a folder…": take every keyword found in
-    /// a folder and its subfolders into the list, in the background.
+    /// The keyword list's menu → "Read keywords from a folder…": take every
+    /// keyword found in a folder and its subfolders into the list, in the
+    /// background.
     pub(super) fn read_keywords_from_folder(&mut self) {
-        let folder = match platform::open_folder() {
-            Ok(Some(folder)) => folder,
-            Ok(None) => return,
-            Err(error) => return self.notice(error),
-        };
+        match platform::open_folder() {
+            Ok(Some(folder)) => self.read_keywords_from(folder),
+            Ok(None) => {}
+            Err(error) => self.notice(error),
+        }
+    }
+    /// Take every keyword found in `folder` and its subfolders into the
+    /// list, in the background (also from the folder tree's right-click).
+    pub(super) fn read_keywords_from(&mut self, folder: PathBuf) {
         let (tx, rx) = mpsc::channel::<FolderKeywords>();
         self.kw.folder_rx = Some(rx);
         self.notice(t("keywords.folder_reading"));
@@ -908,23 +915,18 @@ impl PhotoApp {
 
     /// Information, Keywords and Location: what the right panel shows.
     pub(super) fn side_tabs(&mut self, ui: &mut egui::Ui) {
+        let tabs = [SideTab::Information, SideTab::Keywords, SideTab::Location];
+        // Each tab says its key where it has one.
+        let segments = [
+            Segment { key: "side-information", icon: None, label: t("info.tab"), hint: None },
+            Segment { key: "side-keywords", icon: None, label: t("keywords.title"), hint: Some(self.hint(t("keywords.title"), Command::Keywords)) },
+            Segment { key: "side-location", icon: None, label: t("position.title"), hint: None },
+        ];
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.;
-            let track = ui.painter().add(egui::Shape::Noop);
-            let mut bounds: Option<Rect> = None;
-            for (key, label, tab) in [
-                ("side-information", t("info.tab"), SideTab::Information),
-                ("side-keywords", t("keywords.title"), SideTab::Keywords),
-                ("side-location", t("position.title"), SideTab::Location),
-            ] {
-                let response = bar_chip(ui, key, None, label, false, self.side_tab == tab, 140.);
-                bounds = Some(bounds.map_or(response.rect, |all| all.union(response.rect)));
-                if response.clicked() {
-                    self.side_tab = tab;
-                }
-            }
-            if let Some(bounds) = bounds {
-                ui.painter().set(track, egui::Shape::rect_filled(bounds.expand(1.), 15., pal().well));
+            let chosen = tabs.iter().position(|tab| *tab == self.side_tab);
+            if let Some(clicked) = segmented(ui, &segments, chosen, true, pal().well) {
+                self.side_tab = tabs[clicked];
             }
         });
     }
@@ -957,7 +959,15 @@ impl PhotoApp {
         let having = |keyword: &[String]| sets.iter().filter(|set| set.contains(keyword)).count();
         let mut ask: Option<Ask> = None;
 
+        // Photos whose format has no place for keywords are left out of a
+        // change, and the note says so.
+        let left_out = targets.len() - sets.len();
         let note = match blocked {
+            Blocked::No if left_out > 0 => Some(format!(
+                "{}\n{}",
+                tf("keywords.for_some", &[("count", &lang::count(sets.len())), ("total", &lang::count(targets.len()))]),
+                tn("keywords.unable", left_out)
+            )),
             Blocked::No if targets.len() > 1 => Some(tn("keywords.for_photos", targets.len())),
             Blocked::No => None,
             Blocked::NoPhoto => Some(t("keywords.no_photo").to_owned()),
@@ -966,7 +976,7 @@ impl PhotoApp {
             Blocked::Reading => Some(t("keywords.reading").to_owned()),
         };
         if let Some(note) = note {
-            ui.label(RichText::new(note).size(11.).color(pal().muted));
+            ui.label(RichText::new(note).size(theme::SMALL).color(pal().muted));
             ui.add_space(2.);
         }
 
@@ -1052,7 +1062,7 @@ impl PhotoApp {
         }
         ui.add_space(6.);
         if on_photos.is_empty() && blocked != Blocked::NoPhoto && blocked != Blocked::Format {
-            ui.label(RichText::new(t("keywords.none")).size(11.).color(pal().dim));
+            ui.label(RichText::new(t("keywords.none")).size(theme::SMALL).color(pal().dim));
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4., 4.);
@@ -1076,12 +1086,12 @@ impl PhotoApp {
             egui::Frame::new().fill(pal().well).corner_radius(6).inner_margin(6).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new(tn("keywords.failed", self.kw.failed.len())).size(11.).strong().color(pal().reject),
+                    RichText::new(tn("keywords.failed", self.kw.failed.len())).size(theme::SMALL).strong().color(pal().reject),
                 );
                 for (file, reason) in self.kw.failed.iter().rev().take(FAILED_SHOWN) {
-                    ui.label(RichText::new(format!("{file}: {reason}")).size(11.).color(pal().text_soft));
+                    ui.label(RichText::new(format!("{file}: {reason}")).size(theme::SMALL).color(pal().text_soft));
                 }
-                if ui.link(RichText::new(t("keywords.failed_dismiss")).size(11.)).clicked() {
+                if ui.link(RichText::new(t("keywords.failed_dismiss")).size(theme::SMALL)).clicked() {
                     self.kw.failed.clear();
                 }
             });
@@ -1093,6 +1103,7 @@ impl PhotoApp {
         // A row of the chip's height, so the label shares its middle.
         let (list_row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.), Sense::hover());
         let layout = egui::Layout::left_to_right(Align::Center);
+        let mut read_folder = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(list_row).layout(layout), |ui| {
             ui.spacing_mut().item_spacing.x = 6.;
             ui.label(RichText::new(t("keywords.list")).size(12.).color(pal().muted));
@@ -1126,8 +1137,14 @@ impl PhotoApp {
                 if self.menu_entry_with_hint(ui, t("keywords.list_add_shown"), None, false, !self.paths.is_empty(), hint) {
                     ask = Some(Ask::AddShown);
                 }
+                if self.menu_entry(ui, t("keywords.read_folder"), None, false, true) {
+                    read_folder = true;
+                }
             });
         });
+        if read_folder {
+            self.read_keywords_from_folder();
+        }
         let dragged = egui::DragAndDrop::payload::<Keyword>(ui.ctx());
         let released = ui.input(|input| input.pointer.any_released());
         // From the right: the button, then the search in what it leaves (a
@@ -1202,9 +1219,9 @@ impl PhotoApp {
         egui::ScrollArea::vertical().id_salt("keyword-tree").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             if self.kw.list.paths().is_empty() && creating.is_none() {
-                ui.label(RichText::new(t("keywords.list_empty")).size(11.).color(pal().dim));
+                ui.label(RichText::new(t("keywords.list_empty")).size(theme::SMALL).color(pal().dim));
             } else if entries.is_empty() {
-                ui.label(RichText::new(t("keywords.no_match")).size(11.).color(pal().dim));
+                ui.label(RichText::new(t("keywords.no_match")).size(theme::SMALL).color(pal().dim));
             }
             // A keyword dragged near the top or the bottom scrolls the tree.
             if let (Some(_), Some(pointer)) = (look.dragged, ui.ctx().pointer_hover_pos()) {

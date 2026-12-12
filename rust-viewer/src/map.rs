@@ -207,7 +207,7 @@ impl PhotoApp {
         }
         if count > 1 {
             let text = lang::count(count);
-            let galley = painter.layout_no_wrap(text, FontId::proportional(10.5), theme::MARKER_OUTLINE);
+            let galley = painter.layout_no_wrap(text, FontId::proportional(theme::TINY), theme::MARKER_OUTLINE);
             let size = egui::vec2((galley.size().x + 8.).max(16.), 16.);
             let badge = Rect::from_center_size(rect.right_top() + egui::vec2(-2., 2.), size);
             painter.rect(badge, 8., frame, Stroke::new(1.0_f32, theme::MARKER_OUTLINE), egui::StrokeKind::Outside);
@@ -384,7 +384,7 @@ impl PhotoApp {
         // What changed above shows in this frame.
         let located = if response.drag_stopped() || ctx.input(|i| i.pointer.any_released()) { self.located() } else { located };
         if response.hovered() {
-            let delta = ctx.input(|i| i.smooth_scroll_delta.y);
+            let delta = zoom_delta(&ctx, self.wheel_in_lines);
             if delta.abs() > 0.1 {
                 let anchor = pointer.unwrap_or(area.center());
                 self.map.view.zoom_at(f64::from(delta * 0.0025).exp(), anchor, area);
@@ -465,7 +465,7 @@ impl PhotoApp {
                     cluster.at,
                     egui::Align2::CENTER_CENTER,
                     lang::count(photos),
-                    FontId::proportional(11.),
+                    FontId::proportional(theme::TINY),
                     theme::MARKER_OUTLINE,
                 );
             }
@@ -555,10 +555,10 @@ impl PhotoApp {
             } else {
                 t("map.none")
             };
-            let galley = painter.layout_no_wrap(message.to_owned(), FontId::proportional(14.), theme::LABEL_TEXT);
+            let galley = painter.layout_no_wrap(message.to_owned(), FontId::proportional(14.), theme::label_text());
             let bubble = Rect::from_center_size(area.center(), galley.size() + egui::vec2(28., 18.));
-            painter.rect_filled(bubble, 8., theme::LABEL_SCRIM);
-            painter.galley(bubble.center() - galley.size() / 2., galley, theme::LABEL_TEXT_STRONG);
+            painter.rect_filled(bubble, 8., theme::label_scrim());
+            painter.galley(bubble.center() - galley.size() / 2., galley, theme::label_text_strong());
         }
 
         // Controls in the top-left corner, credits in the bottom-right.
@@ -573,14 +573,16 @@ impl PhotoApp {
             .fixed_pos(area.min + egui::vec2(12., 12.))
             .show(&ctx, |ui| {
                 egui::Frame::popup(ui.style()).corner_radius(8).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    // One row, wrapping only where the map is too narrow for it.
+                    ui.set_max_width((area.width() - 40.).max(240.));
+                    ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
                         ui.label(
                             RichText::new(tf(
                                 "map.located",
                                 &[("located", &lang::count(located.len())), ("total", &lang::count(listed))],
                             ))
-                            .size(11.)
+                            .size(theme::SMALL)
                             .color(pal().muted),
                         );
                         island_separator(ui);
@@ -610,34 +612,36 @@ impl PhotoApp {
                                 choose_layer = Some((!lit).then_some(source));
                             }
                         }
-                    });
-                    // Placing: the photos still to place, and what waits for
-                    // Apply. The editor's list and its buttons say both.
-                    if !editing {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.;
-                        if island_text(ui, "map-unplaced", t("map.unplaced"), 150., unplaced)
-                            .on_hover_text(t("map.unplaced_hint"))
-                            .clicked()
-                        {
-                            toggle_unplaced = true;
-                        }
-                        if self.positions_wait() {
+                        // The photos still to place (the editor's list says it
+                        // there).
+                        if !editing {
                             island_separator(ui);
-                            self.pending_controls(ui, "map");
+                            if island_text(ui, "map-unplaced", t("map.unplaced"), 150., unplaced)
+                                .on_hover_text(t("map.unplaced_hint"))
+                                .clicked()
+                            {
+                                toggle_unplaced = true;
+                            }
                         }
                     });
+                    // What waits for Apply, on a row of its own (the editor's
+                    // buttons say it there).
+                    if !editing && self.positions_wait() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.;
+                            self.pending_controls(ui, "map");
+                        });
                     }
                     if online_down {
-                        ui.label(RichText::new(t("map.online_unavailable")).size(11.).color(pal().muted));
+                        ui.label(RichText::new(t("map.online_unavailable")).size(theme::SMALL).color(pal().muted));
                     }
                 });
             });
         let credit = online.map_or("Natural Earth", TileSource::attribution);
-        let galley = painter.layout_no_wrap(credit.to_owned(), FontId::proportional(10.), theme::LABEL_TEXT);
+        let galley = painter.layout_no_wrap(credit.to_owned(), FontId::proportional(theme::TINY), theme::label_text());
         let credit_rect = Rect::from_min_size(area.max - galley.size() - egui::vec2(14., 8.), galley.size() + egui::vec2(10., 4.));
-        painter.rect_filled(credit_rect, 3., theme::LABEL_SCRIM_SOFT);
-        painter.galley(credit_rect.min + egui::vec2(5., 2.), galley, theme::LABEL_TEXT_STRONG);
+        painter.rect_filled(credit_rect, 3., theme::label_scrim_soft());
+        painter.galley(credit_rect.min + egui::vec2(5., 2.), galley, theme::label_text_strong());
         if let Some(source) = online {
             let link = ui.interact(credit_rect, Id::unique("map-credit"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if link.clicked() {
@@ -686,11 +690,11 @@ impl PhotoApp {
                 // A place on the map: for the selected photos, or to copy.
                 let targets = self.place_targets();
                 let label = tn("map.place_here", targets.len().max(1));
-                if ui.add_enabled(!targets.is_empty(), egui::Button::new(label)).clicked() {
+                if self.menu_line(ui, Mark::Icon(IslandIcon::MapPin), &label, None, !targets.is_empty(), None) {
                     self.drop_on_map(&targets, at, area);
                     ui.close();
                 }
-                if ui.button(t("map.copy_place")).clicked() {
+                if self.menu_line(ui, Mark::Icon(IslandIcon::Copy), t("map.copy_place"), None, true, None) {
                     if let Some(position) = self.position_at(at, area) {
                         ui.ctx().copy_text(position.text());
                         self.notice(tf("position.copied", &[("text", &position.text())]));
@@ -699,12 +703,12 @@ impl PhotoApp {
                 }
             }
             ui.separator();
-            if ui.button(t("map.fit")).clicked() {
+            if self.menu_line(ui, Mark::Icon(IslandIcon::Fullscreen(false)), t("map.fit"), None, true, None) {
                 let all = self.located();
                 self.fit_located(&all, area);
                 ui.close();
             }
-            if !editing && ui.button(t("map.filter_area")).clicked() {
+            if !editing && self.menu_line(ui, Mark::Icon(IslandIcon::Filter), t("map.filter_area"), None, true, None) {
                 self.filter_to_area(self.area_between(area.min, area.max, area));
                 ui.close();
             }

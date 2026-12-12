@@ -41,6 +41,20 @@ pub const SORT_DESCENDING: char = '\u{eb27}';
 pub const LAYOUT_SIDEBAR: char = '\u{eada}';
 pub const SUBTASK: char = '\u{ec9f}';
 pub const TAG_PLUS: char = '\u{10097}';
+pub const SETTINGS: char = '\u{eb20}';
+pub const HISTORY: char = '\u{ebea}';
+pub const FILE_EXPORT: char = '\u{ede9}';
+pub const ARROW_BACK_UP: char = '\u{eb77}';
+pub const SELECT_ALL: char = '\u{f9f7}';
+pub const DESELECT: char = '\u{f9f3}';
+pub const COPY: char = '\u{ea7a}';
+pub const FOLDER_SYMLINK: char = '\u{f91b}';
+pub const EXTERNAL_LINK: char = '\u{ea99}';
+pub const KEYBOARD: char = '\u{ebd6}';
+pub const ROTATE: char = '\u{eb16}';
+pub const CURRENT_LOCATION: char = '\u{ecef}';
+pub const LIST_DETAILS: char = '\u{ef40}';
+pub const CLIPBOARD: char = '\u{ea6f}';
 
 /// Every icon above, for the check that the font holds it.
 #[cfg(test)]
@@ -49,6 +63,8 @@ pub const ALL: &[char] = &[
     MAXIMIZE, MINIMIZE, PINNED, PLAYER_PLAY, PLAYER_PAUSE, FILTER, CHECK, TRASH, PENCIL,
     COLUMNS_2, ARROWS_EXCHANGE, ARROW_BAR_TO_LEFT, LOCK, LOCK_OPEN, CHART_BAR, MAP_PIN, PHOTO,
     LAYOUT_GRID, FOLDER, FOLDER_PLUS, SORT_ASCENDING, SORT_DESCENDING, LAYOUT_SIDEBAR, SUBTASK, TAG_PLUS,
+    SETTINGS, HISTORY, FILE_EXPORT, ARROW_BACK_UP, SELECT_ALL, DESELECT, COPY, FOLDER_SYMLINK, EXTERNAL_LINK,
+    KEYBOARD, ROTATE, CURRENT_LOCATION, LIST_DETAILS, CLIPBOARD,
 ];
 
 /// Make the icon font known to egui under its own family.

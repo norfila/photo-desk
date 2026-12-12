@@ -128,6 +128,8 @@ enum Act {
     Toggle(PathBuf),
     Remove(PathBuf),
     Explorer(PathBuf),
+    /// Take the keywords of the photos in it into the keyword list.
+    ReadKeywords(PathBuf),
 }
 
 impl PhotoApp {
@@ -455,6 +457,7 @@ impl PhotoApp {
                 self.settings.browsing.roots.retain(|root| *root != folder);
                 self.save_settings();
             }
+            Some(Act::ReadKeywords(folder)) => self.read_keywords_from(folder),
             Some(Act::Explorer(folder)) => {
                 let _ = std::process::Command::new("explorer.exe").arg(&folder).spawn();
             }
@@ -554,6 +557,10 @@ impl PhotoApp {
             }
             if self.menu_item(ui, t("menu.explorer"), None, false) {
                 *act = Some(Act::Explorer(row.path.clone()));
+            }
+            ui.separator();
+            if self.menu_item(ui, t("folders.read_keywords"), None, false) {
+                *act = Some(Act::ReadKeywords(row.path.clone()));
             }
             if row.root {
                 ui.separator();

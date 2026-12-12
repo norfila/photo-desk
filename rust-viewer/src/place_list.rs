@@ -317,7 +317,7 @@ impl PhotoApp {
         let (header, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.), Sense::hover());
         let titles = ["", t("position.list_name"), t("position.list_date"), t("position.latitude"), t("position.longitude"), t("position.altitude"), t("position.list_state")];
         for (title, left) in titles.iter().zip(&lefts) {
-            ui.painter().text(egui::pos2(header.left() + left, header.center().y), egui::Align2::LEFT_CENTER, *title, FontId::proportional(11.), pal().muted);
+            ui.painter().text(egui::pos2(header.left() + left, header.center().y), egui::Align2::LEFT_CENTER, *title, FontId::proportional(theme::TINY), pal().muted);
         }
         ui.painter().hline(header.x_range(), header.bottom(), Stroke::new(1.0_f32, pal().faint));
         ui.spacing_mut().item_spacing.y = 0.;
@@ -453,7 +453,7 @@ impl PhotoApp {
                     ui.add_space(6.);
                     ui.add(egui::Label::new(RichText::new(file_name(path)).size(12.).strong()).truncate());
                     if let Some(taken) = self.metadata.get(path).and_then(|metadata| metadata.get("captured_at")) {
-                        ui.label(RichText::new(crate::filters::value_label("captured_at", taken)).size(11.).color(pal().muted));
+                        ui.label(RichText::new(crate::filters::value_label("captured_at", taken)).size(theme::SMALL).color(pal().muted));
                     }
                 }
                 ui.add_space(10.);

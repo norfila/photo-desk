@@ -3,8 +3,9 @@
 //! Code that draws asks `pal()` for a colour by what it is for (`text`,
 //! `muted`, `accent`, ...), never for a number. Which set is in use follows
 //! Windows or the preference; `follow` picks it at the start of each frame.
-//! Whatever lies on a photo (the floating toolbar, labels, the photo area
-//! itself) always uses the dark set: see `on_photo`.
+//! The photo area and what lies on it (the floating toolbar, labels) follow
+//! the same set, unless a fixed dark photo background is chosen in the
+//! preferences: see `on_photo`.
 use std::cell::Cell;
 
 use eframe::egui::{
@@ -50,9 +51,9 @@ pub struct Palette {
     pub faint: Color32,
     /// The app's one accent: the selected state, links between a control and its value.
     pub accent: Color32,
-    /// A button filled with the accent, and the text on it.
-    pub accent_fill: Color32,
-    pub on_accent: Color32,
+    /// Text and icons of a lit control, on its accent wash (`accent_tint`):
+    /// a warm white in the dark set, a deep accent in the light set.
+    pub lit: Color32,
     /// Flags.
     pub pick: Color32,
     pub reject: Color32,
@@ -93,8 +94,8 @@ pub static DARK: Palette = Palette {
     disabled: Color32::from_rgb(80, 85, 94),
     faint: Color32::from_rgb(70, 76, 87),
     accent: Color32::from_rgb(213, 160, 121),
-    accent_fill: Color32::from_rgb(213, 160, 121),
-    on_accent: Color32::from_rgb(32, 25, 20),
+    // On the accent wash the accent itself is only 3.2:1; a warm white is 4.7:1.
+    lit: Color32::from_rgb(246, 222, 200),
     pick: Color32::from_rgb(146, 200, 161),
     reject: Color32::from_rgb(219, 150, 147),
     map_ocean: Color32::from_rgb(22, 27, 34),
@@ -134,8 +135,7 @@ pub static LIGHT: Palette = Palette {
     disabled: Color32::from_rgb(174, 179, 188),
     faint: Color32::from_rgb(198, 202, 209),
     accent: Color32::from_rgb(150, 88, 40),
-    accent_fill: Color32::from_rgb(166, 100, 50),
-    on_accent: Color32::from_rgb(255, 255, 255),
+    lit: Color32::from_rgb(126, 72, 30),
     pick: Color32::from_rgb(40, 122, 70),
     reject: Color32::from_rgb(186, 58, 54),
     map_ocean: Color32::from_rgb(205, 219, 232),
@@ -195,20 +195,21 @@ pub fn follow(ctx: &egui::Context) {
     CURRENT.with(|current| current.set(palette));
 }
 
-/// Draw with the dark set, whatever the window's appearance: for everything
-/// that lies on a photo. `ui`'s own widgets (labels, buttons, menus' buttons)
-/// become dark with it.
-pub fn on_photo<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+/// Draw what lies on the photo area. It uses the window's set, except on a
+/// `dark` background chosen in the preferences in the light appearance:
+/// there it uses the dark set, so text stays readable. `ui`'s own widgets
+/// (labels, buttons, menus' buttons) follow.
+pub fn on_photo<R>(ui: &mut egui::Ui, dark: bool, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if !dark || pal().dark {
+        return draw(ui);
+    }
     let outer = CURRENT.with(|current| current.replace(&DARK));
-    let result = if outer.dark {
-        draw(ui)
-    } else {
-        ui.scope(|ui| {
+    let result = ui
+        .scope(|ui| {
             ui.style_mut().visuals = visuals(&DARK);
             draw(ui)
         })
-        .inner
-    };
+        .inner;
     CURRENT.with(|current| current.set(outer));
     result
 }
@@ -263,24 +264,54 @@ pub fn visuals(palette: &Palette) -> egui::Visuals {
     visuals
 }
 
-// Fixed colours: what lies on a photo or on map tiles has to read on any
-// picture, so it does not change with the appearance.
-
 /// Tint for drawing a picture as it is.
 pub const NO_TINT: Color32 = Color32::WHITE;
 /// The photo area when the saved background colour cannot be read.
-pub const PHOTO_BACKGROUND: Color32 = Color32::from_rgb(18, 20, 22);
-/// The floating toolbar over a photo.
+/// Text that is read (notes, hints, field rows, status lines), in points:
+/// the smallest size for it. Body text is 12.5 (`classic_metrics`).
+pub const SMALL: f32 = 12.;
+/// Labels squeezed into a fixed room: chart axes, thumbnail captions,
+/// counts and badges.
+pub const TINY: f32 = 11.;
+/// The floating toolbar over a photo: the top bar's surface, nearly opaque.
 pub fn island_fill() -> Color32 {
-    translucent(24, 26, 30, 244)
+    if pal().dark {
+        translucent(24, 26, 30, 244)
+    } else {
+        let raised = pal().raised;
+        Color32::from_rgba_unmultiplied(raised.r(), raised.g(), raised.b(), 244)
+    }
 }
 /// Shadow under the floating toolbar.
-pub const ISLAND_SHADOW: Color32 = Color32::from_black_alpha(100);
-/// Backing of a label on a photo or on the map, and its text.
-pub const LABEL_SCRIM: Color32 = Color32::from_black_alpha(180);
-pub const LABEL_SCRIM_SOFT: Color32 = Color32::from_black_alpha(150);
-pub const LABEL_TEXT: Color32 = Color32::from_rgb(211, 211, 211);
-pub const LABEL_TEXT_STRONG: Color32 = Color32::WHITE;
+pub fn island_shadow() -> Color32 {
+    Color32::from_black_alpha(if pal().dark { 100 } else { 40 })
+}
+/// Backing of a label on a photo or on the map, and its text: dark with
+/// light text in the dark set, light with dark text in the light set.
+pub fn label_scrim() -> Color32 {
+    scrim(180, 225)
+}
+/// The same, softer, for small print such as the map's credit.
+pub fn label_scrim_soft() -> Color32 {
+    scrim(150, 200)
+}
+fn scrim(dark: u8, light: u8) -> Color32 {
+    if pal().dark {
+        Color32::from_black_alpha(dark)
+    } else {
+        let raised = pal().raised;
+        Color32::from_rgba_unmultiplied(raised.r(), raised.g(), raised.b(), light)
+    }
+}
+pub fn label_text() -> Color32 {
+    if pal().dark { Color32::from_rgb(211, 211, 211) } else { pal().text }
+}
+pub fn label_text_strong() -> Color32 {
+    if pal().dark { Color32::WHITE } else { pal().text_strong }
+}
+
+// Fixed colours: what lies on a photo itself or on map tiles has to read on
+// any picture, so it does not change with the appearance.
 /// A thumbnail held back from the filter is dimmed with this.
 pub fn held_veil() -> Color32 {
     let window = pal().window;
@@ -388,8 +419,9 @@ mod tests {
                     assert!(ratio >= least, "{name}: {text_name} on {surface_name} is {ratio:.2}, needs {least}");
                 }
             }
-            let ratio = contrast(palette.on_accent, palette.accent_fill);
-            assert!(ratio >= 4.5, "{name}: text on an accent button is {ratio:.2}");
+            // The primary button: lit text on the selection colour.
+            let ratio = contrast(palette.lit, palette.selection);
+            assert!(ratio >= 4.5, "{name}: text on the primary button is {ratio:.2}");
             for (cell_name, cell, text) in [
                 ("selected", palette.thumb_selected, palette.thumb_text_selected),
                 ("marked", palette.thumb_marked, palette.thumb_text_marked),
@@ -416,5 +448,27 @@ mod tests {
         }
         let selected = over(LIGHT.accent_tint(40), LIGHT.raised);
         assert!(selected.r() > selected.b() + 10 && selected.r() < 250, "a warm, visible wash: {selected:?}");
+    }
+
+    /// A lit control's text is readable on its accent wash, on every surface
+    /// a control sits on (a segmented control's track is `well`).
+    #[test]
+    fn lit_text_is_readable_on_its_wash() {
+        let over = |layer: Color32, surface: Color32| {
+            let keep = 1. - f32::from(layer.a()) / 255.;
+            let mix = |top: u8, under: u8| (f32::from(top) + f32::from(under) * keep).round().min(255.) as u8;
+            Color32::from_rgb(mix(layer.r(), surface.r()), mix(layer.g(), surface.g()), mix(layer.b(), surface.b()))
+        };
+        for palette in [&DARK, &LIGHT] {
+            for surface in [palette.well, palette.window, palette.raised] {
+                let ratio = contrast(palette.lit, over(palette.accent_tint(40), surface));
+                assert!(ratio >= 4.5, "dark {}: lit text on a lit control is {ratio:.2}", palette.dark);
+            }
+            // An unlit star or mark is still seen (3:1 for graphics).
+            for surface in [palette.window, palette.raised] {
+                let ratio = contrast(palette.dim, surface);
+                assert!(ratio >= 3., "dark {}: an unlit star is {ratio:.2}", palette.dark);
+            }
+        }
     }
 }

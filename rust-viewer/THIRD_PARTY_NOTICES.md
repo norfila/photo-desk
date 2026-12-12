@@ -3,6 +3,14 @@
 The viewer's interface, scheduling, filtering, and application logic are Rust code.
 The release contains native libraries and statically linked Rust dependencies.
 Applicable license texts and the exact Cargo dependency inventory are in `licenses`.
+Photo viewer's own code is under the MIT License (`LICENSE.txt`).
+
+The HEIF libraries come from the pillow-heif 1.8.1 binary wheel, which its
+authors distribute under GPLv2 because it includes x265. Source code:
+libheif https://github.com/strukturag/libheif, libde265
+https://github.com/strukturag/libde265, x265
+https://github.com/Multicorewareinc/x265/tree/4.3 (details in
+`licenses/pillow_heif-1.8.1/LICENSES_bundled.txt`).
 
 | Component | Purpose | Upstream |
 | --- | --- | --- |

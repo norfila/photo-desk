@@ -237,7 +237,11 @@ impl PhotoApp {
         }
         for (path, position) in &waiting {
             // The index shows the new place at once; the file is read again
-            // once it is written.
+            // once it is written. Until then the record does not say what
+            // the file holds, so it is not written to disk.
+            if let Some(known) = self.records.get_mut(path) {
+                known.edited = true;
+            }
             if let Some(metadata) = self.metadata.get_mut(path) {
                 for key in ["latitude", "longitude", "altitude"] {
                     metadata.remove(key);
@@ -277,7 +281,7 @@ impl PhotoApp {
     pub(super) fn position_read(&mut self, path: &Path, metadata: Metadata) -> bool {
         let known = self.metadata.contains_key(path);
         if known {
-            self.metadata.insert(path.to_path_buf(), metadata);
+            self.metadata.insert(path.to_path_buf(), crate::records::kept(metadata));
             self.positions_rev += 1;
         }
         known
@@ -355,17 +359,17 @@ impl PhotoApp {
         let any = targets.iter().any(|path| self.position_of(path).is_some());
         let writable = self.place_blocked(targets) == Blocked::No;
         ui.add_enabled_ui(has, |ui| {
-            if self.menu_item(ui, t("position.copy"), None, false) {
+            if self.menu_line(ui, Mark::Icon(IslandIcon::Copy), t("position.copy"), None, true, None) {
                 ask = Some(Ask::Copy);
             }
         });
         ui.add_enabled_ui(writable, |ui| {
-            if self.menu_item(ui, t("position.paste"), None, false) {
+            if self.menu_line(ui, Mark::Icon(IslandIcon::Paste), t("position.paste"), None, true, None) {
                 ask = Some(Ask::Paste);
             }
         });
         ui.add_enabled_ui(writable && any, |ui| {
-            if self.menu_item(ui, t("position.remove"), None, false) {
+            if self.menu_line(ui, Mark::Icon(IslandIcon::Trash), t("position.remove"), None, true, None) {
                 ask = Some(Ask::Remove);
             }
         });
@@ -486,7 +490,7 @@ impl PhotoApp {
         if waiting == 0 {
             return;
         }
-        ui.label(RichText::new(tn("position.pending", waiting)).size(11.).color(theme::pending()));
+        ui.label(RichText::new(tn("position.pending", waiting)).size(theme::SMALL).color(theme::pending()));
         if island_text(ui, &format!("{key}-apply"), t("position.apply"), 60., true)
             .on_hover_text(t("position.apply_hint"))
             .clicked()
@@ -512,14 +516,22 @@ impl PhotoApp {
         for path in &targets {
             if !self.metadata.contains_key(path) {
                 if let Some(Ok(read)) = self.information_cache.get(path) {
-                    self.metadata.insert(path.clone(), read.clone());
+                    self.metadata.insert(path.clone(), crate::records::kept(read.clone()));
                     self.facets_dirty = true;
                 }
             }
         }
         let blocked = self.place_blocked(&targets);
         let editable = blocked == Blocked::No;
+        // Photos whose format has no place for a position are left out of
+        // a change, and the note says so.
+        let holding = targets.iter().filter(|path| review_xmp::storage(path) != Storage::LibraryOnly).count();
         let note = match blocked {
+            Blocked::No if holding < targets.len() => Some(format!(
+                "{}\n{}",
+                tf("keywords.for_some", &[("count", &lang::count(holding)), ("total", &lang::count(targets.len()))]),
+                tn("position.unable", targets.len() - holding)
+            )),
             Blocked::No if targets.len() > 1 => Some(tn("keywords.for_photos", targets.len())),
             Blocked::No => None,
             Blocked::NoPhoto => Some(t("keywords.no_photo").to_owned()),
@@ -528,7 +540,7 @@ impl PhotoApp {
             Blocked::Format => Some(t("position.format").to_owned()),
         };
         if let Some(note) = note {
-            ui.label(RichText::new(note).size(11.).color(pal().muted));
+            ui.label(RichText::new(note).size(theme::SMALL).color(pal().muted));
             ui.add_space(2.);
         }
 
@@ -590,7 +602,7 @@ impl PhotoApp {
             }
         });
         if self.place.invalid {
-            ui.label(RichText::new(t("position.invalid")).size(11.).color(pal().reject));
+            ui.label(RichText::new(t("position.invalid")).size(theme::SMALL).color(pal().reject));
         }
         ui.add_space(6.);
         enum Pressed {
@@ -632,14 +644,14 @@ impl PhotoApp {
         }
         if !self.place.failed.is_empty() {
             ui.add_space(8.);
-            ui.label(RichText::new(tn("keywords.failed", self.place.failed.len())).size(11.).color(pal().reject));
+            ui.label(RichText::new(tn("keywords.failed", self.place.failed.len())).size(theme::SMALL).color(pal().reject));
             for (name, reason) in self.place.failed.iter().take(FAILED_SHOWN) {
-                ui.label(RichText::new(format!("{name}: {reason}")).size(11.).color(pal().muted));
+                ui.label(RichText::new(format!("{name}: {reason}")).size(theme::SMALL).color(pal().muted));
             }
         }
         if editable {
             ui.add_space(10.);
-            ui.label(RichText::new(t(if editing { "position.list_hint" } else { "position.hint" })).size(11.).color(pal().muted));
+            ui.label(RichText::new(t(if editing { "position.list_hint" } else { "position.hint" })).size(theme::SMALL).color(pal().muted));
         }
     }
 

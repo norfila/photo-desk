@@ -441,6 +441,7 @@ impl PhotoApp {
             }
         }
         let active = compare.active;
+        let zoom = zoom_delta(&ctx, self.wheel_in_lines);
         let mut activate = None;
         let mut double_click = None;
         for (index, side) in [Side::Select, Side::Candidate].into_iter().enumerate() {
@@ -470,7 +471,7 @@ impl PhotoApp {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             }
             if response.hovered() {
-                let delta = ctx.input(|i| i.smooth_scroll_delta.y);
+                let delta = zoom;
                 if delta.abs() > 0.1 {
                     let pointer = ctx.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center());
                     view.set_zoom(view.zoom * (delta * 0.002).exp(), rect, pointer);
@@ -482,13 +483,13 @@ impl PhotoApp {
                     paint_photo(ui.painter(), texture, rect, view);
                     if waiting {
                         let label = Rect::from_min_size(rect.min + egui::vec2(12., 12.), egui::vec2(114., 26.));
-                        ui.painter().rect_filled(label, 4., theme::LABEL_SCRIM);
+                        ui.painter().rect_filled(label, 4., theme::label_scrim());
                         ui.painter().text(
                             label.center(),
                             egui::Align2::CENTER_CENTER,
                             t("canvas.loading_detail"),
-                            FontId::proportional(11.),
-                            theme::LABEL_TEXT,
+                            FontId::proportional(theme::TINY),
+                            theme::label_text(),
                         );
                     }
                 }
@@ -508,7 +509,7 @@ impl PhotoApp {
             }
             response.context_menu(|ui| {
                 ui.set_min_width(250.);
-                self.photo_menu(ui, None)
+                self.shown_photo_menu(ui)
             });
             let path = match side {
                 Side::Select => self.current.clone(),
@@ -582,7 +583,7 @@ impl PhotoApp {
         }
         let name_left = role_rect.right() + 10.;
         let room = (x - 12. - name_left).max(0.);
-        let mut job = egui::text::LayoutJob::simple_singleline(file_name(path), FontId::proportional(11.), pal().muted);
+        let mut job = egui::text::LayoutJob::simple_singleline(file_name(path), FontId::proportional(theme::TINY), pal().muted);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         let galley = painter.layout_job(job);
         painter.galley(egui::pos2(name_left, y - galley.size().y / 2.), galley, pal().muted);

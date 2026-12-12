@@ -81,23 +81,27 @@ impl PhotoApp {
                             "filter.reading",
                             &[("done", &lang::count(self.meta_done)), ("total", &lang::count(self.meta_total))],
                         ))
-                        .size(11.)
+                        .size(theme::SMALL)
                         .color(pal().muted),
                     );
                 }
                 ui.add_space(12.);
-                if island_text(ui, "stats-scope-filtered", t("stats.scope.filtered"), 120., !self.stats.whole_folder)
-                    .on_hover_text(format!("{}
-{}", self.filter.summary(), self.count_text()))
-                    .clicked()
-                {
-                    self.stats.whole_folder = false;
-                }
-                if island_text(ui, "stats-scope-all", t("stats.scope.all"), 100., self.stats.whole_folder)
-                    .on_hover_text(tn("filter.photos", self.paths.len()))
-                    .clicked()
-                {
-                    self.stats.whole_folder = true;
+                // Which photos are counted: a choice only while a filter
+                // holds photos back; otherwise both would be the same.
+                if self.filter.active() {
+                    ui.label(RichText::new(t("stats.scope.title")).size(12.).color(pal().muted));
+                    let filtered = format!("{} · {}", t("stats.scope.filtered"), lang::count(self.visible.len()));
+                    let all = format!("{} · {}", t("stats.scope.all"), lang::count(self.paths.len()));
+                    let segments = [
+                        Segment { key: "stats-scope-filtered", icon: None, label: &filtered, hint: Some(self.filter.summary()) },
+                        Segment { key: "stats-scope-all", icon: None, label: &all, hint: None },
+                    ];
+                    let chosen = usize::from(self.stats.whole_folder);
+                    if let Some(clicked) = segmented(ui, &segments, Some(chosen), true, pal().raised) {
+                        self.stats.whole_folder = clicked == 1;
+                    }
+                } else {
+                    ui.label(RichText::new(tn("filter.photos", self.paths.len())).size(12.).color(pal().muted));
                 }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if self.settings.preferences.charts.is_some()
@@ -283,10 +287,10 @@ impl PhotoApp {
                 });
                 ui.add_space(10.);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(draft.is_valid(), egui::Button::new(RichText::new(t("stats.editor.save")).color(pal().on_accent)).fill(pal().accent_fill)).clicked() {
+                    if ui.add_enabled(draft.is_valid(), crate::dialogs::primary(ui, t("stats.editor.save"))).clicked() {
                         done = Some(true);
                     }
-                    if ui.button(t("stats.editor.cancel")).clicked() {
+                    if ui.add(crate::dialogs::button(t("stats.editor.cancel"))).clicked() {
                         done = Some(false);
                     }
                 });
@@ -369,7 +373,7 @@ fn across(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec)
             egui::pos2(bar_rect.right() + 6., row_rect.center().y),
             egui::Align2::LEFT_CENTER,
             value_text(bar, spec),
-            FontId::proportional(11.),
+            FontId::proportional(theme::TINY),
             pal().muted,
         );
         let response = response.on_hover_text(tooltip(bar, spec));
@@ -393,7 +397,7 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
         Measure::Count => lang::count(max.round() as usize),
         _ => charts::axis_label(&spec.value_field, max),
     };
-    painter.text(plot.left_top() - egui::vec2(0., 2.), egui::Align2::LEFT_BOTTOM, top, FontId::proportional(10.), pal().muted);
+    painter.text(plot.left_top() - egui::vec2(0., 2.), egui::Align2::LEFT_BOTTOM, top, FontId::proportional(theme::TINY), pal().muted);
     let mut picked = None;
     for (i, bar) in bars.iter().enumerate() {
         let column = Rect::from_min_size(egui::pos2(plot.left() + i as f32 * width, plot.top()), egui::vec2(width, plot.height()));
@@ -417,7 +421,7 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
     let step = bars.len().div_ceil(fit).max(1);
     for (i, bar) in bars.iter().enumerate().step_by(step) {
         let x = plot.left() + (i as f32 + 0.5) * width;
-        let mut job = egui::text::LayoutJob::simple_singleline(bar.label.clone(), FontId::proportional(10.), pal().muted);
+        let mut job = egui::text::LayoutJob::simple_singleline(bar.label.clone(), FontId::proportional(theme::TINY), pal().muted);
         job.wrap = egui::text::TextWrapping::truncate_at_width(width * step as f32 - 4.);
         let galley = painter.layout_job(job);
         let left = (x - galley.size().x / 2.).clamp(plot.left(), plot.right() - galley.size().x);
@@ -439,7 +443,7 @@ fn heatmap(ui: &mut egui::Ui, rect: Rect, id: Id, cells: &[[usize; 24]; 7]) {
             egui::pos2(rect.left(), grid.top() + (day as f32 + 0.5) * cell.y),
             egui::Align2::LEFT_CENTER,
             days.get(day).copied().unwrap_or_default(),
-            FontId::proportional(10.),
+            FontId::proportional(theme::TINY),
             pal().muted,
         );
         for (hour, count) in row.iter().enumerate() {
@@ -468,7 +472,7 @@ fn heatmap(ui: &mut egui::Ui, rect: Rect, id: Id, cells: &[[usize; 24]; 7]) {
             egui::pos2(grid.left() + hour as f32 * cell.x, grid.bottom() + 3.),
             egui::Align2::LEFT_TOP,
             format!("{hour:02}:00"),
-            FontId::proportional(10.),
+            FontId::proportional(theme::TINY),
             pal().muted,
         );
     }
@@ -498,7 +502,7 @@ fn scatter(ui: &mut egui::Ui, rect: Rect, points: &[(f64, f64)], spec: &ChartSpe
         let at = egui::pos2(plot.left() + x_of(*x) * plot.width(), plot.bottom() - y_of(*y) * plot.height());
         painter.circle_filled(at, 2.6, pal().accent_tint(150));
     }
-    let small = FontId::proportional(10.);
+    let small = FontId::proportional(theme::TINY);
     painter.text(egui::pos2(plot.left(), plot.bottom() + 4.), egui::Align2::LEFT_TOP, charts::axis_label(&spec.field, x_low), small.clone(), pal().muted);
     painter.text(egui::pos2(plot.right(), plot.bottom() + 4.), egui::Align2::RIGHT_TOP, charts::axis_label(&spec.field, x_high), small.clone(), pal().muted);
     painter.text(egui::pos2(plot.left() - 6., plot.bottom()), egui::Align2::RIGHT_BOTTOM, charts::axis_label(&spec.value_field, y_low), small.clone(), pal().muted);

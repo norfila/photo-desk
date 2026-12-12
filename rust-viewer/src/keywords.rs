@@ -58,6 +58,13 @@ impl KeywordSet {
     pub fn same_keywords(&self, other: &Self) -> bool {
         self.paths.len() == other.paths.len() && self.paths.iter().all(|p| other.contains(p))
     }
+    /// The keywords as they were listed, each as it stands (parents are not
+    /// added): how a set kept on disk comes back.
+    pub fn from_paths(paths: impl IntoIterator<Item = Path>) -> Self {
+        let mut set = Self::default();
+        paths.into_iter().for_each(|path| set.insert(path));
+        set
+    }
     /// Take a keyword as it stands, without its parents.
     fn insert(&mut self, path: Path) {
         if !path.is_empty() && !self.contains(&path) {
