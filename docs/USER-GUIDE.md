@@ -448,12 +448,13 @@ once Lightroom saves metadata to the file).
 - The line in the map's bottom-left corner counts the photos on the map. **Place…**
   there opens the location editor with the photos that have no position.
 - The last corner button chooses the map and **Route**, a line through the places in
-  the order the photos were taken. **Built-in** (Natural Earth country outlines) works
-  offline and sends nothing anywhere. **Streets** is OpenStreetMap's street map,
-  **Satellite** cloud-free satellite images (Sentinel-2 cloudless by EOX: 10 m per
-  pixel, sharp for landscapes and towns, not for single streets). The areas you look
-  at are downloaded from tile.openstreetmap.org or tiles.maps.eox.at and kept on this
-  computer for 30 days. Both stay off until you choose one.
+  the order the photos were taken, with an arrow where it reaches each place.
+  **Built-in** (Natural Earth country outlines) works offline and sends nothing
+  anywhere. **Streets** is OpenStreetMap's street map, **Satellite** cloud-free
+  satellite images (Sentinel-2 cloudless by EOX: 10 m per pixel, sharp for landscapes
+  and towns, not for single streets). The areas you look at are downloaded from
+  tile.openstreetmap.org or tiles.maps.eox.at and kept on this computer for 30 days.
+  Both stay off until you choose one.
 
 ### Edit locations
 

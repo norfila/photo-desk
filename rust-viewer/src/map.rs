@@ -29,6 +29,14 @@ const DOTS_ABOVE: usize = 70;
 const PICTURES_BELOW: usize = 50;
 /// How long the markers slide when the groups change with the zoom level.
 const SLIDE: f64 = 0.22;
+/// The arrowheads that show which way the route runs, one where each leg
+/// reaches its place: how long and wide they are, how far the tip stays
+/// from that place's marker, and how much of the leg at least shows behind
+/// one (a shorter leg has none).
+const ARROW_LENGTH: f32 = 11.;
+const ARROW_WIDTH: f32 = 12.;
+const ARROW_GAP: f32 = 3.;
+const ARROW_TAIL: f32 = 6.;
 /// While a folder's files are read, the photos are grouped again at most
 /// this often (seconds), and never more than a fifth of the time.
 const REGROUP_WHILE_READING: f64 = 0.3;
@@ -246,6 +254,42 @@ fn marker_holds(marker: &Marker, pictures: bool, pointer: Pos2) -> bool {
 /// The marker under the pointer: the one drawn on top.
 fn marker_at(markers: &[Marker], pictures: bool, pointer: Pos2) -> Option<Marker> {
     markers.iter().rev().find(|marker| marker_holds(marker, pictures, pointer)).copied()
+}
+/// How far a marker reaches from its middle towards `direction` (of length
+/// 1), its edge included: a dot is round, a photo's frame square.
+fn marker_reach(photos: usize, pictures: bool, direction: Vec2) -> f32 {
+    if pictures {
+        (marker_radius(photos, true) + 3.) / direction.x.abs().max(direction.y.abs())
+    } else {
+        marker_radius(photos, false) + 1.5
+    }
+}
+/// The arrowheads that show which way the route runs: one at the end of
+/// each leg, the tip just short of the marker the leg leads to, given as
+/// the tip and the two corners behind it. `points` are where the groups of
+/// `line` are on screen, `reach` how far a group's marker reaches towards a
+/// direction. A leg between markers too close for one has none, and a leg
+/// taken again the same way no second one.
+fn route_arrows(line: &[u32], points: &[Pos2], reach: impl Fn(u32, Vec2) -> f32) -> Vec<[Pos2; 3]> {
+    let mut taken = HashSet::new();
+    let mut arrows = Vec::new();
+    for (leg, ends) in line.windows(2).zip(points.windows(2)) {
+        let length = ends[0].distance(ends[1]);
+        if length < ARROW_LENGTH + ARROW_TAIL {
+            continue;
+        }
+        let direction = (ends[1] - ends[0]) / length;
+        let near = reach(leg[1], direction) + ARROW_GAP;
+        let free = length - near - reach(leg[0], -direction);
+        if free < ARROW_LENGTH + ARROW_TAIL || !taken.insert((leg[0], leg[1])) {
+            continue;
+        }
+        let tip = ends[1] - direction * near;
+        let back = tip - direction * ARROW_LENGTH;
+        let side = egui::vec2(-direction.y, direction.x) * (ARROW_WIDTH / 2.);
+        arrows.push([tip, back + side, back - side]);
+    }
+    arrows
 }
 /// The corners of the smallest box around world positions.
 fn bounds(points: impl Iterator<Item = [f64; 2]>) -> ([f64; 2], [f64; 2]) {
@@ -770,14 +814,29 @@ impl PhotoApp {
                 }
             }
         }
+        // Just after the level shown changed, the markers slide (see below):
+        // how far they have come.
+        let change = self.map.level_change.filter(|change| change.to == level);
+        let progress = change.map(|change| ease_out((now - change.started) / SLIDE) as f32);
         // The route: the places joined in the order the photos were taken,
-        // along a dark edge that keeps it apart from the roads of a map.
+        // along a dark edge that keeps it apart from the roads of a map, and
+        // an arrowhead where each leg reaches its place, which shows the way
+        // it runs.
         if self.map.route && placed.located.len() > 1 {
             let line = self.route_groups(&placed, level);
             if line.len() > 1 {
                 let points: Vec<Pos2> = line.iter().map(|&group| to_screen(groups[group as usize].at)).collect();
+                let reach = |group: u32, direction: Vec2| marker_reach(groups[group as usize].count as usize, pictures, direction);
+                let arrows = route_arrows(&line, &points, reach);
                 painter.add(egui::Shape::line(points.clone(), Stroke::new(5.0_f32, theme::ROUTE_EDGE)));
                 painter.add(egui::Shape::line(points, Stroke::new(3.0_f32, theme::ROUTE)));
+                // While the markers slide into their places, the arrowheads
+                // that point at them fade in.
+                let opacity = progress.unwrap_or(1.);
+                let (fill, edge) = (theme::ROUTE.gamma_multiply(opacity), Stroke::new(1.0_f32, theme::ROUTE_EDGE.gamma_multiply(opacity)));
+                for arrow in arrows.into_iter().filter(|arrow| area.expand(ARROW_LENGTH).contains(arrow[0])) {
+                    painter.add(egui::Shape::convex_polygon(arrow.to_vec(), fill, edge));
+                }
             }
         }
 
@@ -808,8 +867,6 @@ impl PhotoApp {
         // out, the finer groups slide into the coarser one that takes them
         // in, which fades in where it is. A group that stays as it was
         // neither slides nor fades.
-        let change = self.map.level_change.filter(|change| change.to == level);
-        let progress = change.map(|change| ease_out((now - change.started) / SLIDE) as f32);
         if let (Some(change), Some(progress)) = (change, progress) {
             if change.to < change.from {
                 for (index, group) in placed.groups.level(change.from).iter().enumerate() {
@@ -1394,6 +1451,34 @@ mod tests {
     /// What the view's own land rendering no longer reaches, after zooming
     /// out or moving, is filled by strips that overlap neither it nor each
     /// other.
+    /// The route shows which way it runs: an arrowhead where each leg
+    /// reaches its place, just short of its marker; none on a leg too short
+    /// for one, and one only for a leg taken twice the same way.
+    #[test]
+    fn arrowheads_show_which_way_the_route_runs() {
+        let places = [egui::pos2(0., 0.), egui::pos2(100., 0.), egui::pos2(100., 15.)];
+        // There and back, there again, then a step too short.
+        let line = [0, 1, 0, 1, 2];
+        let points: Vec<Pos2> = line.iter().map(|&group| places[group as usize]).collect();
+        // Dots of one photo each, which reach 7.5 points from their middle.
+        let arrows = route_arrows(&line, &points, |_, direction| marker_reach(1, false, direction));
+        assert_eq!(
+            arrows,
+            [
+                [egui::pos2(89.5, 0.), egui::pos2(78.5, 6.), egui::pos2(78.5, -6.)],
+                [egui::pos2(10.5, 0.), egui::pos2(21.5, -6.), egui::pos2(21.5, 6.)],
+            ]
+        );
+        // A photo's frame is square, so the tip stays further out on the
+        // diagonal; it reaches 21 points from its middle sideways.
+        assert_eq!(marker_reach(5, true, Vec2::X), 21.);
+        let diagonal = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
+        assert!((marker_reach(5, true, diagonal) - 21. * std::f32::consts::SQRT_2).abs() < 0.01);
+        // Between two photos, a leg needs room for the frames as well.
+        let photos = [egui::pos2(0., 0.), egui::pos2(60., 0.)];
+        assert!(route_arrows(&[0, 1], &photos, |_, direction| marker_reach(1, true, direction)).is_empty());
+    }
+
     #[test]
     fn the_strips_left_uncovered_fill_the_rest_of_the_map() {
         let area = Rect::from_min_size(egui::pos2(10., 20.), egui::vec2(800., 600.));
