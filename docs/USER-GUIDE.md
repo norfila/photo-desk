@@ -236,7 +236,7 @@ for a folder you added, **Remove from the tree** (which removes the entry, never
 folder). Drag the panel's edge to make it wider or narrower. The panel is not shown
 in the focused photo view.
 
-Nothing is read when the viewer starts. A folder's subfolders are listed when you
+A folder's subfolders are listed when you
 open it in the tree, in the background, and listed again each time you open it there;
 hidden and system folders are left out, and a folder that cannot be read then (a
 drive that is not plugged in) turns grey. A folder you open with **File → Open
@@ -244,6 +244,16 @@ folder…**, a recent folder, one you drop on the window or open from Explorer j
 tree, shown open; if it lies inside a folder that is in the tree already, the tree
 opens down to it instead. A photo opened on its own does not add its folder. Folders you click in the tree are not added to the recent
 folders in **File**. As with every way of opening a folder, the filter is cleared.
+
+The photos of the folders in the tree, and of every folder inside them, are prepared
+in the background, so that they open at once: first their details (for the filter,
+sorting and the map), then their thumbnails. This starts shortly after Photo viewer
+does, and a line under the tree shows how far it has come. It pauses while photos you
+look at are listed or loading and carries on where it stopped after a restart; photos
+prepared before are only checked for changes. A photo that made Photo viewer close
+while it was being prepared is left out from then on; it is still read when you open
+it. **Remove from the tree** also deletes what was kept for that folder, except what
+another folder in the tree still covers and what is on screen.
 
 ### Select several photos, copy or move them
 
@@ -721,8 +731,12 @@ is rated again. CSV export columns are `path`, `name`, `rating`, and `flag`.
 What was read from the photos (details, keywords, and the ratings and flags in the
 files) and their thumbnails are kept in `%LOCALAPPDATA%\Photo viewer\store`, per photo
 folder, so a folder seen before is ready at once. A thumbnail is used only while its
-photo is unchanged. Deleting that folder is safe: both are then made again. It has no
-size limit yet: about 32 KB per photo shown.
+photo is unchanged; a rating, keywords or a position that Photo viewer writes into a
+photo keep its thumbnail. Deleting that folder is safe: both are then made again. It
+holds at most 1 GB, about 35 KB per photo: when it is full, what was used least
+recently goes first, folders outside the tree before those in it, and the preparing in
+the background stops. **Preferences → Files** shows its size and can empty it; the
+preparing then rests until Photo viewer starts again.
 
 Native preferences and filter presets are stored in
 `%LOCALAPPDATA%\Photo viewer\settings.json`. Saves replace the JSON files atomically; damaged data is backed up

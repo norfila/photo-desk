@@ -346,9 +346,7 @@ impl Browsing {
     /// Whether `folder` is in the tree already: one of its folders, or a
     /// folder inside one, whatever the case of its letters.
     pub fn in_tree(&self, folder: &std::path::Path) -> bool {
-        let lower = |path: &str| std::path::PathBuf::from(path.to_lowercase());
-        let folder = lower(&folder.to_string_lossy());
-        self.roots.iter().any(|root| folder.starts_with(lower(root)))
+        in_roots(&self.roots, folder)
     }
     /// Adds a folder the tree starts from. False if it is there already.
     pub fn add_root(&mut self, folder: &str) -> bool {
@@ -358,6 +356,14 @@ impl Browsing {
         self.roots.push(folder.to_owned());
         true
     }
+}
+
+/// Whether `folder` is one of `roots` or lies inside one, whatever the case
+/// of its letters.
+pub fn in_roots(roots: &[String], folder: &std::path::Path) -> bool {
+    let lower = |path: &str| std::path::PathBuf::from(path.to_lowercase());
+    let folder = lower(&folder.to_string_lossy());
+    roots.iter().any(|root| folder.starts_with(lower(root)))
 }
 
 #[derive(Serialize)]

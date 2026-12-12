@@ -14,6 +14,8 @@ use crate::persistence::FOLDERS_WIDTH;
 use crate::tree_lines;
 
 const ROW: f32 = 26.;
+/// The height the preparer's line under the tree takes, with its space.
+const PREPARE_LINE: f32 = 24.;
 const INDENT: f32 = 16.;
 /// The arrow's room at a row's indented left edge; the folder follows it.
 /// One indent on, a subfolder's arrow sits under the folder's icon.
@@ -318,6 +320,7 @@ impl PhotoApp {
         }
         if added {
             self.save_settings();
+            self.tree_changed(None);
         }
     }
     /// Asks for a folder and adds it to the tree.
@@ -327,6 +330,7 @@ impl PhotoApp {
                 let folder = library::absolute_path(&folder).unwrap_or(folder);
                 if self.settings.browsing.add_root(&folder.to_string_lossy()) {
                     self.save_settings();
+                    self.tree_changed(None);
                 }
                 // Shown open, also when it was in the tree already.
                 self.folders.open.insert(folder.clone());
@@ -381,6 +385,9 @@ impl PhotoApp {
         let mut act = None;
         let mut add = false;
         let mut subfolders = false;
+        // The preparer's progress, on the panel's last line.
+        let preparing = self.prepare_line();
+        self.prepare_shown.store(true, Ordering::Relaxed);
         let panel = egui::Panel::left("folders")
             .default_size(width)
             .size_range(FOLDERS_WIDTH.0..=FOLDERS_WIDTH.1)
@@ -429,11 +436,22 @@ impl PhotoApp {
                     }
                 }
                 ui.spacing_mut().item_spacing.y = 0.;
+                if preparing.is_some() {
+                    area = area.max_height(ui.available_height() - PREPARE_LINE);
+                }
                 area.show_rows(ui, ROW, rows.len(), |ui, range| {
                     for (index, row) in rows.iter().enumerate().take(range.end).skip(range.start) {
                         self.folder_row(ui, index, row, &mut act);
                     }
                 });
+                if let Some(line) = preparing {
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.);
+                        ui.add(egui::Label::new(RichText::new(line).size(11.).color(pal().muted)).truncate())
+                            .on_hover_text(t("folders.prepare_hint"));
+                    });
+                }
             });
         // The width the panel was dragged to, once the mouse lets go.
         let shown = panel.response.rect.width();
@@ -453,9 +471,11 @@ impl PhotoApp {
             Some(Act::Run(index, add)) => self.run_from_tree(index, add),
             Some(Act::Toggle(folder)) => self.folders_toggle(&folder),
             Some(Act::Remove(folder)) => {
-                let folder = folder.to_string_lossy();
-                self.settings.browsing.roots.retain(|root| *root != folder);
+                let name = folder.to_string_lossy();
+                self.settings.browsing.roots.retain(|root| *root != name);
                 self.save_settings();
+                // What was kept for it goes, unless the tree still covers it.
+                self.tree_changed(Some(folder));
             }
             Some(Act::ReadKeywords(folder)) => self.read_keywords_from(folder),
             Some(Act::Explorer(folder)) => {
@@ -584,6 +604,13 @@ impl PhotoApp {
         self.folders.open = HashSet::from([root, year.clone()]);
         self.folders.current = Some(year.join("11 Iceland"));
         self.folders.chosen = self.folders.current.clone().into_iter().collect();
+        self.prepare_sample = Some(crate::prepare::Progress {
+            state: crate::prepare::State::Preparing,
+            phase: crate::prepare::Phase::Thumbnails,
+            done: 1284,
+            total: 3907,
+            ..Default::default()
+        });
     }
     #[cfg(test)]
     pub(super) fn folders_close_all(&mut self) {

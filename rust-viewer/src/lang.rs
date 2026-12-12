@@ -176,6 +176,16 @@ fn decimal_with(mark: &str, text: &str) -> String {
     let plain = text.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') && text.matches('.').count() == 1;
     if plain && mark != "." { text.replace('.', mark) } else { text.to_owned() }
 }
+/// A size on disk: whole megabytes below a gigabyte, else gigabytes with
+/// one decimal, as Windows counts them (1 GB = 1024 MB).
+pub fn size(bytes: u64) -> String {
+    const MB: u64 = 1 << 20;
+    if bytes < 1 << 30 {
+        tf("format.megabytes", &[("value", &count(bytes.div_ceil(MB) as usize))])
+    } else {
+        tf("format.gigabytes", &[("value", &decimal(&format!("{:.1}", bytes as f64 / (1u64 << 30) as f64)))])
+    }
+}
 /// A number written with a decimal point, shown with the decimal mark in use.
 pub fn decimal(text: &str) -> String {
     decimal_with(formats().numbers.map_or_else(|| t("format.decimal"), |(_, decimal)| decimal), text)

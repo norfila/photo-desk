@@ -1222,6 +1222,37 @@ mod native {
     }
 }
 
+/// Details only decoding finds (the picture's size and colour). Writing a
+/// rating, keywords or a position into a photo leaves them as they were.
+const DECODED_DETAILS: &[&str] = &[
+    "dimensions",
+    "width",
+    "height",
+    "orientation",
+    "display_dimensions",
+    "format",
+    "frame_count",
+    "animation",
+    "color_space",
+    "color_profile",
+    "bit_depth",
+    "histogram",
+];
+
+/// A decoded picture's details after the program wrote into its photo: what
+/// the file holds now (its EXIF summary, a new position, its size and
+/// times), with what decoding found taken over from `before`. `None` when
+/// the photo cannot be read.
+pub(crate) fn details_after_write(path: &Path, before: &Metadata) -> Option<Metadata> {
+    let (mut details, _) = metadata_and_orientation(path, false).ok()?;
+    for key in DECODED_DETAILS {
+        if let Some(value) = before.get(*key) {
+            details.insert((*key).to_owned(), value.clone());
+        }
+    }
+    Some(details)
+}
+
 /// What the file system says about a photo now (its name, path, times and
 /// whether it is read-only), over details kept from an earlier read of it.
 pub(crate) fn refresh_file_fields(path: &Path, stat: &std::fs::Metadata, metadata: &mut Metadata) {

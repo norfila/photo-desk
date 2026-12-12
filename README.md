@@ -73,7 +73,7 @@ build details, including a plain `cargo build`, are in the
 - Review index for fast filtering: `%LOCALAPPDATA%\Photo viewer\reviews.json`
 - What was read from the photos (details, keywords, the ratings and flags in the files) and their
   thumbnails, per photo folder, so a folder seen before is ready at once:
-  `%LOCALAPPDATA%\Photo viewer\store`. It is safe to delete; both are then made again.
+  `%LOCALAPPDATA%\Photo viewer\store`, at most 1 GB. It is safe to delete; both are then made again.
 - Keyword lists for the tree and the type-ahead: `%LOCALAPPDATA%\Photo viewer\keywords.json`
 - Map tiles, when street or satellite view is on: `%LOCALAPPDATA%\Photo viewer\map-tiles`
 

@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     ffi::OsString,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -76,12 +77,7 @@ pub fn load(store: &Path, photo: &Path) -> Option<Decoded> {
     let bytes = fs::read(file_of(store, photo)?).ok()?;
     let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
     let header: Header = serde_json::from_slice(bytes.get(4..4 + length)?).ok()?;
-    let name = photo.file_name()?.to_str()?;
-    if header.format != FORMAT
-        || header.stamp != now.stamp
-        || header.develop != now.develop
-        || !header.name.eq_ignore_ascii_case(name)
-    {
+    if !header.fits(photo, &now) {
         return None;
     }
     let format = if header.png { ImageFormat::Png } else { ImageFormat::Jpeg };
@@ -106,6 +102,70 @@ pub fn load(store: &Path, photo: &Path) -> Option<Decoded> {
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.,
         format: header.kind,
     })
+}
+
+/// After the program itself wrote into `photo` (a rating, keywords or a
+/// position), which changes its size and time but not its picture: the
+/// thumbnail kept for the photo as it was before (`before`) is kept for the
+/// photo as it is now, with its details read again. True when there was
+/// one to keep. A thumbnail made meanwhile from the new photo is left alone.
+pub fn restamp(store: &Path, photo: &Path, before: Key) -> bool {
+    let Some(now) = key(photo).filter(|now| *now != before) else {
+        return false;
+    };
+    let Some(file) = file_of(store, photo) else {
+        return false;
+    };
+    let Ok(bytes) = fs::read(&file) else {
+        return false;
+    };
+    let parts = || -> Option<(Header, &[u8])> {
+        let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+        Some((serde_json::from_slice(bytes.get(4..4 + length)?).ok()?, bytes.get(4 + length..)?))
+    };
+    let Some((mut header, picture)) = parts().filter(|(header, _)| header.fits(photo, &before)) else {
+        return false;
+    };
+    let Some(details) = decode::details_after_write(photo, &header.metadata) else {
+        return false;
+    };
+    header.stamp = now.stamp;
+    header.metadata = details;
+    let Ok(header) = serde_json::to_vec(&header) else {
+        return false;
+    };
+    let mut rewritten = Vec::with_capacity(4 + header.len() + picture.len());
+    rewritten.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    rewritten.extend_from_slice(&header);
+    rewritten.extend_from_slice(picture);
+    write_replacing(&file, &rewritten).is_ok()
+}
+
+/// Whether `photo` has a kept thumbnail for the photo as it is now. Reads
+/// only the file's header, not the picture: for checking many photos
+/// quickly. (A picture damaged behind a sound header is found on loading,
+/// and the thumbnail is then made again.)
+pub fn is_current(store: &Path, photo: &Path) -> bool {
+    let header = || -> Option<Header> {
+        let mut file = fs::File::open(file_of(store, photo)?).ok()?;
+        let mut length = [0; 4];
+        file.read_exact(&mut length).ok()?;
+        let mut header = vec![0; u32::from_le_bytes(length) as usize];
+        file.read_exact(&mut header).ok()?;
+        serde_json::from_slice(&header).ok()
+    };
+    key(photo).is_some_and(|now| header().is_some_and(|header| header.fits(photo, &now)))
+}
+
+impl Header {
+    /// Made by this version, of `photo` as `now` says it is.
+    fn fits(&self, photo: &Path, now: &Key) -> bool {
+        let name = photo.file_name().and_then(|name| name.to_str());
+        self.format == FORMAT
+            && self.stamp == now.stamp
+            && self.develop == now.develop
+            && name.is_some_and(|name| self.name.eq_ignore_ascii_case(name))
+    }
 }
 
 /// Keeps a thumbnail just made of `photo`, which had `made` before it was
@@ -177,7 +237,8 @@ pub fn prune(store: &Path, folder: &Path, present: Option<&HashSet<OsString>>) {
     }
 }
 
-fn file_of(store: &Path, photo: &Path) -> Option<PathBuf> {
+/// Where `photo`'s thumbnail is kept; `None` for a name it keeps none for.
+pub(crate) fn file_of(store: &Path, photo: &Path) -> Option<PathBuf> {
     let folder = photo.parent().filter(|folder| !folder.as_os_str().is_empty())?;
     let name = photo.file_name()?.to_str()?;
     Some(record_store::folder_dir(store, folder).join(FOLDER).join(thumb_name(name)))
@@ -247,6 +308,7 @@ mod tests {
         image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3])).save(&photo).unwrap();
         let made = thumbnail(48, 32, 255);
         save(&store, &photo, key(&photo).unwrap(), &made).unwrap();
+        assert!(is_current(&store, &photo));
         let kept = load(&store, &photo).expect("kept");
         assert_eq!((kept.width, kept.height, kept.original_size), (48, 32, [480, 320]));
         assert!(kept.preview);
@@ -264,7 +326,7 @@ mod tests {
         // milliseconds, too coarse for two writes in a row.)
         let noisy = |size: u32| image::RgbImage::from_fn(size, size, |x, y| image::Rgb([(x * 37 + y * 11) as u8, (x * y) as u8, 7]));
         noisy(32).save(&photo).unwrap();
-        assert!(load(&store, &photo).is_none());
+        assert!(load(&store, &photo).is_none() && !is_current(&store, &photo));
         // Made from an older state of the photo: not used either.
         let before = key(&photo).unwrap();
         noisy(64).save(&photo).unwrap();
@@ -288,8 +350,32 @@ mod tests {
         let file = file_of(&store, &photo).unwrap();
         let older = String::from_utf8_lossy(&fs::read(&file).unwrap()).replacen("\"format\":1,", "\"format\":0,", 1);
         fs::write(&file, older.as_bytes()).unwrap();
-        assert!(load(&store, &photo).is_none(), "another version");
+        assert!(load(&store, &photo).is_none() && !is_current(&store, &photo), "another version");
         assert_eq!(key(&root.join("photos").join("a.jpg")), None, "no such photo");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_rating_written_by_the_program_keeps_the_thumbnail() {
+        let root = folder("restamp");
+        let (store, photo) = (root.join("store"), root.join("photos").join("a.jpg"));
+        image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 3) as u8, (y * 5) as u8, 90])).save(&photo).unwrap();
+        let before = key(&photo).unwrap();
+        let mut made = thumbnail(48, 36, 255);
+        made.metadata.insert("bit_depth".into(), "8-bit".into());
+        save(&store, &photo, before, &made).unwrap();
+        let size_before = load(&store, &photo).unwrap().metadata["file_bytes"].clone();
+
+        crate::review_xmp::write_review(&photo, 4, "pick").unwrap();
+        assert!(load(&store, &photo).is_none(), "the photo changed");
+        assert!(restamp(&store, &photo, before));
+        let kept = load(&store, &photo).expect("kept for the photo as it is now");
+        assert_eq!((kept.width, kept.height), (48, 36));
+        assert_ne!(kept.metadata["file_bytes"], size_before, "the new size");
+        assert_eq!(kept.metadata.get("bit_depth").map(String::as_str), Some("8-bit"), "what decoding found stays");
+        assert!(!kept.metadata.contains_key("camera"), "what the file holds is read from it");
+        // Only once, and not over a thumbnail of the new photo.
+        assert!(!restamp(&store, &photo, before));
         let _ = fs::remove_dir_all(root);
     }
 

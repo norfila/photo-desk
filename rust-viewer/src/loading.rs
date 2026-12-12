@@ -34,6 +34,8 @@ use std::{
 
 /// Long edge, in physical pixels, that a screen-sized preview needs.
 pub const DEFAULT_DISPLAY_EDGE: u32 = 1920;
+/// The longest edge of a thumbnail, as made and as kept on disk.
+pub const THUMBNAIL_EDGE: u32 = 384;
 
 /// Workers that decode the thumbnail grid's rows in view.
 const GRID_WORKERS: usize = 3;
@@ -83,6 +85,8 @@ struct Queue {
     /// For a queue several workers share: what they are decoding right now
     /// (and whether quick), so that asking again does not start it twice.
     busy: Option<Mutex<HashSet<(PathBuf, bool)>>>,
+    /// Jobs taken by a worker and not done yet.
+    working: AtomicUsize,
 }
 impl Queue {
     fn new() -> Self {
@@ -91,6 +95,7 @@ impl Queue {
             wake: Condvar::new(),
             closed: AtomicBool::new(false),
             busy: None,
+            working: AtomicUsize::new(0),
         }
     }
     fn shared() -> Self {
@@ -110,7 +115,9 @@ impl Queue {
         }
         self.wake.notify_all();
     }
+    /// Every job a worker takes ends here, once.
     fn done(&self, job: &Job) {
+        self.working.fetch_sub(1, Ordering::Relaxed);
         if let Some(busy) = &self.busy {
             busy.lock().unwrap().remove(&(job.path.clone(), job.quick));
         }
@@ -142,6 +149,7 @@ impl Queue {
                 if let Some(busy) = &self.busy {
                     busy.lock().unwrap().insert((j.path.clone(), j.quick));
                 }
+                self.working.fetch_add(1, Ordering::Relaxed);
                 return Some(j);
             }
             q = self.wake.wait(q).unwrap();
@@ -329,6 +337,11 @@ impl Loader {
             display_edge,
             receiver,
         }
+    }
+    /// Whether pictures asked for are waiting or being made: what the user
+    /// looks at is loading, and work in the background should hold back.
+    pub fn busy(&self) -> bool {
+        self.queues.iter().any(|queue| queue.working.load(Ordering::Relaxed) > 0 || !queue.jobs.lock().unwrap().is_empty())
     }
     /// Keep thumbnails on disk under `store` from now on.
     pub fn keep_thumbnails_in(&self, store: PathBuf) {
@@ -557,7 +570,7 @@ fn worker(
             decode::decode(
                 &job.path,
                 match job.stage {
-                    Stage::Thumbnail => Some(384),
+                    Stage::Thumbnail => Some(THUMBNAIL_EDGE),
                     Stage::Preview => Some(edge),
                     Stage::Full => None,
                 },
@@ -689,6 +702,7 @@ mod tests {
         first.keep_thumbnails_in(store.clone());
         first.request_range([(photo.clone(), false)]);
         let made = next(&first).result.expect("decoded");
+        assert!(!first.busy(), "nothing left to do once it is sent");
         // Written by a thread of its own, which closing waits for.
         first.finish_thumbnail_writes(Duration::from_secs(5));
         assert!(thumb_store::load(&store, &photo).is_some(), "written before closing");
@@ -706,7 +720,7 @@ mod tests {
         assert!(!kept.quick, "the real thumbnail, in the quick round");
         let kept = kept.result.expect("kept");
         assert_eq!((kept.width, kept.height, kept.original_size), (made.width, made.height, [1200, 800]));
-        assert!(made.width.max(made.height) <= 384);
+        assert!(made.width.max(made.height) <= THUMBNAIL_EDGE);
         // Without a place to keep them, nothing is kept or taken.
         let third = Loader::new(egui::Context::default());
         third.request_range([(photo.clone(), false)]);

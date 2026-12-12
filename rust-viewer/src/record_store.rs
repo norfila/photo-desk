@@ -98,7 +98,6 @@ fn listing(folder: &Path) -> Option<HashSet<OsString>> {
 /// in it. None when there is no file, or it cannot be read, or it holds
 /// another version or another folder. When the folder cannot be listed every
 /// record stays: its drive may only be unplugged.
-#[cfg(test)]
 pub fn load(store: &Path, folder: &Path) -> Vec<Stored> {
     load_listed(store, folder, listing(folder).as_ref())
 }
@@ -228,7 +227,7 @@ pub fn folder_dir(store: &Path, folder: &Path) -> PathBuf {
 
 /// A folder's path as Windows compares paths: absolute, in lower case, with
 /// backslashes and without one at the end.
-fn key(folder: &Path) -> String {
+pub(crate) fn key(folder: &Path) -> String {
     let absolute = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
     absolute.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }

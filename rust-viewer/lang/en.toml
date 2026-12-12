@@ -22,6 +22,9 @@ thousands = ","
 decimal = "."
 # How dates are shown. YYYY, MM and DD stand for year, month and day.
 date = "YYYY-MM-DD"
+# Sizes of what is kept on disk.
+megabytes = "{value} MB"
+gigabytes = "{value} GB"
 
 [list]
 or = " or "
@@ -197,6 +200,7 @@ pick = "Pick"
 reject = "Reject"
 
 [notice]
+store_emptied = "What was kept from your photos is deleted: {size} freed."
 no_images = "No accessible images were supplied"
 no_supported = "No supported images were found in this folder"
 exported = "Ratings and flags exported"
@@ -499,6 +503,11 @@ write_xmp = "Save ratings, flags, keywords and positions in the photo files"
 write_xmp_hint = "Like Lightroom Classic: inside JPEG, PNG, TIFF, and DNG files, and in an .xmp sidecar beside RAW and HEIC files. Image data is never changed. Off: ratings and flags stay in Photo viewer only; keywords and positions cannot be changed."
 raw_develop = "Develop RAW sensor data when zooming past the camera preview"
 raw_develop_hint = "Off: RAW files always show the camera's own JPEG rendering, so the look never changes. On: more detail when the camera's preview is small, but with a different, flatter look."
+store = "Kept from your photos"
+store_hint = "Details and thumbnails of the photos you have seen and of the folders in the tree, so they open at once. At most 1 GB: when it is full, what was used least recently goes first, folders outside the tree before those in it. Emptying it is safe: everything is made again when needed."
+store_size = "{size} of {limit}"
+store_counting = "Counting…"
+store_empty = "Empty"
 shortcuts_title = "Keyboard shortcuts"
 shortcuts_hint = "The defaults follow Lightroom Classic."
 change = "Change…"
@@ -1029,6 +1038,12 @@ subfolders_hint = "On: a folder shows its own photos and those of all folders in
 remove = "Remove from the tree"
 failed = "This folder cannot be read just now."
 read_keywords = "Read keywords from this folder and its subfolders"
+prepare_listing = "Looking for photos in the tree's folders"
+prepare_details = "Reading details: {done} of {total} photos"
+prepare_thumbnails = "Making thumbnails: {done} of {total} photos"
+prepare_paused = "paused while photos load"
+prepare_full = "The store is full (1 GB): no more photos are prepared."
+prepare_hint = "The folders in the tree are prepared in the background, so they open at once: first the photos' details, then their thumbnails. This pauses while photos you look at are loading, and carries on after a restart."
 
 [about]
 menu = "About Photo viewer"
@@ -1037,7 +1052,7 @@ name = "Photo viewer"
 version = "Version {version}"
 what = "Browse a shoot quickly and cull it the way Lightroom Classic does. Ratings, flags, keywords and positions can be saved in the photos, as Lightroom does; image data is never changed."
 data = "Photo viewer keeps its settings, a copy of your ratings and flags, and what it read from your photos in this folder:"
-store = "What was read from the photos, and their thumbnails, are in its “store” folder. Deleting that is safe: they are then made again."
+store = "What was read from the photos, and their thumbnails, are in its “store” folder, at most 1 GB. Deleting that is safe: they are then made again."
 open_data = "Open this folder"
 close = "Close"
 

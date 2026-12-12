@@ -1,6 +1,6 @@
 //! Small editor windows shared by the library and focused photo view.
 
-use crate::lang::t;
+use crate::lang::{self, t, tf};
 use crate::persistence::ViewPreferences;
 use crate::theme::pal;
 use eframe::egui::{
@@ -17,6 +17,8 @@ pub enum Action {
     SetupDefaults,
     EditShortcuts,
     OpenLicenses,
+    /// Delete what is kept from the photos on disk.
+    EmptyStore,
 }
 
 #[derive(Default)]
@@ -27,6 +29,10 @@ pub struct Dialogs {
     languages: Vec<(String, String)>,
     /// The part of the preferences shown.
     pub section: Section,
+    /// What is kept from the photos on disk, in bytes; `None` while it is
+    /// being counted. And the most that is kept.
+    pub store_bytes: Option<u64>,
+    pub store_limit: u64,
 }
 impl Dialogs {
     pub fn open_preferences(&mut self, preferences: &ViewPreferences) {
@@ -193,6 +199,18 @@ impl Dialogs {
             Section::Files => {
                 switch_row(ui, t("preferences.write_xmp"), Some(t("preferences.write_xmp_hint")), &mut draft.write_xmp);
                 switch_row(ui, t("preferences.raw_develop"), Some(t("preferences.raw_develop_hint")), &mut draft.raw_develop);
+                let size = match self.store_bytes {
+                    Some(bytes) => tf("preferences.store_size", &[("size", &lang::size(bytes)), ("limit", &lang::size(self.store_limit))]),
+                    None => t("preferences.store_counting").to_owned(),
+                };
+                setting_row(ui, t("preferences.store"), Some(t("preferences.store_hint")), CONTROL, |ui| {
+                    // Right to left: the button at the edge, the size before it.
+                    let something = self.store_bytes.is_some_and(|bytes| bytes > 0);
+                    if ui.add_enabled(something, button(t("preferences.store_empty"))).clicked() {
+                        actions.push(Action::EmptyStore);
+                    }
+                    ui.label(RichText::new(size).color(pal().muted));
+                });
             }
             Section::Keyboard => {
                 setting_row(ui, t("preferences.shortcuts_title"), Some(t("preferences.shortcuts_hint")), CONTROL, |ui| {

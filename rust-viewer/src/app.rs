@@ -27,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -160,6 +160,17 @@ pub struct PhotoApp {
     /// Folders with records read since their file was written.
     records_unsaved: BTreeSet<PathBuf>,
     record_writer: Option<record_store::Writer>,
+    /// The store's upkeep (its limit, emptying it) and the preparer of the
+    /// tree's folders: only for the real app (`upkeep_after` is how long
+    /// after the start the first trim comes), started with its first frame.
+    upkeep: Option<store_upkeep::Upkeep>,
+    upkeep_after: Option<Duration>,
+    /// For the screenshots: the preparer's line under the tree.
+    prepare_sample: Option<crate::prepare::Progress>,
+    preparer: Option<crate::prepare::Preparer>,
+    prepare_shared: Arc<crate::prepare::Shared>,
+    /// The folder tree, where the preparer's progress shows, is on screen.
+    prepare_shown: Arc<AtomicBool>,
     /// The token of the newest record pass.
     meta_token: Arc<AtomicU64>,
     meta_tx: Sender<RecordBatch>,
@@ -173,6 +184,9 @@ pub struct PhotoApp {
     scan_tx: Sender<ScanResult>,
     scan_rx: Receiver<ScanResult>,
     scan_token: u64,
+    /// The last scan whose result came: while it is behind `scan_token`, a
+    /// folder is being listed.
+    scan_done: u64,
     ipc_rx: Receiver<Vec<PathBuf>>,
     message: String,
     message_until: Instant,
@@ -332,6 +346,9 @@ impl PhotoApp {
         let (review_writer, review_jobs) = mpsc::channel::<ReviewJob>();
         let (written_tx, review_written) = mpsc::channel();
         let writer_ctx = ctx.clone();
+        // A photo's kept thumbnail follows it through the program's own
+        // writes (not in the app's tests, as for the loader).
+        let thumb_store = settings.path.parent().filter(|_| !cfg!(test)).map(|folder| folder.join("store"));
         let _ = thread::Builder::new()
             .name("review-writer".into())
             .spawn(move || {
@@ -349,7 +366,11 @@ impl PhotoApp {
                     }
                     for (path, edit, jobs) in pending {
                         // A photo that refuses one part still takes the others.
+                        let before = thumb_store.as_ref().and_then(|_| crate::thumb_store::key(&path));
                         let (storage, failed) = review_xmp::write_parts(&path, &edit);
+                        if let (Some(store), Some(before), Some(Storage::Embedded)) = (&thumb_store, before, storage) {
+                            crate::thumb_store::restamp(store, &path, before);
+                        }
                         let failures = failed
                             .into_iter()
                             .map(|(part, error)| WriteFailure {
@@ -486,6 +507,12 @@ impl PhotoApp {
             record_folders: HashSet::new(),
             records_unsaved: BTreeSet::new(),
             record_writer: None,
+            upkeep: None,
+            upkeep_after: None,
+            prepare_sample: None,
+            preparer: None,
+            prepare_shared: Arc::default(),
+            prepare_shown: Arc::default(),
             meta_token: Arc::new(AtomicU64::new(0)),
             meta_tx,
             meta_rx,
@@ -495,6 +522,7 @@ impl PhotoApp {
             scan_tx,
             scan_rx,
             scan_token: 0,
+            scan_done: 0,
             ipc_rx,
             message: String::new(),
             message_until: now,
@@ -662,6 +690,7 @@ impl PhotoApp {
         let inside = self.settings.browsing.subfolders;
         let (chosen, left_out) = (self.folders.chosen.clone(), self.folders.left_out.clone());
         let (store, known) = (self.record_store_dir(), self.record_folders.clone());
+        let preparing = self.prepare_shared.clone();
         thread::spawn(move || {
             let result = (|| {
                 let mut files = Vec::new();
@@ -692,11 +721,28 @@ impl PhotoApp {
                 Ok(files)
             })();
             let stored = match (&result, &store) {
-                (Ok(files), Some(store)) => record_store::load_folders(store, files, &known),
+                (Ok(files), Some(store)) => {
+                    // From now on the program writes these folders' records,
+                    // not the preparer; told before their files are read, so
+                    // that it writes none the program would not take in.
+                    preparing.skip.lock().unwrap().extend(files.iter().filter_map(|photo| photo.parent().map(Path::to_path_buf)));
+                    record_store::load_folders(store, files, &known)
+                }
                 _ => Vec::new(),
+            };
+            let shown: HashSet<PathBuf> = match &result {
+                Ok(files) => files.iter().filter_map(|photo| photo.parent().map(Path::to_path_buf)).collect(),
+                Err(_) => HashSet::new(),
             };
             let _ = tx.send((token, result, selected, stored));
             context.request_repaint();
+            // When these folders were last used, for the store's limit: after
+            // the photos went to the window, which should not wait for it.
+            if let Some(store) = &store {
+                for folder in shown {
+                    let _ = crate::store_keeper::mark_used(store, &folder);
+                }
+            }
         });
     }
     fn neighbors(&self) -> Vec<PathBuf> {
@@ -941,6 +987,7 @@ impl PhotoApp {
             if token != self.scan_token {
                 continue;
             }
+            self.scan_done = token;
             self.take_stored_records(stored);
             match result {
                 Ok(paths) if !paths.is_empty() => {
@@ -1053,6 +1100,7 @@ impl PhotoApp {
             }
         }
         self.save_records_step();
+        self.poll_upkeep();
         self.poll_sorting();
         self.poll_folders();
         if self.preview_due.is_some_and(|t| Instant::now() >= t) {
@@ -2006,7 +2054,7 @@ impl PhotoApp {
             }
             Command::FilterToggle => self.toggle_filter(),
             Command::Export => self.export(),
-            Command::Preferences => self.dialogs.open_preferences(&self.settings.preferences),
+            Command::Preferences => self.open_preferences(),
             Command::Help => self.help = true,
         }
     }
@@ -3578,6 +3626,7 @@ impl PhotoApp {
                         .open(&self.settings.preferences.shortcuts);
                 }
                 Action::OpenLicenses => self.open_licenses(),
+                Action::EmptyStore => self.empty_store(),
                 Action::ExportSettings => self.export_file(true),
                 Action::ImportSettings => {
                     let reading_files = !self.settings.preferences.write_xmp;
@@ -3865,6 +3914,7 @@ impl eframe::App for PhotoApp {
         self.meta_token.fetch_add(1, Ordering::Relaxed);
         self.finish_record_writes();
         self.loader.finish_thumbnail_writes(Duration::from_millis(500));
+        self.finish_preparer();
     }
 }
 
@@ -4727,6 +4777,7 @@ impl PhotoApp {
                     5 => {
                         self.clear_filter();
                         self.dialogs.open_preferences(&self.settings.preferences);
+                        self.capture_store_sample();
                     }
                     6 => {
                         self.dialogs = Dialogs::default();
@@ -5087,6 +5138,7 @@ impl PhotoApp {
                         self.kw.confirm = None;
                         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(960., 640.)));
                         self.dialogs.open_preferences(&self.settings.preferences);
+                        self.capture_store_sample();
                         use crate::dialogs::Section;
                         self.dialogs.section = match mode {
                             51 => Section::Appearance,
@@ -5447,6 +5499,9 @@ pub fn run() {
                 capture,
             );
             app.files_writable = files_writable;
+            if files_writable {
+                app.upkeep_after = Some(store_upkeep::FIRST_TRIM);
+            }
             app.reads_files = reads_files;
             app.measurement = measurement;
             if grid_timing.is_some() {
@@ -5564,6 +5619,8 @@ mod menus;
 mod compare;
 #[path = "folders.rs"]
 mod folders;
+#[path = "store_upkeep.rs"]
+mod store_upkeep;
 #[path = "grid.rs"]
 mod grid;
 #[path = "sorting.rs"]
@@ -5694,6 +5751,64 @@ mod tests {
         app.apply_filter(Some("first.jpg".into()));
         assert_eq!(app.current, Some("last.jpg".into()));
     }
+    /// The store's upkeep and the preparer as the app drives them: the tree
+    /// is prepared in the background, its folders counting as never used;
+    /// Preferences count the store; a folder taken out of the tree loses
+    /// what was kept for it; "Empty" deletes the rest and says so.
+    #[test]
+    fn the_tree_is_prepared_and_what_it_kept_goes_with_the_folder_or_on_emptying() {
+        let mut app = app();
+        let base = app.settings.path.parent().unwrap().to_path_buf();
+        let store = app.record_store_dir().unwrap();
+        let photos = base.join("tree");
+        let sub = photos.join("sub");
+        for (path, width) in [(photos.join("a.png"), 16), (sub.join("b.png"), 20)] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            image::RgbImage::from_pixel(width, 12, image::Rgb([40, 90, 140])).save(&path).unwrap();
+        }
+        app.settings.browsing.roots = vec![photos.to_string_lossy().into_owned()];
+        app.upkeep_after = Some(Duration::ZERO);
+        let until = |app: &mut PhotoApp, what: &str, done: &dyn Fn(&PhotoApp) -> bool| {
+            let started = Instant::now();
+            while !done(app) {
+                assert!(started.elapsed() < Duration::from_secs(30), "still waiting for {what}");
+                app.poll_upkeep();
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        until(&mut app, "the preparer", &|app| {
+            app.preparer.as_ref().is_some_and(|preparer| preparer.progress().state == crate::prepare::State::Done)
+        });
+        assert_eq!(app.prepare_line(), None, "nothing to show once done");
+        let kept = record_store::folder_dir(&store, &sub);
+        assert!(kept.join("records.json.gz").is_file() && kept.join("thumbs").is_dir());
+        let used = std::fs::metadata(kept.join("folder.txt")).unwrap().modified().unwrap();
+        assert_eq!(used, std::time::SystemTime::UNIX_EPOCH, "prepared, never used");
+
+        app.open_preferences();
+        until(&mut app, "the count", &|app| app.dialogs.store_bytes.is_some());
+        assert_eq!(app.dialogs.store_bytes, Some(crate::store_keeper::usage(&store).bytes));
+        assert!(app.dialogs.store_bytes > Some(0));
+
+        app.settings.browsing.roots.clear();
+        app.tree_changed(Some(photos.clone()));
+        until(&mut app, "the removal", &|_| !kept.exists() && !record_store::folder_dir(&store, &photos).exists());
+        assert!(app.preparer.is_none());
+
+        let other = store.join("0123456789abcdef");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("records.json.gz"), [7u8; 900]).unwrap();
+        let passed = store.join(crate::prepare::PASSED_OVER);
+        std::fs::write(&passed, "thumbnail\tD:\\crash.cr3\n").unwrap();
+        app.empty_store();
+        until(&mut app, "the emptying", &|app| !app.message.is_empty());
+        assert!(!other.exists());
+        assert_eq!(std::fs::read_to_string(&passed).unwrap(), "thumbnail\tD:\\crash.cr3\n", "what crashed stays passed over");
+        assert_eq!(app.dialogs.store_bytes, Some(0));
+        drop(app);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     #[test]
     fn folder_discovery_preloads_neighbors_without_reselecting_the_photo() {
         let mut app = app();

@@ -1,0 +1,1074 @@
+//! The preparer: fills the store (`record_store`, `thumb_store`) in the
+//! background for every photo under the folders of the folder tree, so that
+//! opening any of them later shows its details, filters, map and thumbnails
+//! at once instead of reading every photo while the user waits.
+//!
+//! One thread works through the tree twice: first it brings every folder's
+//! records up to date, which is quick and makes the details of the whole
+//! tree available; then it makes the thumbnails, which takes a decode of
+//! each photo. It keeps out of the user's way: it runs in Windows'
+//! background mode, which gives it the smallest share of the processor and
+//! the disk, it waits while the program says it is busy loading what the
+//! user looks at, and it ends when the store reaches its size budget. It can
+//! be stopped between any two photos. A preparer started later (after the
+//! roots changed, or in the next session) passes quickly over what is
+//! prepared already: a look at each photo's size and time, and at its
+//! thumbnail's header.
+//!
+//! What it writes is what the program itself writes for the same photos, so
+//! the program takes it as complete and does not read those photos again.
+//! The records of a folder the program holds in memory are left to the
+//! program, which writes them itself.
+
+use crate::decode;
+use crate::library;
+use crate::loading::THUMBNAIL_EDGE;
+use crate::record_store::{self, Record, Stored};
+use crate::records::{self, Answer, Job};
+use crate::review_xmp::{self, Storage};
+use crate::thumb_store;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet, hash_map::Entry},
+    fs,
+    io::{self, Read, Seek, SeekFrom, Write},
+    os::windows::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+/// The program is told about progress at most this often: often enough for
+/// a line that moves, rarely enough that drawing it costs nothing.
+const TELL_EVERY: Duration = Duration::from_millis(100);
+/// How long it sleeps between looks while the program asks it to wait.
+const PAUSE_STEP: Duration = Duration::from_millis(100);
+/// A note in the store naming the photo the preparer decodes, or the folder
+/// whose records it reads; empty in between and while it waits. Decoders
+/// include C code (LibRaw, libheif), and a photo that crashes one ends the
+/// whole program; left behind by such an end, the note makes the next
+/// preparer pass that photo or folder over for good, instead of the program
+/// crashing at every start. The program reads it when the user opens it, as
+/// before there was a preparer. One preparer at a time holds the note open,
+/// so that no other one (an earlier one still on its last photo, or one in
+/// a second window of the program) takes its note for a crash's.
+const UNDERWAY: &str = "preparing.txt";
+/// How long a preparer waits for another one to let go of the note before
+/// it leaves the work to that one.
+const NOTE_WAIT: Duration = Duration::from_secs(30);
+/// What was passed over for that reason, one line each. Kept when the store
+/// is emptied.
+pub(crate) const PASSED_OVER: &str = "passed-over.txt";
+
+/// What to prepare, and where.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The store: `<settings folder>\store`.
+    pub store: PathBuf,
+    /// The folders of the folder tree, in the tree's order. The folders
+    /// inside them belong to them.
+    pub roots: Vec<PathBuf>,
+    /// Whether records hold the rating, flag and keywords of the photo's
+    /// file. It must be what the program's own passes read: a record without
+    /// a part the program reads is read again by the program.
+    pub files: bool,
+    /// The store's size in bytes now, and the most it may grow to.
+    pub bytes_now: u64,
+    pub budget: u64,
+}
+
+/// What the program shares with the preparer while it works. The program
+/// keeps one and hands it to every preparer it starts.
+#[derive(Debug, Default)]
+pub struct Shared {
+    /// Set while the program loads what the user looks at: the preparer
+    /// waits before its next photo until it is cleared.
+    pub pause: AtomicBool,
+    /// The folders whose records the program holds in memory and writes
+    /// itself: the preparer writes no records for them, only thumbnails.
+    /// Folders compare as the store compares them, in any case.
+    pub skip: Mutex<HashSet<PathBuf>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// The records of every folder.
+    #[default]
+    Records,
+    /// Then the thumbnails of every folder.
+    Thumbnails,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    /// Finding the photos under the roots.
+    #[default]
+    Listing,
+    Preparing,
+    /// Waiting while the program is busy.
+    Paused,
+    /// Ended because the store reached its budget with work left.
+    Full,
+    /// Ended with every photo prepared, but those that could not be read.
+    Done,
+    /// Ended because it was stopped.
+    Stopped,
+}
+
+impl State {
+    /// The preparer's work is over: it writes nothing more.
+    pub fn ended(self) -> bool {
+        matches!(self, Self::Full | Self::Done | Self::Stopped)
+    }
+}
+
+/// How far the preparer is, for the line under the folder tree.
+#[derive(Clone, Debug, Default)]
+pub struct Progress {
+    pub state: State,
+    pub phase: Phase,
+    /// Photos dealt with in this phase, of `total`: every photo under the
+    /// roots, known once listing ends.
+    pub done: usize,
+    pub total: usize,
+    /// The folder being worked on (while listing, the root).
+    pub folder: Option<PathBuf>,
+    /// Photos read for their records and thumbnails made: the work really
+    /// done, where `done` also counts photos found prepared already.
+    pub read: usize,
+    pub made: usize,
+    /// Photos whose thumbnail could not be made or kept (a damaged file, a
+    /// format the decoder cannot read). They are tried again next time.
+    pub failed: usize,
+    /// The store's size as counted: `Config::bytes_now` and the growth of
+    /// every file written since.
+    pub bytes: u64,
+}
+
+/// The preparer's thread, working until it is done, full or stopped.
+pub struct Preparer {
+    note: Held,
+    stop: Arc<AtomicBool>,
+    progress: Arc<Mutex<Progress>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Preparer {
+    /// Starts preparing on a thread of its own. `notify` is called when
+    /// progress changed, at most about ten times a second, and when the work
+    /// ends. `folder_written` is called with a photo folder after its
+    /// records file was written, and after the first of its thumbnails made
+    /// by this preparer was written: once per folder and phase at most.
+    pub fn start(
+        config: Config,
+        shared: Arc<Shared>,
+        notify: impl Fn() + Send + 'static,
+        folder_written: impl Fn(&Path) + Send + 'static,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let note = Held::default();
+        let holding = note.clone();
+        let progress = Arc::new(Mutex::new(Progress { bytes: config.bytes_now, ..Progress::default() }));
+        let (stopping, reporting) = (stop.clone(), progress.clone());
+        let thread = thread::Builder::new()
+            .name("photo-preparer".into())
+            .spawn(move || {
+                in_background();
+                let Some(passed_over) = take_note(&config.store, &holding, &stopping) else {
+                    lock(&reporting).state = State::Stopped;
+                    notify();
+                    return;
+                };
+                let work = Work {
+                    passed_over,
+                    note: holding,
+                    noted: RefCell::new(None),
+                    config,
+                    shared,
+                    stop: stopping,
+                    progress: reporting,
+                    notify: Box::new(notify),
+                    folder_written: Box::new(folder_written),
+                    told: Cell::new(None),
+                    untold: Cell::new(false),
+                };
+                let end = work.run();
+                // Let go of the note before the end shows, so that a
+                // preparer started then finds it free.
+                work.underway(None);
+                lock(&work.note).take();
+                work.update(|progress| {
+                    progress.state = end;
+                    progress.folder = None;
+                });
+                work.tell(true);
+            })
+            .ok();
+        if thread.is_none() {
+            lock(&progress).state = State::Stopped;
+        }
+        Self { note, stop, progress, thread }
+    }
+
+    /// The progress as it is now.
+    pub fn progress(&self) -> Progress {
+        lock(&self.progress).clone()
+    }
+
+    /// Asks the thread to stop, without waiting for it. It stops before its
+    /// next photo (while listing, after the root it is listing); its
+    /// progress then says `Stopped`.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Stops the thread and waits up to `limit` for it to end: for closing
+    /// the program, or before the store is emptied.
+    pub fn finish(mut self, limit: Duration) {
+        self.stop();
+        let started = Instant::now();
+        if let Some(handle) = self.thread.take() {
+            while !handle.is_finished() && started.elapsed() < limit {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+impl Drop for Preparer {
+    /// Stops the thread without waiting for it: the photo it is on may take
+    /// a moment (a large RAW, a slow disk), and the window should not wait.
+    /// What it still writes is complete and correct, so a preparer started
+    /// at once only finds it done.
+    fn drop(&mut self) {
+        self.stop();
+        // A photo still being decoded now crashed nothing: the program may
+        // close before it is done. Stopped, the thread notes nothing more.
+        if let Some(file) = lock(&self.note).as_mut() {
+            let _ = file.set_len(0);
+        }
+    }
+}
+
+/// A photo folder and its photos, in the order they are prepared.
+type Folder = (PathBuf, Vec<PathBuf>);
+
+/// What became of one photo's thumbnail.
+#[derive(Clone, Copy)]
+enum Thumbnail {
+    Made,
+    Failed,
+    /// Nothing to make: the photo is gone, or the store keeps no thumbnail
+    /// for its name.
+    Nothing,
+}
+
+/// The preparer's thread at work.
+struct Work {
+    config: Config,
+    /// Photos and folders that ended the program before (see `UNDERWAY`).
+    passed_over: HashSet<String>,
+    /// The note, held open, and what it names (also while it waits, when
+    /// the file is empty).
+    note: Held,
+    noted: RefCell<Option<String>>,
+    shared: Arc<Shared>,
+    stop: Arc<AtomicBool>,
+    progress: Arc<Mutex<Progress>>,
+    notify: Box<dyn Fn() + Send>,
+    folder_written: Box<dyn Fn(&Path) + Send>,
+    /// When the program was last told, and whether progress changed since.
+    told: Cell<Option<Instant>>,
+    untold: Cell<bool>,
+}
+
+impl Work {
+    /// Does the work and says how it ended.
+    fn run(&self) -> State {
+        let Some(folders) = self.list() else {
+            return State::Stopped;
+        };
+        let total = folders.iter().map(|(_, photos)| photos.len()).sum();
+        self.update(|progress| {
+            progress.state = State::Preparing;
+            progress.total = total;
+        });
+        self.tell(true);
+        for (folder, photos) in &folders {
+            if let Some(end) = self.records(folder, photos) {
+                return end;
+            }
+        }
+        self.update(|progress| {
+            progress.phase = Phase::Thumbnails;
+            progress.done = 0;
+        });
+        self.tell(true);
+        for (folder, photos) in &folders {
+            if let Some(end) = self.thumbnails(folder, photos) {
+                return end;
+            }
+        }
+        State::Done
+    }
+
+    /// The photos under the roots, by folder: the roots in their order, and
+    /// within each the folders in the order of their first photo as
+    /// `discover_images` lists them (the folder tree's rules). A folder under
+    /// two roots comes once. `None` when stopped meanwhile.
+    fn list(&self) -> Option<Vec<Folder>> {
+        let mut folders: Vec<Folder> = Vec::new();
+        // Each folder's place in `folders` and the root it was listed under,
+        // by where the store keeps it: that compares paths as Windows does.
+        let mut places: HashMap<PathBuf, (usize, usize)> = HashMap::new();
+        for (root_index, root) in self.config.roots.iter().enumerate() {
+            if !self.carry_on() {
+                return None;
+            }
+            self.update(|progress| progress.folder = Some(root.clone()));
+            self.tell(false);
+            // A root that cannot be listed, on an unplugged drive say, is
+            // passed over.
+            let Ok(photos) = library::discover_images(root, true) else {
+                continue;
+            };
+            for photo in photos {
+                let Some(folder) = photo.parent().map(Path::to_path_buf) else {
+                    continue;
+                };
+                match places.entry(record_store::folder_dir(&self.config.store, &folder)) {
+                    Entry::Occupied(place) => {
+                        let (index, listed_under) = *place.get();
+                        // Under an earlier root it was listed in full already.
+                        if listed_under == root_index {
+                            folders[index].1.push(photo);
+                        }
+                    }
+                    Entry::Vacant(place) => {
+                        place.insert((folders.len(), root_index));
+                        folders.push((folder, vec![photo]));
+                    }
+                }
+            }
+        }
+        Some(folders)
+    }
+
+    /// Brings one folder's records file up to date: a photo whose record is
+    /// complete and whose stamp still matches is only looked at, the others
+    /// are read, and the file is written when that changed what it holds.
+    /// `Some` with how the work ended, when it ends here.
+    fn records(&self, folder: &Path, photos: &[PathBuf]) -> Option<State> {
+        self.update(|progress| progress.folder = Some(folder.to_path_buf()));
+        if self.held(folder) {
+            self.update(|progress| progress.done += photos.len());
+            self.tell(false);
+            return None;
+        }
+        let (store, files) = (&self.config.store, self.config.files);
+        let note = note("records", folder);
+        if self.passed_over.contains(&note) {
+            self.update(|progress| progress.done += photos.len());
+            return None;
+        }
+        let mut kept: HashMap<PathBuf, Stored> =
+            record_store::load(store, folder).into_iter().map(|stored| (stored.path.clone(), stored)).collect();
+        let jobs = photos
+            .iter()
+            .map(|path| Job {
+                path: path.clone(),
+                known: kept.get(path).filter(|stored| complete(stored, files)).map(|stored| stored.stamp),
+            })
+            .collect();
+        let (mut answers, mut finished, mut full) = (Vec::new(), false, false);
+        self.underway(Some(&note));
+        records::run(
+            jobs,
+            files,
+            // Asked before every photo: the pause and a stop take effect
+            // between photos.
+            || self.carry_on(),
+            |found, last| {
+                let read = found.iter().filter(|found| matches!(found.answer, Answer::Read { .. })).count();
+                // A full store takes nothing new; photos found prepared
+                // already still pass.
+                if read > 0 && self.full() {
+                    full = true;
+                    return false;
+                }
+                self.update(|progress| {
+                    progress.done += found.len();
+                    progress.read += read;
+                });
+                self.tell(false);
+                answers.extend(found);
+                finished = last;
+                true
+            },
+        );
+        self.underway(None);
+        let mut changed = false;
+        for found in answers {
+            if let Answer::Read { details, file } = found.answer {
+                changed |= match found.stamp {
+                    Some(stamp) => {
+                        kept.insert(found.path.clone(), Stored { path: found.path, stamp, details, file });
+                        true
+                    }
+                    // Not read completely: not kept, as the program keeps
+                    // none, so that it is read again next time.
+                    None => kept.remove(&found.path).is_some(),
+                };
+            }
+        }
+        // Asked again: the program may have taken the folder in meanwhile,
+        // and then its records are the program's to write.
+        if changed && !self.held(folder) {
+            let file = record_store::file_of(store, folder);
+            let before = size(&file);
+            let records = kept.values().map(|stored| Record {
+                path: &stored.path,
+                stamp: &stored.stamp,
+                details: &stored.details,
+                file: stored.file.as_ref().map(|(review, keywords)| (review, keywords)),
+            });
+            if record_store::snapshot(store, folder, records).is_some_and(|snapshot| snapshot.write().is_ok()) {
+                self.grew(before, size(&file));
+                (self.folder_written)(folder);
+            }
+        }
+        if full {
+            Some(State::Full)
+        } else if !finished {
+            Some(State::Stopped)
+        } else {
+            None
+        }
+    }
+
+    /// Makes the thumbnails of one folder's photos that have none for the
+    /// photo as it is now. `Some` with how the work ended, when it ends here.
+    fn thumbnails(&self, folder: &Path, photos: &[PathBuf]) -> Option<State> {
+        self.update(|progress| progress.folder = Some(folder.to_path_buf()));
+        let mut written = false;
+        for photo in photos {
+            if !self.carry_on() {
+                return Some(State::Stopped);
+            }
+            if !thumb_store::is_current(&self.config.store, photo) {
+                if self.full() {
+                    return Some(State::Full);
+                }
+                let outcome = self.thumbnail(photo);
+                self.update(|progress| match outcome {
+                    Thumbnail::Made => progress.made += 1,
+                    Thumbnail::Failed => progress.failed += 1,
+                    Thumbnail::Nothing => {}
+                });
+                if matches!(outcome, Thumbnail::Made) && !written {
+                    written = true;
+                    (self.folder_written)(folder);
+                }
+            }
+            self.update(|progress| progress.done += 1);
+            self.tell(false);
+        }
+        None
+    }
+
+    /// Makes one photo's thumbnail as the loader does, and keeps it.
+    fn thumbnail(&self, photo: &Path) -> Thumbnail {
+        let store = &self.config.store;
+        // Taken before decoding, as the loader does: a photo that changes
+        // meanwhile is not kept with its newer stamp.
+        let note = note("thumbnail", photo);
+        if self.passed_over.contains(&note) {
+            return Thumbnail::Nothing;
+        }
+        let Some(made) = thumb_store::key(photo) else {
+            return Thumbnail::Nothing;
+        };
+        self.underway(Some(&note));
+        let decoded = decode::decode(photo, Some(THUMBNAIL_EDGE), false);
+        self.underway(None);
+        let Ok(data) = decoded else {
+            return Thumbnail::Failed;
+        };
+        let file = thumb_store::file_of(store, photo);
+        let before = file.as_deref().map_or(0, size);
+        if thumb_store::save(store, photo, made, &data).is_err() {
+            return Thumbnail::Failed;
+        }
+        let after = file.as_deref().map_or(0, size);
+        self.grew(before, after);
+        if after > 0 { Thumbnail::Made } else { Thumbnail::Nothing }
+    }
+
+    /// Waits while the program asks it to. Whether to go on: false once
+    /// stopped.
+    fn carry_on(&self) -> bool {
+        if self.paused() {
+            let mut before = State::Paused;
+            self.update(|progress| before = std::mem::replace(&mut progress.state, State::Paused));
+            // A crash while it waits is not its records' doing.
+            self.write_note(None);
+            while self.paused() {
+                self.tell(false);
+                thread::sleep(PAUSE_STEP);
+            }
+            self.write_note(self.noted.borrow().as_deref());
+            self.update(|progress| progress.state = before);
+            self.tell(false);
+        }
+        !self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Notes what is being read or decoded now (see `UNDERWAY`), or that
+    /// nothing is.
+    fn underway(&self, note: Option<&str>) {
+        self.noted.replace(note.map(str::to_owned));
+        self.write_note(note);
+    }
+    fn write_note(&self, note: Option<&str>) {
+        let mut held = lock(&self.note);
+        let Some(file) = held.as_mut() else {
+            return;
+        };
+        // Once stopped, the program may be closing: a note written now could
+        // outlive it and blame a photo that crashed nothing.
+        let note = note.filter(|_| !self.stop.load(Ordering::Relaxed));
+        let _ = file.set_len(0).and_then(|()| file.seek(SeekFrom::Start(0))).and_then(|_| match note {
+            Some(note) => file.write_all(note.as_bytes()),
+            None => Ok(()),
+        });
+    }
+
+    fn paused(&self) -> bool {
+        self.shared.pause.load(Ordering::Relaxed) && !self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Whether the program holds the folder's records itself.
+    fn held(&self, folder: &Path) -> bool {
+        let store = &self.config.store;
+        let place = record_store::folder_dir(store, folder);
+        lock(&self.shared.skip).iter().any(|held| record_store::folder_dir(store, held) == place)
+    }
+
+    /// Whether the store has reached its budget.
+    fn full(&self) -> bool {
+        lock(&self.progress).bytes >= self.config.budget
+    }
+
+    /// Counts a file of the store that was `before` bytes and is `after`.
+    fn grew(&self, before: u64, after: u64) {
+        self.update(|progress| progress.bytes = progress.bytes.saturating_add(after).saturating_sub(before));
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Progress)) {
+        change(&mut lock(&self.progress));
+        self.untold.set(true);
+    }
+
+    /// Tells the program that progress changed: at once with `now`, else
+    /// when it was last told at least `TELL_EVERY` ago. What is not told
+    /// yet is told at a later call.
+    fn tell(&self, now: bool) {
+        if self.untold.get() && (now || self.told.get().is_none_or(|told| told.elapsed() >= TELL_EVERY)) {
+            self.untold.set(false);
+            self.told.set(Some(Instant::now()));
+            (self.notify)();
+        }
+    }
+}
+
+/// Whether a kept record holds every part a pass reads, as the program
+/// decides it (`App::record_stamp`): with files read, also the file's part,
+/// for every format that has a place for it.
+fn complete(stored: &Stored, files: bool) -> bool {
+    !files || stored.file.is_some() || review_xmp::storage(&stored.path) == Storage::LibraryOnly
+}
+
+
+/// How `UNDERWAY` and `PASSED_OVER` name a photo or folder.
+fn note(kind: &str, path: &Path) -> String {
+    format!("{kind}\t{}", path.display())
+}
+
+/// The note file while a preparer holds it open.
+type Held = Arc<Mutex<Option<fs::File>>>;
+
+/// Takes the note (see `UNDERWAY`) for this preparer: waits while another
+/// one holds it, and gives up when stopped or after `NOTE_WAIT`. Returns
+/// what earlier preparers passed over, with what the note still names (a
+/// crash ended its preparer) added to the list.
+fn take_note(store: &Path, held: &Held, stop: &AtomicBool) -> Option<HashSet<String>> {
+    let started = Instant::now();
+    let mut file = loop {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        match open_note(store) {
+            Ok(file) => break file,
+            Err(_) if started.elapsed() < NOTE_WAIT => thread::sleep(PAUSE_STEP),
+            Err(_) => return None,
+        }
+    };
+    let list = store.join(PASSED_OVER);
+    let mut left = String::new();
+    let _ = file.read_to_string(&mut left);
+    if !left.trim().is_empty() {
+        let mut passed = fs::read_to_string(&list).unwrap_or_default();
+        passed.push_str(left.trim_end());
+        passed.push('\n');
+        let _ = library::atomic_write(&list, passed.as_bytes());
+    }
+    let _ = file.set_len(0);
+    *lock(held) = Some(file);
+    Some(fs::read_to_string(&list).unwrap_or_default().lines().map(str::to_owned).collect())
+}
+
+/// Opens the note so that nothing else can open it while it is open.
+fn open_note(store: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(store)?;
+    fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(store.join(UNDERWAY))
+}
+
+/// A file's size; 0 when there is none.
+fn size(file: &Path) -> u64 {
+    fs::metadata(file).map_or(0, |data| data.len())
+}
+
+/// A lock that holds also after a thread panicked with it: progress and the
+/// skip list stay readable.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Puts the calling thread in Windows' background mode: the smallest share
+/// of the processor, and of the disk too, so that the photos the user opens
+/// are read first. A thread that cannot be lowered works all the same.
+fn in_background() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+    // SAFETY: it changes only the calling thread's own priority, through a
+    // pseudo handle that needs no closing.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::records::Stamp;
+    use std::sync::atomic::AtomicUsize;
+
+    /// A fresh folder for one test, named as the program names it: in full
+    /// and in the case it has on disk.
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("photo-viewer-prepare-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        library::absolute_path(&folder).unwrap()
+    }
+    /// A small photo. Its size sets its dimensions: a photo written again
+    /// with another size has another stamp (file times are too coarse to
+    /// tell two writes in a row apart).
+    fn photo(path: &Path, size: u32) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::RgbImage::from_fn(size, size * 2 / 3, |x, y| image::Rgb([(x * 5) as u8, (y * 7) as u8, 120]))
+            .save(path)
+            .unwrap();
+    }
+    /// Everything in a folder and the folders inside it, in bytes.
+    fn size_of(folder: &Path) -> u64 {
+        fs::read_dir(folder).map_or(0, |entries| {
+            entries
+                .flatten()
+                .map(|entry| {
+                    let path = entry.path();
+                    if path.is_dir() { size_of(&path) } else { size(&path) }
+                })
+                .sum()
+        })
+    }
+
+    /// A preparer under test, with what it told.
+    struct Run {
+        preparer: Preparer,
+        told: Arc<AtomicUsize>,
+        written: Arc<Mutex<Vec<PathBuf>>>,
+    }
+    impl Run {
+        fn written(&self) -> Vec<PathBuf> {
+            self.written.lock().unwrap().clone()
+        }
+        /// Waits until the progress is as `wanted` says; fails after 30 s.
+        fn wait(&self, wanted: impl Fn(&Progress) -> bool) -> Progress {
+            wait(&self.preparer.progress, wanted)
+        }
+        fn end(&self) -> Progress {
+            self.wait(|progress| progress.state.ended())
+        }
+    }
+    fn wait(progress: &Mutex<Progress>, wanted: impl Fn(&Progress) -> bool) -> Progress {
+        let started = Instant::now();
+        loop {
+            let now = lock(progress).clone();
+            if wanted(&now) {
+                return now;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "still {now:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    /// Without the files' ratings and keywords.
+    fn config(store: &Path, roots: &[&Path], bytes_now: u64, budget: u64) -> Config {
+        Config {
+            store: store.to_path_buf(),
+            roots: roots.iter().map(|root| root.to_path_buf()).collect(),
+            files: false,
+            bytes_now,
+            budget,
+        }
+    }
+    fn start(store: &Path, roots: &[&Path], shared: &Arc<Shared>, bytes_now: u64, budget: u64) -> Run {
+        start_with(config(store, roots, bytes_now, budget), shared, |_| {})
+    }
+    /// With `hook` called with the number of each `folder_written` call, from
+    /// 0, on the preparer's thread.
+    fn start_with(config: Config, shared: &Arc<Shared>, hook: impl Fn(usize) + Send + 'static) -> Run {
+        let (told, written) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (telling, writing) = (told.clone(), written.clone());
+        let preparer = Preparer::start(
+            config,
+            shared.clone(),
+            move || {
+                telling.fetch_add(1, Ordering::Relaxed);
+            },
+            move |folder| {
+                let mut written = writing.lock().unwrap();
+                written.push(folder.to_path_buf());
+                hook(written.len() - 1);
+            },
+        );
+        Run { preparer, told, written }
+    }
+
+    #[test]
+    fn a_tree_is_prepared_and_a_second_preparer_finds_it_done() {
+        let root = folder("tree");
+        let (store, photos, more) = (root.join("store"), root.join("photos"), root.join("more"));
+        let (sub, deeper) = (photos.join("sub"), photos.join("sub").join("deeper"));
+        let all = [
+            photos.join("a.jpg"),
+            photos.join("b.png"),
+            sub.join("c.jpg"),
+            deeper.join("d.jpg"),
+            deeper.join("e.jpg"),
+            more.join("f.jpg"),
+        ];
+        for (index, path) in all.iter().enumerate() {
+            photo(path, 24 + 4 * index as u32);
+        }
+        let shared = Arc::new(Shared::default());
+        // `sub` is a root of its own as well, inside `photos`: its photos
+        // are prepared once.
+        let roots = [photos.as_path(), sub.as_path(), more.as_path()];
+        let first = start(&store, &roots, &shared, 0, u64::MAX);
+        let end = first.end();
+        assert_eq!(end.state, State::Done);
+        assert_eq!((end.phase, end.done, end.total, end.read, end.made, end.failed), (Phase::Thumbnails, 6, 6, 6, 6, 0));
+        assert!(end.folder.is_none());
+        assert!(first.told.load(Ordering::Relaxed) > 0, "the program was told");
+        // The roots in order, the folders in the order of their first photo:
+        // each once for its records, then once for its thumbnails.
+        let order = [&photos, &sub, &deeper, &more];
+        let expected: Vec<PathBuf> = order.iter().chain(order.iter()).map(|folder| folder.to_path_buf()).collect();
+        assert_eq!(first.written(), expected);
+        for folder in order {
+            let records = record_store::load(&store, folder);
+            assert_eq!(records.len(), all.iter().filter(|photo| photo.parent() == Some(folder.as_path())).count());
+            assert!(records.iter().all(|record| Some(record.stamp) == Stamp::of(&record.path) && record.file.is_none()));
+            assert!(records.iter().all(|record| !record.details.is_empty()), "the details as read");
+        }
+        assert!(all.iter().all(|photo| thumb_store::is_current(&store, photo)));
+        assert!(
+            all.iter().all(|photo| thumb_store::file_of(&store, photo).is_some_and(|file| file.is_file())),
+            "each thumbnail is where its size is counted"
+        );
+        assert_eq!(end.bytes, size_of(&store), "every byte written is counted");
+
+        let second = start(&store, &roots, &shared, end.bytes, u64::MAX);
+        let again = second.end();
+        assert_eq!((again.state, again.done, again.total, again.read, again.made), (State::Done, 6, 6, 0, 0));
+        assert_eq!(again.bytes, end.bytes);
+        assert!(second.written().is_empty(), "nothing written");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_changed_photo_is_read_and_its_thumbnail_made_again() {
+        let root = folder("changed");
+        let (store, photos) = (root.join("store"), root.join("photos"));
+        let (a, b) = (photos.join("a.jpg"), photos.join("b.jpg"));
+        photo(&a, 24);
+        photo(&b, 30);
+        let shared = Arc::new(Shared::default());
+        let first = start(&store, &[&photos], &shared, 0, u64::MAX).end();
+        assert_eq!((first.read, first.made), (2, 2));
+
+        photo(&a, 48);
+        let run = start(&store, &[&photos], &shared, first.bytes, u64::MAX);
+        let again = run.end();
+        assert_eq!((again.state, again.read, again.made), (State::Done, 1, 1));
+        assert_eq!(run.written(), [photos.clone(), photos.clone()]);
+        let records = record_store::load(&store, &photos);
+        assert_eq!(records.len(), 2, "the unchanged record is kept");
+        assert_eq!(records.iter().find(|record| record.path == a).map(|record| record.stamp), Stamp::of(&a));
+        assert!(thumb_store::is_current(&store, &a));
+        assert_eq!(again.bytes, size_of(&store), "a file written again counts its growth");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A record is complete as the program decides it: with the files read,
+    /// it needs the file's part where the format has one.
+    #[test]
+    fn records_read_with_the_files_hold_their_part_and_count_as_complete() {
+        let root = folder("files");
+        let (store, photos) = (root.join("store"), root.join("photos"));
+        let (jpeg, bitmap) = (photos.join("a.jpg"), photos.join("b.bmp"));
+        photo(&jpeg, 24);
+        photo(&bitmap, 30);
+        let shared = Arc::new(Shared::default());
+        let run = |files: bool| {
+            let run = start_with(Config { files, ..config(&store, &[&photos], 0, u64::MAX) }, &shared, |_| {});
+            let end = run.end();
+            assert_eq!(end.state, State::Done);
+            let part = record_store::load(&store, &photos)
+                .into_iter()
+                .find(|record| record.path == jpeg)
+                .is_some_and(|record| record.file.is_some());
+            (end.read, run.written().len(), part)
+        };
+        assert_eq!(run(false), (2, 2, false), "details only");
+        assert_eq!(run(true), (1, 1, true), "the JPEG again for its file's part; a bitmap has none");
+        assert_eq!(run(true), (0, 0, true), "complete");
+        assert_eq!(run(false), (0, 0, true), "more than is needed is complete too, and kept");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_folder_the_program_holds_gets_thumbnails_but_no_records() {
+        let root = folder("held");
+        let (store, photos) = (root.join("store"), root.join("photos"));
+        let held = photos.join("held");
+        let (a, b) = (photos.join("a.jpg"), held.join("b.jpg"));
+        photo(&a, 24);
+        photo(&b, 30);
+        let shared = Arc::new(Shared::default());
+        // Named in another case: the store does not tell them apart.
+        shared.skip.lock().unwrap().insert(PathBuf::from(held.to_string_lossy().to_uppercase()));
+        let end = start(&store, &[&photos], &shared, 0, u64::MAX).end();
+        assert_eq!((end.state, end.done, end.read, end.made), (State::Done, 2, 1, 2));
+        assert!(!record_store::file_of(&store, &held).exists(), "the program writes its records");
+        assert_eq!(record_store::load(&store, &photos).len(), 1);
+        assert!(thumb_store::is_current(&store, &b));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pausing_holds_the_work_back_and_resuming_finishes_it() {
+        let root = folder("pause");
+        let (store, photos) = (root.join("store"), root.join("photos"));
+        let all = [photos.join("a.jpg"), photos.join("sub").join("b.jpg")];
+        all.iter().for_each(|path| photo(path, 24));
+        let shared = Arc::new(Shared::default());
+        shared.pause.store(true, Ordering::Relaxed);
+        let run = start(&store, &[&photos], &shared, 0, u64::MAX);
+        run.wait(|progress| progress.state == State::Paused);
+        thread::sleep(Duration::from_millis(150));
+        let held = run.preparer.progress();
+        assert_eq!((held.state, held.read, held.made), (State::Paused, 0, 0));
+        assert_eq!(size_of(&store), 0, "nothing written but its empty note");
+
+        shared.pause.store(false, Ordering::Relaxed);
+        let end = run.end();
+        assert_eq!((end.state, end.read, end.made), (State::Done, 2, 2));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_full_store_ends_the_work_unless_nothing_is_left_to_write() {
+        let root = folder("full");
+        let (store, photos) = (root.join("store"), root.join("photos"));
+        for name in ["a", "b", "c"] {
+            photo(&photos.join(name).join("photo.jpg"), 24);
+        }
+        let shared = Arc::new(Shared::default());
+        // Room for one records file: the next folder that has something to
+        // write finds the store full.
+        let end = start(&store, &[&photos], &shared, 0, 1).end();
+        assert_eq!((end.state, end.phase, end.read, end.made), (State::Full, Phase::Records, 1, 0));
+        assert_eq!(end.bytes, size_of(&store));
+        assert!(end.bytes > 1, "one file past the budget at most");
+
+        // Prepared in full, then started again in a store at its budget:
+        // nothing is left to write, so the work is done.
+        let done = start(&store, &[&photos], &shared, end.bytes, u64::MAX).end();
+        assert_eq!(done.state, State::Done);
+        let again = start(&store, &[&photos], &shared, done.bytes, done.bytes).end();
+        assert_eq!((again.state, again.read, again.made), (State::Done, 0, 0));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_stopped_preparer_ends_before_its_next_photo() {
+        let root = folder("stop");
+        let (store, photos) = (root.join("store"), root.join("photos"));
+        let all: Vec<PathBuf> = (0..4).map(|index| photos.join(format!("{index}.jpg"))).collect();
+        all.iter().for_each(|path| photo(path, 24));
+        let shared = Arc::new(Shared::default());
+        // The program gets busy right after the first thumbnail is written
+        // (the second write after the folder's records).
+        let pausing = shared.clone();
+        let run = start_with(config(&store, &[&photos], 0, u64::MAX), &shared, move |call| {
+            if call == 1 {
+                pausing.pause.store(true, Ordering::Relaxed);
+            }
+        });
+        let paused = run.wait(|progress| progress.state == State::Paused);
+        assert_eq!((paused.phase, paused.made), (Phase::Thumbnails, 1), "it waits before the next photo");
+        // Dropped: it ends without writing more, even while it waits.
+        let progress = run.preparer.progress.clone();
+        drop(run.preparer);
+        let stopped = wait(&progress, |progress| progress.state.ended());
+        assert_eq!((stopped.state, stopped.made), (State::Stopped, 1));
+        assert_eq!(all.iter().filter(|photo| thumb_store::is_current(&store, photo)).count(), 1);
+
+        // Finishing stops it too, and waits for the thread.
+        let run = start(&store, &[&photos], &shared, 0, u64::MAX);
+        run.wait(|progress| progress.state == State::Paused);
+        let progress = run.preparer.progress.clone();
+        run.preparer.finish(Duration::from_secs(10));
+        assert_eq!(lock(&progress).state, State::Stopped);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A photo whose decoding ended the program (a crash in a decoder's C
+    /// code) is passed over from then on, and so is a folder whose records
+    /// were being read; the rest is prepared.
+    #[test]
+    fn what_was_underway_when_the_program_ended_is_passed_over_from_then_on() {
+        let root = folder("crash");
+        let (store, photos, other) = (root.join("store"), root.join("photos"), root.join("other"));
+        let (bad, good, elsewhere) = (photos.join("a.jpg"), photos.join("b.jpg"), other.join("c.jpg"));
+        [&bad, &good, &elsewhere].iter().for_each(|path| photo(path, 24));
+        let shared = Arc::new(Shared::default());
+        fs::create_dir_all(&store).unwrap();
+        fs::write(store.join(UNDERWAY), note("thumbnail", &bad)).unwrap();
+        let end = start(&store, &[&photos], &shared, 0, u64::MAX).end();
+        assert_eq!((end.state, end.made), (State::Done, 1));
+        assert!(!thumb_store::is_current(&store, &bad) && thumb_store::is_current(&store, &good));
+        assert_eq!(fs::read_to_string(store.join(UNDERWAY)).unwrap(), "", "taken into the list");
+        assert!(record_store::load(&store, &photos).iter().any(|record| record.path == bad), "its record is read");
+        let again = start(&store, &[&photos], &shared, end.bytes, u64::MAX).end();
+        assert_eq!((again.made, again.failed), (0, 0), "still passed over, and not as a failure");
+
+        fs::write(store.join(UNDERWAY), note("records", &other)).unwrap();
+        let end = start(&store, &[&other], &shared, 0, u64::MAX).end();
+        assert_eq!((end.state, end.read, end.made), (State::Done, 0, 1), "no records, the thumbnail all the same");
+        assert!(!record_store::file_of(&store, &other).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// While another preparer holds the note (one in a second window of the
+    /// program, or one dropped and still on its last photo), a new one
+    /// waits, and does the work once the note is free.
+    #[test]
+    fn a_preparer_waits_while_another_holds_the_note() {
+        let root = folder("held-note");
+        let (store, photos) = (root.join("store"), root.join("photos"));
+        photo(&photos.join("a.jpg"), 24);
+        let shared = Arc::new(Shared::default());
+        let other = open_note(&store).unwrap();
+        let run = start(&store, &[&photos], &shared, 0, u64::MAX);
+        thread::sleep(Duration::from_millis(300));
+        let waiting = run.preparer.progress();
+        assert_eq!((waiting.state, waiting.read, waiting.made), (State::Listing, 0, 0));
+        drop(other);
+        let end = run.end();
+        assert_eq!((end.state, end.read, end.made), (State::Done, 1, 1));
+        // Stopped while it waits, it ends without the work.
+        let other = open_note(&store).unwrap();
+        let run = start(&store, &[&photos], &shared, 0, u64::MAX);
+        let progress = run.preparer.progress.clone();
+        run.preparer.finish(Duration::from_secs(10));
+        assert_eq!(lock(&progress).state, State::Stopped);
+        drop(other);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A real folder (`PHOTO_VIEWER_PREPARE_ROOT`) prepared into a store of
+    /// its own, as the program would, and then again: how long it takes and
+    /// what it keeps. The photos are only read.
+    #[test]
+    #[ignore = "reads a folder of real photos"]
+    fn a_real_folder_is_prepared() {
+        let Some(root) = std::env::var_os("PHOTO_VIEWER_PREPARE_ROOT").map(PathBuf::from) else {
+            return;
+        };
+        let home = folder("real");
+        let store = home.join("store");
+        let shared = Arc::new(Shared::default());
+        let mut bytes = 0;
+        for pass in ["first", "second"] {
+            let started = Instant::now();
+            let run = start_with(Config { files: true, ..config(&store, &[&root], bytes, u64::MAX) }, &shared, |_| {});
+            let end = loop {
+                let now = run.preparer.progress();
+                if now.state.ended() {
+                    break now;
+                }
+                thread::sleep(Duration::from_millis(50));
+            };
+            bytes = end.bytes;
+            eprintln!(
+                "{pass}: {:?} {}/{} photos, {} read, {} made, {} failed, {:.1} MB counted ({:.1} MB on disk) in {:.1} s",
+                end.state,
+                end.done,
+                end.total,
+                end.read,
+                end.made,
+                end.failed,
+                end.bytes as f64 / 1e6,
+                size_of(&store) as f64 / 1e6,
+                started.elapsed().as_secs_f64()
+            );
+        }
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_photo_that_cannot_be_decoded_is_counted_and_the_work_goes_on() {
+        let root = folder("damaged");
+        let (store, photos) = (root.join("store"), root.join("photos"));
+        let (bad, good) = (photos.join("a.jpg"), photos.join("b.jpg"));
+        fs::create_dir_all(&photos).unwrap();
+        fs::write(&bad, b"not a photo at all").unwrap();
+        photo(&good, 24);
+        let shared = Arc::new(Shared::default());
+        let end = start(&store, &[&photos], &shared, 0, u64::MAX).end();
+        assert_eq!((end.state, end.done, end.made, end.failed), (State::Done, 2, 1, 1));
+        assert!(thumb_store::is_current(&store, &good) && !thumb_store::is_current(&store, &bad));
+        assert!(record_store::load(&store, &photos).iter().any(|record| record.path == good));
+        // Tried again next time, as the program would.
+        let again = start(&store, &[&photos], &shared, end.bytes, u64::MAX).end();
+        assert_eq!((again.state, again.made, again.failed), (State::Done, 0, 1));
+        let _ = fs::remove_dir_all(root);
+    }
+}
