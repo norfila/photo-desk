@@ -4,7 +4,7 @@
 //! straight to the photos behind it.
 
 use super::*;
-use crate::charts::{self, Bar, CameraGap, ChartData, ChartKind, ChartSpec, Counted, Fallback, Groups, Measure};
+use crate::charts::{self, Bar, CameraGap, ChartData, ChartKind, ChartSpec, Counted, Cycle, Fallback, Groups, Heat, HeatLayout, Measure, TimeStep};
 use crate::filters::{Rule, add_value_rule, field_label, parse_number, takes_list};
 
 const CARD_HEIGHT: f32 = 270.;
@@ -51,6 +51,9 @@ pub(super) struct StatsUi {
     crop: Option<CropUi>,
     /// Where each chart's card was drawn in the last frame.
     cards: Vec<Rect>,
+    /// For a grid of more years than a card shows: how many years after
+    /// the latest the chart at this place starts. Not saved.
+    pages: HashMap<usize, usize>,
     cache: Option<(u64, Instant, Vec<Counted>)>,
 }
 
@@ -61,6 +64,7 @@ impl PhotoApp {
     fn set_charts(&mut self, charts: Vec<ChartSpec>) {
         self.settings.preferences.charts = Some(charts);
         self.stats.cache = None;
+        self.stats.pages.clear();
         self.save_settings();
     }
 
@@ -257,6 +261,16 @@ impl PhotoApp {
                 }
             }
             Some(StatsAction::CropFactors(anchor)) => self.open_crop_factors(anchor),
+            Some(StatsAction::Step(index, every)) => {
+                let mut charts = charts;
+                if let Some(chart) = charts.get_mut(index) {
+                    chart.every = every;
+                    self.set_charts(charts);
+                }
+            }
+            Some(StatsAction::Page(index, offset)) => {
+                self.stats.pages.insert(index, offset);
+            }
             None => {}
         }
         self.chart_editor(ui.ctx());
@@ -297,6 +311,31 @@ impl PhotoApp {
                     action = Some(StatsAction::Recorded(index, clicked == 0));
                 }
             }
+            // A timeline: its step. Automatic names the step it picked. A
+            // narrow card that already has the unit switch leaves the step
+            // to the editor, so that the title keeps some room.
+            if spec.kind == ChartKind::Timeline && (!spec.has_focal_length() || header.width() >= 520.) {
+                ui.add_space(4.);
+                let mut every = spec.every;
+                if crate::dialogs::dropdown_of(ui, ("stats-step", index), &mut every, &step_choices(spec, counted.step), 112.) {
+                    action = Some(StatsAction::Step(index, every));
+                }
+            }
+            // A grid of more years than the card shows: arrows to the rest.
+            if let ChartData::Heatmap(heat) = data {
+                if heat.grids.len() > heat.page {
+                    let last = heat.grids.len() - heat.page;
+                    let at = self.stats.pages.get(&index).copied().unwrap_or(0).min(last);
+                    ui.add_space(4.);
+                    // Right to left: the later years stand on the right.
+                    if island_icon(ui, &format!("stats-later-{index}"), IslandIcon::Next, t("stats.later"), at > 0, false).clicked() {
+                        action = Some(StatsAction::Page(index, at.saturating_sub(heat.page)));
+                    }
+                    if island_icon(ui, &format!("stats-earlier-{index}"), IslandIcon::Previous, t("stats.earlier"), at < last, false).clicked() {
+                        action = Some(StatsAction::Page(index, (at + heat.page).min(last)));
+                    }
+                }
+            }
         }
         let title = Rect::from_min_max(header.min, egui::pos2((controls.min_rect().left() - 10.).max(header.left()), header.bottom()));
         ui.new_child(egui::UiBuilder::new().max_rect(title).layout(egui::Layout::left_to_right(Align::Center)))
@@ -315,6 +354,10 @@ impl PhotoApp {
                 Some(Fallback::NoStep) => parts.push(t("stats.fallback.no_step").to_owned()),
                 Some(Fallback::StepTooFine) => parts.push(t("stats.fallback.step_fine").to_owned()),
                 Some(Fallback::NoEdges) => parts.push(t("stats.fallback.no_edges").to_owned()),
+                Some(Fallback::Coarser) => parts.push(tf(
+                    "stats.fallback.coarser",
+                    &[("chosen", charts::step_by(spec.every)), ("shown", counted.step.map_or("", charts::step_by))],
+                )),
                 None => {}
             }
             if counted.unknown > 0 {
@@ -358,10 +401,7 @@ impl PhotoApp {
         let picked = match data {
             ChartData::Across(bars) => across(ui, body, id, bars, spec),
             ChartData::Upright(bars) => upright(ui, body, id, bars, spec),
-            ChartData::Heatmap(cells) => {
-                heatmap(ui, body, id, cells);
-                None
-            }
+            ChartData::Heatmap(heat) => heat_grids(ui, body, id, heat, self.stats.pages.get(&index).copied().unwrap_or(0), &spec.field),
             ChartData::Scatter(points) => {
                 scatter(ui, body, points, spec);
                 None
@@ -522,6 +562,8 @@ impl PhotoApp {
             }
             _ => Vec::new(),
         };
+        // The step the card's timeline is drawn at now.
+        let drawn_step = self.stats.cache.as_ref().and_then(|cache| cache.2.get(editor.index)).and_then(|counted| counted.step);
         // Beside the card: to its right, else to its left, else under it.
         let screen = ctx.content_rect();
         let outer = EDITOR_WIDTH + 16.;
@@ -584,6 +626,36 @@ impl PhotoApp {
                             if let Some(clicked) = segmented(ui, &segments, kinds.iter().position(|kind| *kind == spec.kind), true, pal().well) {
                                 spec.kind = kinds[clicked];
                             }
+                        });
+                    }
+                    // Step: what a bar of a timeline covers. The same list as
+                    // in the card's header; six steps are too many for a switch.
+                    if spec.kind == ChartKind::Timeline {
+                        editor_row(ui, t("stats.editor.step"), |ui| {
+                            let steps = step_choices(&spec, drawn_step);
+                            crate::dialogs::dropdown_of(ui, "stats-editor-step", &mut spec.every, &steps, control);
+                        });
+                    }
+                    // A typical year, week or day.
+                    if spec.kind == ChartKind::Typical {
+                        editor_row(ui, t("stats.editor.cycle"), |ui| {
+                            let choices = [
+                                (Cycle::Year, "stats-editor-cycle-year", t("stats.step.year"), t("stats.typical.year_hint")),
+                                (Cycle::Week, "stats-editor-cycle-week", t("stats.step.week"), t("stats.typical.week_hint")),
+                                (Cycle::Day, "stats-editor-cycle-day", t("stats.step.day"), t("stats.typical.day_hint")),
+                            ];
+                            choice_switch(ui, &mut spec.cycle, &choices);
+                        });
+                    }
+                    // Layout: what the rows and columns of a heatmap are.
+                    if spec.kind == ChartKind::Heatmap {
+                        editor_row(ui, t("stats.editor.layout"), |ui| {
+                            let choices = [
+                                (HeatLayout::YearMonth, "stats-editor-layout-year-month", t("stats.layout.year_month"), t("stats.layout.year_month_hint")),
+                                (HeatLayout::Calendar, "stats-editor-layout-calendar", t("stats.layout.calendar"), t("stats.layout.calendar_hint")),
+                                (HeatLayout::WeekdayHour, "stats-editor-layout-weekday-hour", t("stats.layout.weekday_hour"), t("stats.layout.weekday_hour_hint")),
+                            ];
+                            choice_switch(ui, &mut spec.layout, &choices);
                         });
                     }
                     let number_fields = |skip: &str| -> Vec<(String, String)> {
@@ -661,7 +733,7 @@ impl PhotoApp {
                         }
                     }
                     // Bar height: how many photos, or a number field measured per bar.
-                    if matches!(spec.kind, ChartKind::Bars | ChartKind::Timeline) {
+                    if matches!(spec.kind, ChartKind::Bars | ChartKind::Timeline | ChartKind::Typical) {
                         editor_row(ui, t("stats.editor.measure"), |ui| {
                             let measures: Vec<(Measure, String)> = [Measure::Count, Measure::Average, Measure::Minimum, Measure::Maximum]
                                 .into_iter()
@@ -731,6 +803,37 @@ enum StatsAction {
     Recorded(usize, bool),
     /// Open the list of cameras without a 35 mm equivalent, below this point.
     CropFactors(Pos2),
+    /// A timeline takes this step.
+    Step(usize, TimeStep),
+    /// A grid of years starts this many years after the latest.
+    Page(usize, usize),
+}
+
+/// The steps of a timeline, in the order they are offered.
+const TIME_STEPS: [TimeStep; 6] = [TimeStep::Automatic, TimeStep::Year, TimeStep::Month, TimeStep::Week, TimeStep::Day, TimeStep::Hour];
+
+/// The steps of a timeline as its dropdown lists them. Automatic names
+/// the step it picked: "Auto · Month".
+fn step_choices(spec: &ChartSpec, drawn: Option<TimeStep>) -> Vec<(TimeStep, String)> {
+    TIME_STEPS
+        .iter()
+        .map(|step| match drawn {
+            Some(drawn) if *step == TimeStep::Automatic && spec.every == TimeStep::Automatic => {
+                (*step, format!("{} · {}", charts::step_label(*step), charts::step_label(drawn)))
+            }
+            _ => (*step, charts::step_label(*step).to_owned()),
+        })
+        .collect()
+}
+
+/// A segmented switch over `choices` (value, key, label, hint, the hint
+/// empty for none) that sets `value` to the one clicked.
+fn choice_switch<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &str, &str, &str)]) {
+    let segments: Vec<Segment> =
+        choices.iter().map(|(_, key, label, hint)| Segment { key, icon: None, label, hint: (!hint.is_empty()).then(|| (*hint).to_owned()) }).collect();
+    if let Some(clicked) = segmented(ui, &segments, choices.iter().position(|(choice, ..)| choice == value), true, pal().well) {
+        *value = choices[clicked].0;
+    }
 }
 
 /// Whether a click elsewhere or Esc closes a panel this frame, as they
@@ -892,52 +995,88 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
     picked
 }
 
-/// Weekday rows (Monday first) by hour columns, darker where more photos
-/// were taken.
-fn heatmap(ui: &mut egui::Ui, rect: Rect, id: Id, cells: &[[usize; 24]; 7]) {
+/// Grids of cells, darker where more photos were taken: weekday rows by
+/// hour columns, a row of months per year, or a calendar strip per year.
+/// Of several grids (the latest year first) the card shows `heat.page` at
+/// once, from the grid `offset` on. A cell that a filter rule can say is
+/// clicked to filter to its photos.
+fn heat_grids(ui: &mut egui::Ui, rect: Rect, id: Id, heat: &Heat, offset: usize, field: &str) -> Option<Vec<Rule>> {
+    /// The line of column names under a grid.
+    const NAMES: f32 = 18.;
     let painter = ui.painter_at(rect);
-    let days = charts::weekday_names();
-    let max = cells.iter().flatten().copied().max().unwrap_or(0).max(1);
-    let grid = Rect::from_min_max(rect.min + egui::vec2(28., 0.), rect.max - egui::vec2(0., 16.));
-    let cell = egui::vec2(grid.width() / 24., grid.height() / 7.);
-    for (day, row) in cells.iter().enumerate() {
-        painter.text(
-            egui::pos2(rect.left(), grid.top() + (day as f32 + 0.5) * cell.y),
-            egui::Align2::LEFT_CENTER,
-            days.get(day).copied().unwrap_or_default(),
-            FontId::proportional(theme::TINY),
-            pal().muted,
-        );
-        for (hour, count) in row.iter().enumerate() {
-            let at = Rect::from_min_size(grid.min + egui::vec2(hour as f32 * cell.x, day as f32 * cell.y), cell).shrink(1.);
-            let strength = (*count as f32 / max as f32).sqrt();
-            let fill = if *count == 0 {
-                pal().tint(6)
-            } else {
-                pal().accent_tint((40. + 215. * strength) as u8)
-            };
-            painter.rect_filled(at, 2., fill);
-            let response = ui.interact(at, id.with((day, hour)), Sense::hover());
-            if response.hovered() {
-                painter.rect_stroke(at, 2., Stroke::new(1.0_f32, pal().text_strong), egui::StrokeKind::Inside);
-            }
-            response.on_hover_text(format!(
-                "{} {hour:02}:00–{:02}:00\n{}",
-                days.get(day).copied().unwrap_or_default(),
-                (hour + 1) % 24,
-                tn("filter.photos", *count)
-            ));
+    let font = FontId::proportional(theme::TINY);
+    let start = offset.min(heat.grids.len().saturating_sub(heat.page));
+    let shown = &heat.grids[start..(start + heat.page).min(heat.grids.len())];
+    if shown.is_empty() {
+        return None;
+    }
+    let most = heat.most().max(1);
+    // Room on the left for the longest row name or grid title.
+    let named = shown.iter().flat_map(|grid| grid.rows.iter().chain(std::iter::once(&grid.title)));
+    let margin = named.map(|name| painter.layout_no_wrap(name.clone(), font.clone(), pal().muted).size().x).fold(0., f32::max);
+    let margin = if margin > 0. { margin + 8. } else { 0. };
+    // Column names once, under the last grid, where all grids share them
+    // (the months of a row per year); else under each (a calendar's
+    // months fall on different weeks every year).
+    let shared = shown.windows(2).all(|pair| pair[0].columns == pair[1].columns);
+    let lines = if shared { 1 } else { shown.len() };
+    // Grids of several rows stand a little apart.
+    let gap = if shown.len() > 1 && shown.iter().any(|grid| grid.rows.len() > 1) { 6. } else { 0. };
+    let rows: usize = shown.iter().map(|grid| grid.rows.len()).sum();
+    let columns = shown.iter().map(|grid| grid.columns.len()).max().unwrap_or(1).max(1);
+    let height = ((rect.height() - NAMES * lines as f32 - gap * (shown.len() - 1) as f32) / rows.max(1) as f32).min(28.);
+    let cell = egui::vec2((rect.width() - margin) / columns as f32, height);
+    let inset = if cell.x < 8. || cell.y < 8. { 0.5 } else { 1. };
+    let left = rect.left() + margin;
+    let mut picked = None;
+    let mut top = rect.top();
+    for (g, grid) in shown.iter().enumerate() {
+        let tall = grid.rows.len() as f32 * cell.y;
+        if !grid.title.is_empty() {
+            painter.text(egui::pos2(rect.left(), top + tall / 2.), egui::Align2::LEFT_CENTER, &grid.title, font.clone(), pal().muted);
         }
+        for (r, row) in grid.cells.iter().enumerate() {
+            if let Some(name) = grid.rows.get(r).filter(|name| !name.is_empty()) {
+                painter.text(egui::pos2(rect.left(), top + (r as f32 + 0.5) * cell.y), egui::Align2::LEFT_CENTER, name, font.clone(), pal().muted);
+            }
+            for (c, slot) in row.iter().enumerate() {
+                let Some(found) = slot else {
+                    continue;
+                };
+                let at = Rect::from_min_size(egui::pos2(left + c as f32 * cell.x, top + r as f32 * cell.y), cell).shrink(inset);
+                let strength = (found.count as f32 / most as f32).sqrt();
+                let fill = if found.count == 0 { pal().tint(6) } else { pal().accent_tint((40. + 215. * strength) as u8) };
+                painter.rect_filled(at, 2., fill);
+                // An empty cell has no photos to filter to.
+                let rules = if found.count > 0 { found.span.rules(field) } else { Vec::new() };
+                let response = ui.interact(at, id.with((start + g, r, c)), if rules.is_empty() { Sense::hover() } else { Sense::click() });
+                if !response.hovered() {
+                    continue;
+                }
+                painter.rect_stroke(at, 2., Stroke::new(1.0_f32, pal().text_strong), egui::StrokeKind::Inside);
+                let mut said = format!("{}\n{}", found.span.text(), tn("filter.photos", found.count));
+                if !rules.is_empty() {
+                    said = format!("{said}\n{}", t("stats.click_to_filter"));
+                }
+                if response.on_hover_text(said).clicked() {
+                    picked = Some(rules);
+                }
+            }
+        }
+        top += tall;
+        if !shared || g + 1 == shown.len() {
+            // Names under every column are centred; a few among many
+            // (06:00, a month over its first week) start at their column.
+            let all = grid.columns.iter().all(|name| !name.is_empty());
+            for (c, name) in grid.columns.iter().enumerate().filter(|(_, name)| !name.is_empty()) {
+                let (x, align) = if all { (left + (c as f32 + 0.5) * cell.x, egui::Align2::CENTER_TOP) } else { (left + c as f32 * cell.x, egui::Align2::LEFT_TOP) };
+                painter.text(egui::pos2(x, top + 3.), align, name, font.clone(), pal().muted);
+            }
+            top += NAMES;
+        }
+        top += gap;
     }
-    for hour in [0, 6, 12, 18] {
-        painter.text(
-            egui::pos2(grid.left() + hour as f32 * cell.x, grid.bottom() + 3.),
-            egui::Align2::LEFT_TOP,
-            format!("{hour:02}:00"),
-            FontId::proportional(theme::TINY),
-            pal().muted,
-        );
-    }
+    picked
 }
 
 /// One dot per photo; ISO and shutter speeds on a logarithmic scale.

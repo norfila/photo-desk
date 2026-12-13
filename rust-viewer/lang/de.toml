@@ -117,6 +117,8 @@ empty = "Keines dieser Fotos hat diesen Wert."
 edit = "Diagramm ändern"
 remove = "Diagramm entfernen"
 click_to_filter = "Klicken, um auf diese Fotos zu filtern"
+earlier = "Frühere Jahre"
+later = "Spätere Jahre"
 filtered = "Filter: {rule} · {count}"
 other = "Andere ({count})"
 
@@ -128,6 +130,8 @@ title = "Zählen:"
 [stats.chart]
 timeline = "Fotos im Zeitverlauf"
 heatmap = "Wann fotografiert wird"
+year_month = "Fotos nach Jahr und Monat"
+calendar = "Kalender der Fotos"
 scatter = "{y} nach {x}"
 measure = "{measure} {value} nach {field}"
 
@@ -140,13 +144,17 @@ maximum = "Höchster Wert"
 [stats.kind]
 bars = "Balken"
 timeline = "Zeitverlauf"
-heatmap = "Wochentag × Uhrzeit"
+typical = "Typisch"
+heatmap = "Heatmap"
 scatter = "Gegen eine andere Zahl"
 
 [stats.editor]
 field = "Anzeigen"
 unit = "Einheit"
 kind = "Als"
+step = "Schritt"
+cycle = "Zeitraum"
+layout = "Anordnung"
 against = "Gegen"
 groups = "Gruppen"
 measure = "Balkenhöhe"
@@ -170,6 +178,41 @@ too_many = "Zu viele Werte für einen Balken je Wert: automatische Gruppen"
 no_step = "Schrittbreite eingeben: automatische Gruppen"
 step_fine = "Dieser Schritt ergibt zu viele Balken: automatische Gruppen"
 no_edges = "Grenzen eingeben: automatische Gruppen"
+coarser = "Zu viele Balken {chosen}: {shown} angezeigt"
+
+[stats.step]
+automatic = "Auto"
+year = "Jahr"
+month = "Monat"
+week = "Woche"
+day = "Tag"
+hour = "Stunde"
+
+[stats.by]
+year = "nach Jahren"
+month = "nach Monaten"
+week = "nach Wochen"
+day = "nach Tagen"
+hour = "nach Stunden"
+
+[stats.typical]
+year = "Typisches Jahr"
+week = "Typische Woche"
+day = "Typischer Tag"
+year_by = "Monat des Jahres"
+week_by = "Wochentag"
+day_by = "Stunde des Tages"
+year_hint = "Die Monate des Jahres, über alle Jahre summiert"
+week_hint = "Die Wochentage, über alle Wochen summiert"
+day_hint = "Die Stunden des Tages, über alle Tage summiert"
+
+[stats.layout]
+year_month = "Jahr × Monat"
+year_month_hint = "Eine Zeile je Jahr, eine Zelle je Monat. Ein Klick auf einen Monat filtert auf ihn."
+calendar = "Kalender"
+calendar_hint = "Ein Streifen je Jahr, eine Zelle je Tag. Ein Klick auf einen Tag filtert auf ihn."
+weekday_hour = "Wochentag × Uhrzeit"
+weekday_hour_hint = "Wann fotografiert wird: Wochentage nach Stunden des Tages"
 
 [stats.group]
 under = "unter {value}"

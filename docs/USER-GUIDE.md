@@ -401,8 +401,25 @@ ISO, and when photos are taken (weekday × hour).
   aperture, shutter speed, rating, flag, file type, keywords, city, and the other
   metadata fields) and how to draw it (**As**). Text fields become bars; numbers become
   groups, or dots **against** another number (aperture against focal length); the
-  capture date becomes a timeline (by hour, day, month, or year as the dates span) or
-  a weekday × hour grid. **Name** gives the chart a title of your own.
+  capture date is drawn over time, as a typical year, week or day, or as a heatmap
+  (see **Dates** below). **Name** gives the chart a title of your own.
+- **Dates** can be drawn three ways (**As**):
+  - **Over time**, with a **Step**: by year, month, week (Monday to Sunday), day or
+    hour. **Auto** picks hours, days, months or years as the dates span, and names
+    the step it picked ("Auto · Month"). The step is also a list in the chart's
+    header, so changing it needs no editor. A step that would give more than 400 bars
+    gives way to the next coarser one, and the line under the chart says so.
+  - **Typical**: a **Year** (the twelve months), a **Week** (the seven days) or a
+    **Day** (the 24 hours), summed over all years: in which months, on which days,
+    at what time you photograph most. These bars are read, not clicked: the filter
+    has no rule for "every June".
+  - **Heatmap**, with a **Layout**. **Year × month** is a row per year with a cell
+    per month, the latest year on top; click a month to filter to it. **Calendar**
+    is a strip per year with a cell per day, weeks as columns and Monday at the top;
+    click a day to filter to it. **Weekday × hour** shows when photos are taken and
+    is read, not clicked. A darker cell holds more photos, on one scale for all
+    years. Twelve years of months and two years of days fit a chart; the arrows in
+    its header reach the earlier and later years.
 - **Groups** in the editor says how a chart of numbers forms its bars. **Automatic**
   is described next. **Each value** gives every value its own bar, for a few prime
   lenses or a phone. **Even steps** takes the width of a step (10 for 10 mm).
@@ -433,8 +450,8 @@ ISO, and when photos are taken (weekday × hour).
 - **Bar height** counts photos, or shows the average, lowest, or highest value of a
   number field per bar, such as the average ISO per lens. A lens none of whose photos
   has that value gets no bar.
-- **Click a bar** to filter to its photos: a lens is added to the filter, a day or a
-  range replaces the field's earlier range. A group of numbers adds two rules, from its
+- **Click a bar** to filter to its photos: a lens is added to the filter, a day, a
+  week, a month or another range replaces the field's earlier range. A group of numbers adds two rules, from its
   lower edge (≥) and below its upper one (<). Charts update as the filter changes.
 - The pencil changes a chart and the bin removes it. **Default charts** brings the
   starting set back. Charts are saved with the preferences and travel with an

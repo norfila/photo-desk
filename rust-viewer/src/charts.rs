@@ -7,11 +7,16 @@
 
 use crate::filters::{
     Equivalent, Kind, Photo, Rule, equivalent_focal, field_kind, field_label, flag_label, format_key, format_label,
-    metadata_value, normalize_date, number_text, parse_number, text_values, value_label, weekday,
+    metadata_value, number_text, parse_number, text_values, value_label,
 };
 use crate::lang::{self, t, tf};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+mod time;
+pub use time::Heat;
+#[cfg(test)]
+use time::{Cell, Span};
 
 /// How a chart draws its field.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,9 +25,13 @@ pub enum ChartKind {
     /// One bar per value (text, choices, ratings) or per number or range.
     #[default]
     Bars,
-    /// Photos over time: per hour, day, month, or year, as the dates span.
+    /// Photos over time, at a step (`ChartSpec::every`).
     Timeline,
-    /// Weekday × hour of day: when photos are taken.
+    /// A typical year, week or day (`ChartSpec::cycle`): the photos of all
+    /// years summed by month, by weekday or by hour.
+    Typical,
+    /// A grid of cells (`ChartSpec::layout`): weekday × hour, a row of
+    /// months per year, or a calendar.
     Heatmap,
     /// One dot per photo, a number field against another.
     Scatter,
@@ -53,6 +62,47 @@ pub enum Groups {
     Steps,
     /// Between edges of the user's own (`ChartSpec::edges`).
     Own,
+}
+
+/// The step of a timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeStep {
+    /// Hours, days, months or years, as the dates span.
+    #[default]
+    Automatic,
+    Year,
+    Month,
+    /// Monday to Sunday.
+    Week,
+    Day,
+    Hour,
+}
+
+/// What a typical chart sums over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cycle {
+    /// The months of the year.
+    #[default]
+    Year,
+    /// The days of the week.
+    Week,
+    /// The hours of the day.
+    Day,
+}
+
+/// How a heatmap lays out its cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeatLayout {
+    /// Weekday rows by hour columns: when photos are taken.
+    #[default]
+    WeekdayHour,
+    /// A row per year, a column per month.
+    YearMonth,
+    /// A strip per year, a cell per day, weeks as columns.
+    Calendar,
 }
 
 /// As many charts as a page keeps.
@@ -90,9 +140,21 @@ pub struct ChartSpec {
     /// The edges between the groups, for `Groups::Own`, in ascending order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub edges: Vec<f64>,
+    /// The step of a timeline.
+    #[serde(skip_serializing_if = "is_default")]
+    pub every: TimeStep,
+    /// What a typical chart sums over.
+    #[serde(skip_serializing_if = "is_default")]
+    pub cycle: Cycle,
+    /// How a heatmap lays out its cells.
+    #[serde(skip_serializing_if = "is_default")]
+    pub layout: HeatLayout,
 }
 fn is_automatic(groups: &Groups) -> bool {
     *groups == Groups::Automatic
+}
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 fn is_zero(value: &f64) -> bool {
     *value == 0.
@@ -151,13 +213,28 @@ impl ChartSpec {
                 "stats.chart.scatter",
                 &[("x", &field), ("y", &field_label(&self.value_field))],
             ),
-            (ChartKind::Heatmap, _) => t("stats.chart.heatmap").into(),
+            (ChartKind::Heatmap, _) => match self.layout {
+                HeatLayout::WeekdayHour => t("stats.chart.heatmap").into(),
+                HeatLayout::YearMonth => t("stats.chart.year_month").into(),
+                HeatLayout::Calendar => t("stats.chart.calendar").into(),
+            },
             (ChartKind::Timeline, Measure::Count) => t("stats.chart.timeline").into(),
+            (ChartKind::Typical, Measure::Count) => match self.cycle {
+                Cycle::Year => t("stats.typical.year").into(),
+                Cycle::Week => t("stats.typical.week").into(),
+                Cycle::Day => t("stats.typical.day").into(),
+            },
             (_, Measure::Count) => field,
-            (_, measure) => tf(
-                "stats.chart.measure",
-                &[("measure", measure_label(measure)), ("value", &field_label(&self.value_field)), ("field", &field)],
-            ),
+            (kind, measure) => {
+                // "Average ISO by Lens", "Average ISO by month of the year".
+                let by = match (kind, self.cycle) {
+                    (ChartKind::Typical, Cycle::Year) => t("stats.typical.year_by").to_owned(),
+                    (ChartKind::Typical, Cycle::Week) => t("stats.typical.week_by").to_owned(),
+                    (ChartKind::Typical, Cycle::Day) => t("stats.typical.day_by").to_owned(),
+                    _ => field,
+                };
+                tf("stats.chart.measure", &[("measure", measure_label(measure)), ("value", &field_label(&self.value_field)), ("field", &by)])
+            }
         }
     }
     /// A spec whose fields fit its kind: what the editor may produce.
@@ -192,6 +269,15 @@ impl ChartSpec {
         if self.groups != Groups::Steps || !(self.step.is_finite() && self.step > 0.) {
             self.step = 0.;
         }
+        if self.kind != ChartKind::Timeline {
+            self.every = TimeStep::Automatic;
+        }
+        if self.kind != ChartKind::Typical {
+            self.cycle = Cycle::default();
+        }
+        if self.kind != ChartKind::Heatmap {
+            self.layout = HeatLayout::default();
+        }
         if self.groups == Groups::Own {
             self.edges.retain(|edge| edge.is_finite());
             self.edges.sort_by(f64::total_cmp);
@@ -207,10 +293,32 @@ impl ChartSpec {
         let measured = self.measure == Measure::Count || number(&self.value_field);
         match self.kind {
             ChartKind::Bars => kind != Kind::Location && kind != Kind::Date && measured,
-            ChartKind::Timeline => kind == Kind::Date && measured,
+            ChartKind::Timeline | ChartKind::Typical => kind == Kind::Date && measured,
             ChartKind::Heatmap => kind == Kind::Date,
             ChartKind::Scatter => number(&self.field) && number(&self.value_field),
         }
+    }
+}
+
+pub fn step_label(step: TimeStep) -> &'static str {
+    match step {
+        TimeStep::Automatic => t("stats.step.automatic"),
+        TimeStep::Year => t("stats.step.year"),
+        TimeStep::Month => t("stats.step.month"),
+        TimeStep::Week => t("stats.step.week"),
+        TimeStep::Day => t("stats.step.day"),
+        TimeStep::Hour => t("stats.step.hour"),
+    }
+}
+/// A step in a sentence: "by week".
+pub fn step_by(step: TimeStep) -> &'static str {
+    match step {
+        TimeStep::Automatic => t("stats.step.automatic"),
+        TimeStep::Year => t("stats.by.year"),
+        TimeStep::Month => t("stats.by.month"),
+        TimeStep::Week => t("stats.by.week"),
+        TimeStep::Day => t("stats.by.day"),
+        TimeStep::Hour => t("stats.by.hour"),
     }
 }
 
@@ -226,7 +334,7 @@ pub fn measure_label(measure: Measure) -> &'static str {
 /// The chart kinds that suit a field.
 pub fn kinds_for(field: &str) -> &'static [ChartKind] {
     match field_kind(field) {
-        Kind::Date => &[ChartKind::Timeline, ChartKind::Heatmap],
+        Kind::Date => &[ChartKind::Timeline, ChartKind::Typical, ChartKind::Heatmap],
         Kind::Number => &[ChartKind::Bars, ChartKind::Scatter],
         Kind::Location => &[],
         _ => &[ChartKind::Bars],
@@ -236,6 +344,7 @@ pub fn kind_label(kind: ChartKind) -> &'static str {
     match kind {
         ChartKind::Bars => t("stats.kind.bars"),
         ChartKind::Timeline => t("stats.kind.timeline"),
+        ChartKind::Typical => t("stats.kind.typical"),
         ChartKind::Heatmap => t("stats.kind.heatmap"),
         ChartKind::Scatter => t("stats.kind.scatter"),
     }
@@ -269,8 +378,8 @@ pub enum ChartData {
     Across(Vec<Bar>),
     /// Bars along an ordered axis: numbers and time, drawn upright.
     Upright(Vec<Bar>),
-    /// Photos per weekday (Monday first) and hour.
-    Heatmap(Box<[[usize; 24]; 7]>),
+    /// Grids of cells: weekday × hour, months per year, or a calendar.
+    Heatmap(Heat),
     /// x, y pairs.
     Scatter(Vec<(f64, f64)>),
 }
@@ -278,7 +387,7 @@ impl ChartData {
     pub fn is_empty(&self) -> bool {
         match self {
             Self::Across(bars) | Self::Upright(bars) => bars.iter().all(|b| b.count == 0),
-            Self::Heatmap(cells) => cells.iter().flatten().all(|c| *c == 0),
+            Self::Heatmap(heat) => heat.is_empty(),
             Self::Scatter(points) => points.is_empty(),
         }
     }
@@ -420,8 +529,12 @@ pub struct Counted {
     pub unknown: usize,
     /// Photos whose equivalent comes from their camera's crop factor.
     pub by_factor: usize,
-    /// Why the chart shows automatic groups instead of the chosen ones.
+    /// Why the chart shows automatic groups, or a coarser step of time,
+    /// instead of the chosen ones.
     pub fallback: Option<Fallback>,
+    /// The step a timeline is drawn at: the one Automatic picked, or the
+    /// coarser one a step with too many bars gave way to.
+    pub step: Option<TimeStep>,
 }
 /// Why a chart's choice of groups could not be drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -434,6 +547,9 @@ pub enum Fallback {
     StepTooFine,
     /// Own edges, but none given yet.
     NoEdges,
+    /// A step of time that would give more bars than can be read: the
+    /// next coarser one is drawn (`Counted::step`).
+    Coarser,
 }
 pub fn count(spec: &ChartSpec, photos: &[Photo]) -> Counted {
     let (mut unknown, mut by_factor) = (0, 0);
@@ -446,8 +562,8 @@ pub fn count(spec: &ChartSpec, photos: &[Photo]) -> Counted {
             }
         }
     }
-    let (data, fallback) = compute_noted(spec, photos);
-    Counted { data, unknown, by_factor, fallback }
+    let (data, fallback, step) = compute_noted(spec, photos);
+    Counted { data, unknown, by_factor, fallback, step }
 }
 
 /// A chart's numbers alone, as the tests look at them.
@@ -455,7 +571,7 @@ pub fn count(spec: &ChartSpec, photos: &[Photo]) -> Counted {
 pub fn compute(spec: &ChartSpec, photos: &[Photo]) -> ChartData {
     compute_noted(spec, photos).0
 }
-fn compute_noted(spec: &ChartSpec, photos: &[Photo]) -> (ChartData, Option<Fallback>) {
+fn compute_noted(spec: &ChartSpec, photos: &[Photo]) -> (ChartData, Option<Fallback>, Option<TimeStep>) {
     let measured = |photo: &Photo| match spec.measure {
         Measure::Count => None,
         _ => number(photo, spec.counted_value_field()),
@@ -467,32 +583,19 @@ fn compute_noted(spec: &ChartSpec, photos: &[Photo]) -> (ChartData, Option<Fallb
                 .filter_map(|p| Some((number(p, spec.counted_field())?, number(p, spec.counted_value_field())?)))
                 .collect(),
         ),
-        ChartKind::Heatmap => {
-            let mut cells = Box::new([[0usize; 24]; 7]);
-            for photo in photos {
-                if let Some((date, hour)) = raw_value(photo, &spec.field).and_then(|raw| date_and_hour(&raw)) {
-                    if let Some(hour) = hour {
-                        cells[weekday(&date) as usize][hour as usize] += 1;
-                    }
-                }
-            }
-            ChartData::Heatmap(cells)
+        ChartKind::Heatmap => time::heat(spec, photos),
+        ChartKind::Timeline => {
+            let (data, step, fallback) = time::timeline(spec, photos, &measured);
+            return (data, fallback, step);
         }
-        ChartKind::Timeline => timeline(spec, photos, &measured),
-        ChartKind::Bars if field_kind(&spec.field) == Kind::Number => return numbers(spec, photos, &measured),
+        ChartKind::Typical => time::typical(spec, photos, &measured),
+        ChartKind::Bars if field_kind(&spec.field) == Kind::Number => {
+            let (data, fallback) = numbers(spec, photos, &measured);
+            return (data, fallback, None);
+        }
         ChartKind::Bars => categories(spec, photos, &measured),
     };
-    (data, None)
-}
-
-/// "2026:11:10 09:41:00" → ("2026-11-10", Some(9)).
-fn date_and_hour(raw: &str) -> Option<(String, Option<u32>)> {
-    let date = normalize_date(raw)?;
-    let hour = raw
-        .get(11..13)
-        .and_then(|h| h.parse::<u32>().ok())
-        .filter(|h| *h < 24);
-    Some((date, hour))
+    (data, None, None)
 }
 
 fn categories(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Option<f64>) -> ChartData {
@@ -697,118 +800,6 @@ pub fn number_label(field: &str, text: &str) -> String {
     }
 }
 
-/// Photos per hour, day, month, or year: whichever gives a readable number
-/// of bars for the span of dates. Empty steps in between are kept, so gaps
-/// in a trip show as gaps.
-fn timeline(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Option<f64>) -> ChartData {
-    let dated: Vec<(String, Option<u32>, Option<f64>)> = photos
-        .iter()
-        .filter_map(|p| {
-            let (date, hour) = date_and_hour(&raw_value(p, &spec.field)?)?;
-            Some((date, hour, measured(p)))
-        })
-        .collect();
-    if dated.is_empty() {
-        return ChartData::Upright(vec![]);
-    }
-    let first = dated.iter().map(|d| d.0.as_str()).min().unwrap_or_default().to_owned();
-    let last = dated.iter().map(|d| d.0.as_str()).max().unwrap_or_default().to_owned();
-    let days = day_number(&last) - day_number(&first) + 1;
-    let years = last[..4].parse::<i64>().unwrap_or(0) - first[..4].parse::<i64>().unwrap_or(0) + 1;
-    let months = years * 12;
-    let field = spec.field.as_str();
-    let mut bars = Vec::new();
-    if days <= 2 {
-        // Hours of a day or two.
-        let mut tallies: HashMap<(String, u32), Tally> = HashMap::new();
-        for (date, hour, m) in &dated {
-            tallies.entry((date.clone(), hour.unwrap_or(0))).or_default().add(*m);
-        }
-        let mut date = first.clone();
-        loop {
-            for hour in 0..24 {
-                let tally = tallies.remove(&(date.clone(), hour)).unwrap_or_default();
-                bars.push(Bar {
-                    label: if days > 1 { format!("{} {hour:02}:00", lang::date(&date)) } else { format!("{hour:02}:00") },
-                    value: tally.value(spec.measure),
-                    count: tally.count,
-                    rules: vec![],
-                    detail: None,
-                    edge: None,
-                });
-            }
-            if date >= last {
-                break;
-            }
-            date = crate::filters::shift_date(&date, 1);
-        }
-        trim_empty_ends(&mut bars);
-    } else if days <= 92 {
-        let mut tallies: HashMap<String, Tally> = HashMap::new();
-        for (date, _, m) in &dated {
-            tallies.entry(date.clone()).or_default().add(*m);
-        }
-        let mut date = first.clone();
-        loop {
-            let tally = tallies.remove(&date).unwrap_or_default();
-            bars.push(Bar {
-                label: lang::date(&date),
-                value: tally.value(spec.measure),
-                count: tally.count,
-                rules: vec![Rule::new(field, "on", vec![date.clone()])],
-                detail: None,
-                edge: None,
-            });
-            if date >= last {
-                break;
-            }
-            date = crate::filters::shift_date(&date, 1);
-        }
-    } else if months <= 72 {
-        let mut tallies: HashMap<String, Tally> = HashMap::new();
-        for (date, _, m) in &dated {
-            tallies.entry(date[..7].to_owned()).or_default().add(*m);
-        }
-        let (mut year, mut month) = (first[..4].parse::<u32>().unwrap_or(0), first[5..7].parse::<u32>().unwrap_or(1));
-        let end = &last[..7];
-        loop {
-            let key = format!("{year:04}-{month:02}");
-            let tally = tallies.remove(&key).unwrap_or_default();
-            let start = format!("{key}-01");
-            let finish = format!("{key}-{:02}", crate::filters::days_in_month(year, month));
-            bars.push(Bar {
-                label: month_label(year, month),
-                value: tally.value(spec.measure),
-                count: tally.count,
-                rules: vec![Rule::new(field, "between", vec![start, finish])],
-                detail: None,
-                edge: None,
-            });
-            if key.as_str() >= end {
-                break;
-            }
-            (year, month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
-        }
-    } else {
-        let mut tallies: HashMap<String, Tally> = HashMap::new();
-        for (date, _, m) in &dated {
-            tallies.entry(date[..4].to_owned()).or_default().add(*m);
-        }
-        for year in first[..4].parse::<u32>().unwrap_or(0)..=last[..4].parse::<u32>().unwrap_or(0) {
-            let key = format!("{year:04}");
-            let tally = tallies.remove(&key).unwrap_or_default();
-            bars.push(Bar {
-                label: key.clone(),
-                value: tally.value(spec.measure),
-                count: tally.count,
-                rules: vec![Rule::new(field, "between", vec![format!("{key}-01-01"), format!("{key}-12-31")])],
-                detail: None,
-                edge: None,
-            });
-        }
-    }
-    ChartData::Upright(bars)
-}
 fn trim_empty_ends(bars: &mut Vec<Bar>) {
     while bars.first().is_some_and(|b| b.count == 0) {
         bars.remove(0);
@@ -817,25 +808,6 @@ fn trim_empty_ends(bars: &mut Vec<Bar>) {
         bars.pop();
     }
 }
-fn day_number(date: &str) -> i64 {
-    let parts: Vec<i64> = date.split('-').filter_map(|p| p.parse().ok()).collect();
-    if parts.len() != 3 {
-        return 0;
-    }
-    // Days since a fixed point; only differences are used.
-    let (y, m, d) = (parts[0], parts[1], parts[2]);
-    let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
-}
-fn month_label(year: u32, month: u32) -> String {
-    let names = t("calendar.months");
-    let name = names.split_whitespace().nth(month as usize - 1).unwrap_or("?");
-    format!("{name} {year}")
-}
-
 /// A camera whose photos state no 35 mm equivalent: what the crop factor
 /// list shows for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -1276,13 +1248,204 @@ mod tests {
     }
 
     #[test]
+    fn a_timeline_takes_the_step_it_is_given() {
+        // 2025-12-29 and 2026-01-05 are Mondays.
+        let shots = [
+            shot("a.jpg", 0, &[("captured_at", "2025:12:29 10:00:00")]),
+            shot("b.jpg", 0, &[("captured_at", "2026:01:02 18:00:00")]),
+            shot("c.jpg", 0, &[("captured_at", "2026:01:05 09:00:00")]),
+            shot("d.jpg", 0, &[("captured_at", "2026:03:15 09:00:00")]),
+            shot("e.jpg", 0, &[]),
+        ];
+        let at = |every: TimeStep| ChartSpec { every, ..ChartSpec::new(ChartKind::Timeline, "captured_at") };
+        let drawn = |every: TimeStep| {
+            let counted = count(&at(every), &photos(&shots));
+            (bars(counted.data), counted.step, counted.fallback)
+        };
+
+        // Automatic: 77 days are drawn by day, and the chart says so.
+        let (days, step, fallback) = drawn(TimeStep::Automatic);
+        assert_eq!((days.len(), step, fallback), (77, Some(TimeStep::Day), None));
+        assert_eq!(drawn(TimeStep::Day).0, days);
+
+        // Weeks run Monday to Sunday, also across New Year; empty ones stay.
+        let (weeks, step, _) = drawn(TimeStep::Week);
+        assert_eq!(step, Some(TimeStep::Week));
+        assert_eq!(weeks.len(), 11);
+        assert_eq!(weeks.iter().map(|bar| bar.1).collect::<Vec<_>>(), [2., 1., 0., 0., 0., 0., 0., 0., 0., 0., 1.]);
+        assert_eq!(weeks[0].2, [Rule::new("captured_at", "between", vec!["2025-12-29".into(), "2026-01-04".into()])]);
+
+        let (months, ..) = drawn(TimeStep::Month);
+        assert_eq!(months.iter().map(|bar| bar.1).collect::<Vec<_>>(), [1., 2., 0., 1.]);
+        assert_eq!(months[1].2, [Rule::new("captured_at", "between", vec!["2026-01-01".into(), "2026-01-31".into()])]);
+        let (years, ..) = drawn(TimeStep::Year);
+        assert_eq!(years.iter().map(|bar| (bar.0.as_str(), bar.1)).collect::<Vec<_>>(), [("2025", 1.), ("2026", 3.)]);
+
+        // Every bar's rules select the photos it counted.
+        let dated = &shots[..4];
+        for every in [TimeStep::Day, TimeStep::Week, TimeStep::Month, TimeStep::Year] {
+            assert_bars_select_their_photos(&at(every), dated);
+        }
+
+        // Hours of 77 days are more bars than can be read: days are drawn, and the chart says so.
+        let (hours, step, fallback) = drawn(TimeStep::Hour);
+        assert_eq!((hours.len(), step, fallback), (77, Some(TimeStep::Day), Some(Fallback::Coarser)));
+        // Hours of a day: no rule says an hour, and the empty hours at the ends are left out.
+        let day = [shot("a.jpg", 0, &[("captured_at", "2026:06:01 10:00:00")]), shot("b.jpg", 0, &[("captured_at", "2026:06:01 13:00:00")])];
+        let counted = count(&at(TimeStep::Hour), &photos(&day));
+        assert_eq!((counted.step, counted.fallback), (Some(TimeStep::Hour), None));
+        let hours = bars(counted.data);
+        assert_eq!(hours.iter().map(|bar| bar.0.as_str()).collect::<Vec<_>>(), ["10:00", "11:00", "12:00", "13:00"]);
+        assert!(hours.iter().all(|bar| bar.2.is_empty()));
+        // Ten years by day give way twice: to weeks, then to months.
+        let decade = [shot("a.jpg", 0, &[("captured_at", "2016:01:01 10:00:00")]), shot("b.jpg", 0, &[("captured_at", "2025:12:31 10:00:00")])];
+        let counted = count(&at(TimeStep::Day), &photos(&decade));
+        assert_eq!((counted.step, counted.fallback), (Some(TimeStep::Month), Some(Fallback::Coarser)));
+        assert_eq!(bars(counted.data).len(), 120);
+    }
+
+    #[test]
+    fn a_typical_year_week_or_day_sums_over_all_years() {
+        // 2026-11-09 is a Monday, 2025-11-16 a Sunday.
+        let shots = [
+            shot("a.jpg", 0, &[("captured_at", "2026:11:09 07:30:00"), ("iso", "100")]),
+            shot("b.jpg", 0, &[("captured_at", "2025:11:16 07:10:00"), ("iso", "300")]),
+            shot("c.jpg", 0, &[("captured_at", "2024:06:03"), ("iso", "800")]),
+        ];
+        let of = |cycle: Cycle| ChartSpec { cycle, ..ChartSpec::new(ChartKind::Typical, "captured_at") };
+        let drawn = |spec: &ChartSpec| bars(compute(spec, &photos(&shots)));
+
+        // Every month keeps its bar; no rule says "every November".
+        let year = drawn(&of(Cycle::Year));
+        assert_eq!(year.len(), 12);
+        assert_eq!((year[5].0.as_str(), year[5].1, year[10].0.as_str(), year[10].1), ("Jun", 1., "Nov", 2.));
+        assert!(year.iter().all(|bar| bar.2.is_empty()));
+        let week = drawn(&of(Cycle::Week));
+        assert_eq!(week.iter().map(|bar| bar.1).collect::<Vec<_>>(), [2., 0., 0., 0., 0., 0., 1.]);
+        // A photo without a time of day has no hour.
+        let day = drawn(&of(Cycle::Day));
+        assert_eq!(day.len(), 24);
+        assert_eq!((day[7].0.as_str(), day[7].1, day.iter().map(|bar| bar.1).sum::<f64>()), ("07:00", 2., 2.));
+        // A measure per month.
+        let average = ChartSpec { measure: Measure::Average, value_field: "iso".into(), ..of(Cycle::Year) };
+        assert_eq!(drawn(&average)[10].1, 200.);
+
+        assert_eq!(of(Cycle::Week).title(), t("stats.typical.week"));
+        assert!(average.title().ends_with(t("stats.typical.year_by")));
+        assert!(of(Cycle::Day).is_valid() && !ChartSpec::new(ChartKind::Typical, "lens").is_valid());
+    }
+
+    #[test]
+    fn grids_of_years_count_months_and_days() {
+        let shots = [
+            shot("a.jpg", 0, &[("captured_at", "2012:12:31 07:30:00")]),
+            shot("b.jpg", 0, &[("captured_at", "2012:12:31 09:30:00")]),
+            shot("c.jpg", 0, &[("captured_at", "2012:01:01 09:30:00")]),
+            shot("d.jpg", 0, &[("captured_at", "2014:02:28 09:30:00")]),
+            shot("e.jpg", 0, &[("captured_at", "2014:03:01 09:30:00")]),
+            shot("f.jpg", 0, &[]),
+        ];
+        let photos = photos(&shots);
+        let laid = |layout: HeatLayout| {
+            let ChartData::Heatmap(heat) = compute(&ChartSpec { layout, ..ChartSpec::new(ChartKind::Heatmap, "captured_at") }, &photos) else {
+                panic!("a heatmap expected")
+            };
+            heat
+        };
+        // Every cell's rules select exactly the photos it counted, and every dated photo is in one cell.
+        let selects = |heat: &Heat| {
+            let mut selected = 0;
+            for cell in heat.grids.iter().flat_map(|grid| grid.cells.iter().flatten().flatten()) {
+                let rules = cell.span.rules("captured_at");
+                assert_eq!(rules.len(), 1, "{:?}", cell.span);
+                let matching = photos.iter().filter(|photo| rules[0].matches(photo, "2026-12-13")).count();
+                assert_eq!(matching, cell.count, "{:?}", cell.span);
+                selected += matching;
+            }
+            assert_eq!(selected, 5);
+        };
+
+        // A row of months per year, the latest first; a year without photos in between keeps its row.
+        let months = laid(HeatLayout::YearMonth);
+        assert_eq!(months.grids.iter().map(|grid| grid.title.as_str()).collect::<Vec<_>>(), ["2014", "2013", "2012"]);
+        assert_eq!(months.page, 12);
+        assert_eq!(months.grids[0].columns.len(), 12);
+        assert_eq!(months.grids[0].cells[0][1], Some(Cell { count: 1, span: Span::Month { year: 2014, month: 2 } }));
+        assert_eq!(Span::Month { year: 2012, month: 2 }.rules("captured_at"), [Rule::new("captured_at", "between", vec!["2012-02-01".into(), "2012-02-29".into()])]);
+        assert_eq!(months.most(), 2);
+        selects(&months);
+
+        // A calendar strip per year: weeks as columns, Monday at the top.
+        let calendar = laid(HeatLayout::Calendar);
+        assert_eq!(calendar.page, 2);
+        let leap = &calendar.grids[2];
+        // 2012 starts on a Sunday and has 366 days: 54 weeks.
+        assert_eq!((leap.title.as_str(), leap.rows.len(), leap.columns.len()), ("2012", 7, 54));
+        assert_eq!(leap.cells[0][0], None, "the Monday before 1 January");
+        assert_eq!(leap.cells[6][0], Some(Cell { count: 1, span: Span::Day { year: 2012, month: 1, day: 1 } }));
+        assert_eq!(leap.cells[0][53], Some(Cell { count: 2, span: Span::Day { year: 2012, month: 12, day: 31 } }));
+        assert_eq!(leap.cells[1][53], None, "the Tuesday after 31 December");
+        assert_eq!(leap.cells.iter().flatten().flatten().count(), 366);
+        // A month is named over the week its first day falls in: 1 February 2012 in the sixth.
+        assert_eq!((leap.columns[0].as_str(), leap.columns[4].as_str(), leap.columns[5].as_str()), ("Jan", "", "Feb"));
+        assert_eq!(calendar.grids[1].columns.len(), 53);
+        assert_eq!(Span::Day { year: 2014, month: 3, day: 1 }.rules("captured_at"), [Rule::new("captured_at", "on", vec!["2014-03-01".into()])]);
+        selects(&calendar);
+
+        // A clock set to 1960 does not make sixty rows: only the years with photos are listed.
+        let odd = [shot("a.jpg", 0, &[("captured_at", "1960:01:01 00:00:00")]), shot("b.jpg", 0, &[("captured_at", "2026:06:01 10:00:00")])];
+        let ChartData::Heatmap(heat) = compute(&ChartSpec { layout: HeatLayout::YearMonth, ..ChartSpec::new(ChartKind::Heatmap, "captured_at") }, &self::photos(&odd)) else {
+            panic!()
+        };
+        assert_eq!(heat.grids.iter().map(|grid| grid.title.as_str()).collect::<Vec<_>>(), ["2026", "1960"]);
+        // No dated photo: nothing to show.
+        let ChartData::Heatmap(heat) = compute(&ChartSpec { layout: HeatLayout::Calendar, ..ChartSpec::new(ChartKind::Heatmap, "captured_at") }, &self::photos(&shots[5..])) else {
+            panic!()
+        };
+        assert!(heat.is_empty());
+    }
+
+    #[test]
+    fn a_time_chart_keeps_only_the_settings_it_uses() {
+        // A step belongs to a timeline, a cycle to a typical chart, a layout to a heatmap.
+        let mut chart = ChartSpec { every: TimeStep::Week, cycle: Cycle::Day, layout: HeatLayout::Calendar, ..ChartSpec::new(ChartKind::Timeline, "captured_at") };
+        chart.normalize();
+        assert_eq!(chart, ChartSpec { every: TimeStep::Week, ..ChartSpec::new(ChartKind::Timeline, "captured_at") });
+        chart.kind = ChartKind::Heatmap;
+        chart.layout = HeatLayout::YearMonth;
+        chart.normalize();
+        assert_eq!(chart, ChartSpec { layout: HeatLayout::YearMonth, ..ChartSpec::new(ChartKind::Heatmap, "captured_at") });
+        assert_eq!(chart.title(), t("stats.chart.year_month"));
+
+        // Charts saved before there were steps and layouts load as they were, and are saved as before.
+        let old: ChartSpec = serde_json::from_value(serde_json::json!({"kind": "heatmap", "field": "captured_at"})).unwrap();
+        assert_eq!(old.layout, HeatLayout::WeekdayHour);
+        let old: ChartSpec = serde_json::from_value(serde_json::json!({"kind": "timeline", "field": "captured_at"})).unwrap();
+        assert_eq!(old.every, TimeStep::Automatic);
+        let saved = serde_json::to_value(&old).unwrap();
+        assert!(saved.get("every").is_none() && saved.get("cycle").is_none() && saved.get("layout").is_none());
+        // The new settings are saved by name.
+        let typical = ChartSpec { cycle: Cycle::Week, ..ChartSpec::new(ChartKind::Typical, "captured_at") };
+        let saved = serde_json::to_value(&typical).unwrap();
+        assert_eq!((saved["kind"].as_str(), saved["cycle"].as_str()), (Some("typical"), Some("week")));
+        assert_eq!(serde_json::from_value::<ChartSpec>(saved).unwrap(), typical);
+        let calendar = ChartSpec { layout: HeatLayout::Calendar, ..ChartSpec::new(ChartKind::Heatmap, "captured_at") };
+        assert_eq!(serde_json::to_value(&calendar).unwrap()["layout"], "calendar");
+        assert_eq!(serde_json::to_value(ChartSpec { every: TimeStep::Month, ..ChartSpec::new(ChartKind::Timeline, "captured_at") }).unwrap()["every"], "month");
+        assert_eq!(kinds_for("captured_at"), [ChartKind::Timeline, ChartKind::Typical, ChartKind::Heatmap]);
+    }
+
+    #[test]
     fn the_heatmap_counts_weekday_and_hour() {
         // 2026-11-09 is a Monday.
         let shots = [shot("a.jpg", 0, &[("captured_at", "2026:11:09 07:30:00")])];
-        let ChartData::Heatmap(cells) = compute(&ChartSpec::new(ChartKind::Heatmap, "captured_at"), &photos(&shots)) else {
+        let ChartData::Heatmap(heat) = compute(&ChartSpec::new(ChartKind::Heatmap, "captured_at"), &photos(&shots)) else {
             panic!()
         };
-        assert_eq!(cells[0][7], 1);
+        assert_eq!((heat.grids.len(), heat.page), (1, 1));
+        assert_eq!(heat.grids[0].cells[0][7], Some(Cell { count: 1, span: Span::Hour { weekday: 0, hour: 7 } }));
+        assert!(Span::Hour { weekday: 0, hour: 7 }.rules("captured_at").is_empty(), "no rule says a weekday's hour");
+        assert_eq!((heat.most(), heat.is_empty()), (1, false));
     }
 
     #[test]

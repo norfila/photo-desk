@@ -5329,6 +5329,39 @@ impl PhotoApp {
                         self.show_folder_view(FolderView::Statistics);
                         self.open_crop_factors(self.canvas_rect.left_top() + egui::vec2(280., 318.));
                     }
+                    62..=64 => {
+                        // The time charts, over dates spread across three
+                        // years: a timeline and a typical year (62), the
+                        // grids of years (63), the editor on a grid (64).
+                        // Isolated settings; no files change.
+                        use crate::charts::{ChartKind, ChartSpec, Cycle, HeatLayout};
+                        self.dialogs = Dialogs::default();
+                        // The scene before left its editor open.
+                        self.close_stats_panels();
+                        self.set_filter(PhotoFilter::default());
+                        self.browser();
+                        self.capture_sample_metadata();
+                        for (i, path) in self.paths.clone().iter().enumerate() {
+                            let date = format!("{}:{:02}:{:02} {:02}:15:00", 2024 + i / 5, (i * 5) % 12 + 1, 3 + i * 2, 7 + (i * 3) % 14);
+                            self.metadata.entry(path.clone()).or_default().insert("captured_at".into(), date);
+                        }
+                        let dates = |kind: ChartKind| ChartSpec::new(kind, "captured_at");
+                        let grid = |layout: HeatLayout| ChartSpec { layout, ..dates(ChartKind::Heatmap) };
+                        self.settings.preferences.charts = Some(match mode {
+                            62 => vec![
+                                dates(ChartKind::Timeline),
+                                dates(ChartKind::Typical),
+                                ChartSpec { cycle: Cycle::Week, ..dates(ChartKind::Typical) },
+                                ChartSpec { cycle: Cycle::Day, ..dates(ChartKind::Typical) },
+                            ],
+                            63 => vec![grid(HeatLayout::YearMonth), grid(HeatLayout::Calendar)],
+                            _ => vec![grid(HeatLayout::WeekdayHour), grid(HeatLayout::YearMonth)],
+                        });
+                        self.show_folder_view(FolderView::Statistics);
+                        if mode == 64 {
+                            self.open_chart_editor(0, false);
+                        }
+                    }
                     61 => {
                         // The chart editor beside its card, on edges of the
                         // user's own. Isolated settings; no files change.
@@ -5437,7 +5470,7 @@ impl PhotoApp {
                 2 | 3 | 10 => 1700,
                 // The metadata index feeds the search, the slider and the calendar.
                 17 | 19 | 21 | 24 | 25 | 26 | 36 | 41..=50 => 1200,
-                27..=30 | 33 | 59..=61 => 1500,
+                27..=30 | 33 | 59..=64 => 1500,
                 // Street tiles come over the internet.
                 31 => 6000,
                 _ => 350,
@@ -5520,6 +5553,9 @@ impl PhotoApp {
                     "map-place",
                     "statistics-crop",
                     "statistics-editor",
+                    "statistics-time",
+                    "statistics-grids",
+                    "statistics-grid-editor",
                 ];
                 let mode = modes[cap.step - photos];
                 cap.records.push(serde_json::json!({"mode":mode,"ok":true,"focused":self.focused,"fullscreen":self.fullscreen,"show_ribbon":self.settings.preferences.show_ribbon,"island":self.chrome_rect.map(|r|[r.left(),r.top(),r.width(),r.height()]),"canvas":[self.canvas_rect.left(),self.canvas_rect.top(),self.canvas_rect.width(),self.canvas_rect.height()]}));

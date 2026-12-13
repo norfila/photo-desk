@@ -123,6 +123,9 @@ empty = "None of these photos has this value."
 edit = "Change chart"
 remove = "Remove chart"
 click_to_filter = "Click to filter to these photos"
+# The arrows of a grid with more years than its card shows.
+earlier = "Earlier years"
+later = "Later years"
 # After a click on a bar: "Lens is “FE 85mm F1.4 GM” · 37 of 412"
 filtered = "Filter: {rule} · {count}"
 # The bar that sums up the rarest values: "Other (14)"
@@ -136,6 +139,8 @@ title = "Count:"
 [stats.chart]
 timeline = "Photos over time"
 heatmap = "When photos are taken"
+year_month = "Photos by year and month"
+calendar = "Calendar of photos"
 # "Aperture by Focal length"
 scatter = "{y} by {x}"
 # "Average ISO by Lens"
@@ -149,8 +154,9 @@ maximum = "Highest"
 
 [stats.kind]
 bars = "Bars"
-timeline = "Timeline"
-heatmap = "Weekday × hour"
+timeline = "Over time"
+typical = "Typical"
+heatmap = "Heatmap"
 scatter = "Against another number"
 
 # The chart editor: a panel beside the card, whose choices apply at once.
@@ -158,6 +164,10 @@ scatter = "Against another number"
 field = "Show"
 unit = "Unit"
 kind = "As"
+step = "Step"
+# What a typical chart shows: a year, a week or a day.
+cycle = "Period"
+layout = "Layout"
 against = "Against"
 groups = "Groups"
 measure = "Bar height"
@@ -183,6 +193,46 @@ too_many = "Too many values for a bar each: automatic groups shown"
 no_step = "Enter the width of a step: automatic groups shown"
 step_fine = "This step gives too many bars: automatic groups shown"
 no_edges = "Enter the edges: automatic groups shown"
+# "Too many bars by day: shown by week"
+coarser = "Too many bars {chosen}: shown {shown}"
+
+# The step of a timeline: what one bar covers.
+[stats.step]
+automatic = "Auto"
+year = "Year"
+month = "Month"
+week = "Week"
+day = "Day"
+hour = "Hour"
+
+[stats.by]
+year = "by year"
+month = "by month"
+week = "by week"
+day = "by day"
+hour = "by hour"
+
+# A typical year, week or day: the photos of all years summed by month,
+# by weekday or by hour. The "_by" texts end "Average ISO by …".
+[stats.typical]
+year = "Typical year"
+week = "Typical week"
+day = "Typical day"
+year_by = "month of the year"
+week_by = "day of the week"
+day_by = "hour of the day"
+year_hint = "The months of the year, summed over all years"
+week_hint = "The days of the week, summed over all weeks"
+day_hint = "The hours of the day, summed over all days"
+
+# How a heatmap lays out its cells.
+[stats.layout]
+year_month = "Year × month"
+year_month_hint = "A row per year, a cell per month. Click a month to filter to it."
+calendar = "Calendar"
+calendar_hint = "A strip per year, a cell per day. Click a day to filter to it."
+weekday_hour = "Weekday × hour"
+weekday_hour_hint = "When photos are taken: the days of the week by the hours of the day"
 
 # The groups of a number chart. A group runs from its lower edge up to,
 # but not including, the next one.

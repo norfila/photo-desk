@@ -1655,6 +1655,161 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     assert_eq!(app.chart_editor_state(), None);
 }
 
+/// A timeline's step is chosen in its card's header; a cell of a grid of
+/// years filters to its month, and the next cell replaces it; the editor
+/// offers the step, the typical charts and the layouts.
+#[test]
+fn time_charts_take_a_step_and_grid_cells_filter() {
+    use crate::charts::{ChartKind, ChartSpec, Cycle, HeatLayout, TimeStep};
+    let mut app = indexed_folder();
+    // Three years: a photo each in 2024, 2025 and 2026.
+    app.metadata.get_mut(Path::new("b.jpg")).unwrap().insert("captured_at".into(), "2024:06:01 12:00:00".into());
+    let months = ChartSpec { layout: HeatLayout::YearMonth, ..ChartSpec::new(ChartKind::Heatmap, "captured_at") };
+    app.settings.preferences.charts = Some(vec![ChartSpec::new(ChartKind::Timeline, "captured_at"), months]);
+    frame(&mut app, 1280., 0., vec![]);
+    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    let shown = frame(&mut app, 1280., 0.2, vec![]);
+    // June 2024 to November 2026: Automatic draws months, and says so.
+    let step = find_text(&shown, "Auto · Month").expect("the step in the card's header");
+    assert!(app.chart_cards()[0].contains(step.center()));
+    click(&mut app, 1280., step.center(), 0.3);
+    let shown = frame(&mut app, 1280., 0.9, vec![]);
+    click(&mut app, 1280., find_text(&shown, "Year").expect("the list of steps").center(), 1.);
+    assert_eq!(app.charts()[0].every, TimeStep::Year);
+    let shown = frame(&mut app, 1280., 1.6, vec![]);
+    assert!(find_text(&shown, "Auto · Month").is_none());
+    let timeline = app.chart_cards()[0];
+    assert!(find_texts(&shown, "2025").into_iter().any(|found| timeline.contains(found.center())), "a bar per year");
+
+    // The grid: a row per year, the latest first. A cell is found under
+    // its month and beside its year.
+    let grid = app.chart_cards()[1];
+    let cell = |shown: &FullOutput, year: &str, month: &str| {
+        let within = |text: &str| find_texts(shown, text).into_iter().find(|found| grid.contains(found.center())).unwrap_or_else(|| panic!("{text} in the grid"));
+        egui::pos2(within(month).center().x, within(year).center().y)
+    };
+    let (later, earlier) = (cell(&shown, "2026", "Jan").y, cell(&shown, "2025", "Jan").y);
+    assert!(later < earlier, "the latest year on top");
+    let at = cell(&shown, "2025", "Jan");
+    click(&mut app, 1280., at, 1.7);
+    assert_eq!(app.filter.rules, [rule("captured_at", "between", &["2025-01-01", "2025-01-31"])]);
+    assert_eq!(names(&app.visible), ["c.jpg"]);
+    // An empty cell is not clicked: December 2025 has no photo.
+    let shown = frame(&mut app, 1280., 2.3, vec![]);
+    click(&mut app, 1280., find_text(&shown, "Whole folder · 3").expect("the scope").center(), 2.4);
+    let shown = frame(&mut app, 1280., 3., vec![]);
+    let at = cell(&shown, "2025", "Dec");
+    click(&mut app, 1280., at, 3.1);
+    assert_eq!(app.filter.rules, [rule("captured_at", "between", &["2025-01-01", "2025-01-31"])]);
+    // Another month replaces the first.
+    let shown = frame(&mut app, 1280., 3.7, vec![]);
+    let at = cell(&shown, "2026", "Nov");
+    click(&mut app, 1280., at, 3.8);
+    assert_eq!(app.filter.rules, [rule("captured_at", "between", &["2026-11-01", "2026-11-30"])]);
+    assert_eq!(names(&app.visible), ["a.jpg"]);
+
+    // The editor of the grid: its layouts, and the other ways to draw dates.
+    let shown = frame(&mut app, 1280., 4.4, vec![]);
+    click(&mut app, 1280., find_text(&shown, "Whole folder · 3").unwrap().center(), 4.5);
+    frame(&mut app, 1280., 5.1, vec![]);
+    let card = app.chart_cards()[1];
+    click(&mut app, 1280., egui::pos2(card.right() - 14. - 28. - 2. - 14., card.top() + 12. + 14.), 5.2);
+    let shown = frame(&mut app, 1280., 5.8, vec![]);
+    assert!(find_text(&shown, "Layout").is_some() && find_text(&shown, "Bar height").is_none());
+    // No row is wider than the panel.
+    let width = |app: &PhotoApp| app.chart_editor_state().and_then(|(_, rect)| rect).expect("the panel").width();
+    let narrow = width(&app);
+    click(&mut app, 1280., find_text(&shown, "Calendar").expect("the layouts").center(), 5.9);
+    assert_eq!(app.charts()[1].layout, HeatLayout::Calendar);
+    let shown = frame(&mut app, 1280., 6.5, vec![]);
+    assert!(find_text(&shown, "Calendar of photos").is_some());
+    click(&mut app, 1280., find_text(&shown, "Typical").expect("the ways to draw dates").center(), 6.6);
+    assert_eq!((app.charts()[1].kind, app.charts()[1].layout), (ChartKind::Typical, HeatLayout::WeekdayHour));
+    let shown = frame(&mut app, 1280., 7.2, vec![]);
+    assert!(find_text(&shown, "Typical year").is_some() && find_text(&shown, "Bar height").is_some());
+    assert_eq!(width(&app), narrow);
+    click(&mut app, 1280., find_text(&shown, "Week").expect("year, week or day").center(), 7.3);
+    assert_eq!(app.charts()[1].cycle, Cycle::Week);
+    let shown = frame(&mut app, 1280., 7.9, vec![]);
+    assert!(find_text(&shown, "Typical week").is_some());
+    click(&mut app, 1280., find_text(&shown, "Over time").unwrap().center(), 8.);
+    assert_eq!((app.charts()[1].kind, app.charts()[1].cycle), (ChartKind::Timeline, Cycle::Year));
+    let shown = frame(&mut app, 1280., 8.6, vec![]);
+    assert!(find_text(&shown, "Step").is_some());
+    assert_eq!(width(&app), narrow);
+    // The step in the editor and the one in the card's header are one
+    // setting, shown by the same list: both name what Automatic picked.
+    let panel = app.chart_editor_state().and_then(|(_, rect)| rect).unwrap();
+    let steps = find_texts(&shown, "Auto · Month");
+    assert_eq!(steps.len(), 2, "in the card's header and in the editor");
+    let field = steps.into_iter().find(|found| panel.contains(found.center())).expect("the step in the editor");
+    click(&mut app, 1280., field.center(), 8.7);
+    let shown = frame(&mut app, 1280., 9.3, vec![]);
+    click(&mut app, 1280., find_text(&shown, "Hour").expect("the list of steps").center(), 9.4);
+    assert_eq!(app.charts()[1].every, TimeStep::Hour);
+    let shown = frame(&mut app, 1280., 10., vec![]);
+    assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(1), "a pick in the list is not a click elsewhere");
+    // Hours over two years are too many bars: the card says what it shows.
+    assert!(find_text(&shown, "Too many bars by hour: shown by week").is_some());
+    assert!(find_text(&shown, "Period").is_none());
+    press(&mut app, egui::Key::Escape, Modifiers::NONE, 10.2);
+    frame(&mut app, 1280., 10.4, vec![]);
+    assert_eq!(app.chart_editor_state(), None);
+
+    // A calendar shows two years at once, the latest first; the arrows in
+    // the card's header reach the earlier ones and come back.
+    let calendar = ChartSpec { layout: HeatLayout::Calendar, ..ChartSpec::new(ChartKind::Heatmap, "captured_at") };
+    app.settings.preferences.charts = Some(vec![ChartSpec::new(ChartKind::Timeline, "captured_at"), calendar]);
+    frame(&mut app, 1280., 11., vec![]);
+    let shown = frame(&mut app, 1280., 11.6, vec![]);
+    let card = app.chart_cards()[1];
+    let years = |shown: &FullOutput| ["2026", "2025", "2024"].map(|year| find_texts(shown, year).into_iter().any(|found| card.contains(found.center())));
+    assert_eq!(years(&shown), [true, true, false]);
+    // From the right: the bin, the pencil, the later years, the earlier years.
+    let arrow = |back: f32| egui::pos2(card.right() - 14. - 14. - 30. - 4. - back, card.top() + 12. + 14.);
+    let (later, earlier) = (arrow(30.), arrow(60.));
+    click(&mut app, 1280., later, 11.7);
+    let shown = frame(&mut app, 1280., 12.3, vec![]);
+    assert_eq!(years(&shown), [true, true, false], "nothing later than the latest");
+    click(&mut app, 1280., earlier, 12.4);
+    let shown = frame(&mut app, 1280., 13., vec![]);
+    assert_eq!(years(&shown), [false, true, true]);
+    click(&mut app, 1280., earlier, 13.1);
+    let shown = frame(&mut app, 1280., 13.7, vec![]);
+    assert_eq!(years(&shown), [false, true, true], "nothing earlier than the first");
+    click(&mut app, 1280., later, 13.8);
+    let shown = frame(&mut app, 1280., 14.4, vec![]);
+    assert_eq!(years(&shown), [true, true, false]);
+}
+
+/// A timeline that measures the focal length has the unit switch and the
+/// step in its header: in a narrow card the step is left to the editor, so
+/// that nothing is pushed out of the card.
+#[test]
+fn a_narrow_cards_header_keeps_its_controls_inside() {
+    use crate::charts::{ChartKind, ChartSpec, Measure};
+    let mut app = indexed_folder();
+    let chart = ChartSpec { measure: Measure::Average, value_field: "focal_length".into(), ..ChartSpec::new(ChartKind::Timeline, "captured_at") };
+    app.settings.preferences.charts = Some(vec![chart, ChartSpec::new(ChartKind::Timeline, "captured_at")]);
+    frame(&mut app, 1280., 0., vec![]);
+    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    for (width, time) in [(700., 0.3), (900., 1.), (1100., 1.7), (1280., 2.4), (1900., 3.1)] {
+        frame(&mut app, width, time, vec![]);
+        let shown = frame(&mut app, width, time + 0.3, vec![]);
+        let card = app.chart_cards()[0];
+        let unit = find_text(&shown, "35 mm equivalent").expect("the unit switch");
+        assert!(card.shrink(10.).contains_rect(unit), "{width}: {unit:?} in {card:?}");
+        let steps: Vec<Rect> = find_texts(&shown, "Auto · Month").into_iter().filter(|found| card.contains(found.center())).collect();
+        for step in &steps {
+            assert!(card.shrink(10.).contains_rect(*step), "{width}: {step:?} in {card:?}");
+        }
+        // Where the step is shown too, the title still has room beside the two.
+        if !steps.is_empty() {
+            assert!(unit.left() - card.left() > 90., "{width}: the title's room, {unit:?} in {card:?}");
+        }
+    }
+}
+
 /// A field with many values is grouped by its own scale (ISO in full
 /// stops). A click on a group filters from its lower edge up to, but not
 /// including, the next: two rules, and the next click replaces both.
