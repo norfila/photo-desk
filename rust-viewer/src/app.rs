@@ -5182,7 +5182,7 @@ impl PhotoApp {
                             self.select(photo.clone());
                         }
                         if mode == 50 {
-                            let keyword = vec!["Bauwerk".to_owned()];
+                            let keyword = vec!["Building".to_owned()];
                             let below = self.kw.list.count_below(&keyword);
                             self.kw.confirm = Some(keyword_panel::Confirm::Delete { keyword, photos: 3, below });
                         }

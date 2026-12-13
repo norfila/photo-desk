@@ -1313,12 +1313,12 @@ impl PhotoApp {
     /// Sample keywords for the screenshots, where photo files are not read.
     pub(super) fn capture_sample_keywords(&mut self) {
         let sample = [
-            &["Bauwerk", "Bauwerk/Leuchtturm"][..],
-            &["Bauwerk", "Bauwerk/Scheune", "Küste"],
-            &["Küste", "Küste/Steilküste"],
-            &["Bauwerk", "Bauwerk/Mühle", "Abendlicht"],
+            &["Building", "Building/Lighthouse"][..],
+            &["Building", "Building/Barn", "Coast"],
+            &["Coast", "Coast/Cliffs"],
+            &["Building", "Building/Church", "Evening light"],
             &[],
-            &["Küste"],
+            &["Coast"],
         ];
         for (index, path) in self.paths.clone().iter().enumerate() {
             let mut set = KeywordSet::default();
@@ -1328,7 +1328,7 @@ impl PhotoApp {
             self.kw.list.absorb(&set);
             self.kw.photos.insert(path.clone(), set);
         }
-        for keyword in ["Bauwerk/Brücke", "Natur/Wald/Buche", "Natur/See"] {
+        for keyword in ["Building/Bridge", "Nature/Forest/Birch", "Nature/Lake"] {
             self.kw.list.add(&keyword.split('/').map(str::to_owned).collect::<Vec<_>>());
         }
         self.kw.counts_dirty = true;

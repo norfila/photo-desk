@@ -4,12 +4,18 @@ A native Windows photo viewer written in Rust, for browsing a shoot quickly and
 culling it the way Lightroom Classic does. Ratings and flags are saved with the
 photos as Lightroom saves them; image data is never changed.
 
-![Folder view with a photo, its information panel and the filmstrip](docs/screenshots/main.png)
+![Folder tree, a photo with its information panel, and the filmstrip with keywords and ratings](docs/screenshots/main.png)
 
 <p>
   <img src="docs/screenshots/compare.png" width="49%" alt="Compare view with two photos side by side">
-  <img src="docs/screenshots/map.png" width="49%" alt="Map view with the photos' positions joined as a route">
+  <img src="docs/screenshots/map.png" width="49%" alt="Map view with the photos' places joined as a route whose arrows show its direction, and the places listed beside it">
 </p>
+<p>
+  <img src="docs/screenshots/keywords.png" width="49%" alt="Thumbnail grid with each photo's keywords under it, and the keyword tree beside it">
+  <img src="docs/screenshots/filters.png" width="49%" alt="Filter search suggesting metadata fields and values as you type">
+</p>
+
+The screenshots show made-up example pictures.
 
 ## Features
 
