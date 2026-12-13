@@ -393,13 +393,26 @@ charts switches between **Filtered photos** and **Whole folder**, each with its
 number of photos. It starts with six charts: photos over time, lenses, focal lengths, ratings,
 ISO, and when photos are taken (weekday × hour).
 
-- **Add chart** makes your own: choose the field to **Show** (camera, lens, ISO, focal
-  length, aperture, shutter speed, rating, flag, file type, keywords, city, and the
-  other metadata fields) and how to draw it. Text fields become bars; numbers become
+- **Add chart** puts a new chart at the end and opens its editor; the **pencil** on a
+  chart opens the editor for that one. The editor stands beside its chart, and every
+  choice changes the chart at once: there is nothing to save. The tick, **Esc** or a
+  click elsewhere closes it; the bin removes the chart.
+- In the editor, choose the field to **Show** (camera, lens, ISO, focal length,
+  aperture, shutter speed, rating, flag, file type, keywords, city, and the other
+  metadata fields) and how to draw it (**As**). Text fields become bars; numbers become
   groups, or dots **against** another number (aperture against focal length); the
   capture date becomes a timeline (by hour, day, month, or year as the dates span) or
-  a weekday × hour grid.
-- **Groups of numbers** follow the scale photographers use: focal lengths in classes
+  a weekday × hour grid. **Name** gives the chart a title of your own.
+- **Groups** in the editor says how a chart of numbers forms its bars. **Automatic**
+  is described next. **Each value** gives every value its own bar, for a few prime
+  lenses or a phone. **Even steps** takes the width of a step (10 for 10 mm).
+  **Own** takes the edges you type, starting from the automatic ones: `24, 35, 70,
+  200`; shutter speeds as `1/250, 1/60, 1`. Separate edges with commas, semicolons or
+  spaces; where the decimal mark is a comma, `1,4; 2; 2,8`. Photos under the first
+  edge and from the last edge up get bars of their own. A choice that cannot be drawn
+  (no width yet, or more than 120 bars) shows the automatic groups, and the line under
+  the chart says so.
+- **Automatic groups** follow the scale photographers use: focal lengths in classes
   (16, 24, 35, 50, 85, 135, 200, 400, 600 mm), ISO and aperture in full stops, shutter
   speeds in steps of two stops. Other number fields, such as the width, get a bar per
   value while there are few and round steps otherwise. A group runs from its lower
@@ -408,8 +421,8 @@ ISO, and when photos are taken (weekday × hour).
   shows. A narrow chart names the edges between the bars instead of each group; point
   at a bar to read its range.
 - **Focal length** is counted as **35 mm equivalent**, so a phone and a full-frame
-  camera stand on one scale; **As recorded** in the chart's header shows the lens's real
-  focal length instead. Where a file does not state its equivalent, the line under the
+  camera stand on one scale; **As recorded** in the chart's header, or **Unit** in the
+  editor, shows the lens's real focal length instead. Where a file does not state its equivalent, the line under the
   chart says how many photos are left out. **Set crop factor…** lists those cameras:
   enter each camera's crop factor (1.5), or what its lens equals (28 mm), and its photos
   join the chart. Where the files state the sensor's size, the list offers the factor

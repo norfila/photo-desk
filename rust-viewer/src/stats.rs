@@ -4,14 +4,31 @@
 //! straight to the photos behind it.
 
 use super::*;
-use crate::charts::{self, Bar, CameraGap, ChartData, ChartKind, ChartSpec, Counted, Measure};
-use crate::filters::{Rule, add_value_rule, field_label, takes_list};
+use crate::charts::{self, Bar, CameraGap, ChartData, ChartKind, ChartSpec, Counted, Fallback, Groups, Measure};
+use crate::filters::{Rule, add_value_rule, field_label, parse_number, takes_list};
 
 const CARD_HEIGHT: f32 = 270.;
 const GAP: f32 = 14.;
 /// The line under a chart that says what it left out.
 const NOTE_HEIGHT: f32 = 20.;
 const CROP_WIDTH: f32 = 560.;
+const EDITOR_WIDTH: f32 = 440.;
+/// The column of the editor's row names.
+const EDITOR_LABEL: f32 = 86.;
+
+/// The chart editor, open beside the card it changes.
+struct EditorUi {
+    index: usize,
+    /// Where the card is this frame: it moves as the page scrolls.
+    card: Option<Rect>,
+    rect: Option<Rect>,
+    /// Bring the card into view before anything else.
+    reveal: bool,
+    /// The edges and the step width as typed; the chart holds the numbers.
+    edges: String,
+    step: String,
+    changed: bool,
+}
 
 /// The list of cameras without a 35 mm equivalent, open over the page.
 struct CropUi {
@@ -30,8 +47,10 @@ pub(super) struct StatsUi {
     /// Every photo in the folder, instead of those the filter shows.
     pub whole_folder: bool,
     /// The chart being edited: its place (none for a new chart) and draft.
-    editor: Option<(Option<usize>, ChartSpec)>,
+    editor: Option<EditorUi>,
     crop: Option<CropUi>,
+    /// Where each chart's card was drawn in the last frame.
+    cards: Vec<Rect>,
     cache: Option<(u64, Instant, Vec<Counted>)>,
 }
 
@@ -93,6 +112,7 @@ impl PhotoApp {
 
     /// Opens the list of cameras without a 35 mm equivalent below `anchor`.
     pub(super) fn open_crop_factors(&mut self, anchor: Pos2) {
+        self.close_stats_panels();
         self.stats.crop = Some(CropUi {
             anchor,
             cameras: Vec::new(),
@@ -157,7 +177,9 @@ impl PhotoApp {
                     {
                         action = Some(StatsAction::Defaults);
                     }
-                    if bar_chip(ui, "stats-add", Some(IslandIcon::Plus), t("stats.add"), false, false, 140.).clicked() {
+                    if charts.len() < charts::MAX_CHARTS
+                        && bar_chip(ui, "stats-add", Some(IslandIcon::Plus), t("stats.add"), false, false, 140.).clicked()
+                    {
                         action = Some(StatsAction::Add);
                     }
                 });
@@ -167,13 +189,26 @@ impl PhotoApp {
                 let width = ui.available_width();
                 let columns = if width >= 1250. { 3 } else if width >= 760. { 2 } else { 1 };
                 let card_width = (width - GAP * (columns as f32 - 1.)) / columns as f32;
+                self.stats.cards.clear();
                 for (row, specs) in charts.chunks(columns).enumerate() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = GAP;
                         for (column, spec) in specs.iter().enumerate() {
                             let index = row * columns + column;
                             let (rect, _) = ui.allocate_exact_size(egui::vec2(card_width, CARD_HEIGHT), Sense::hover());
-                            if let Some(chosen) = self.chart_card(ui, rect, index, spec, &data[index]) {
+                            self.stats.cards.push(rect);
+                            // The card being edited tells its editor where it is.
+                            let editing = match self.stats.editor.as_mut().filter(|editor| editor.index == index) {
+                                Some(editor) => {
+                                    editor.card = Some(rect);
+                                    if std::mem::take(&mut editor.reveal) {
+                                        ui.scroll_to_rect(rect, Some(Align::Center));
+                                    }
+                                    true
+                                }
+                                None => false,
+                            };
+                            if let Some(chosen) = self.chart_card(ui, rect, index, spec, &data[index], editing) {
                                 action = Some(chosen);
                             }
                         }
@@ -187,12 +222,20 @@ impl PhotoApp {
         });
         match action {
             Some(StatsAction::Add) => {
-                self.stats.editor = Some((None, ChartSpec::new(ChartKind::Bars, "camera")));
+                // A new chart is a card like the others, with its editor open.
+                let mut charts = charts;
+                charts.push(ChartSpec::new(ChartKind::Bars, "camera"));
+                let index = charts.len() - 1;
+                self.set_charts(charts);
+                self.open_chart_editor(index, true);
             }
-            Some(StatsAction::Edit(index)) => {
-                self.stats.editor = charts.get(index).cloned().map(|spec| (Some(index), spec));
+            // The pencil of the chart being edited closes its editor.
+            Some(StatsAction::Edit(index)) if self.stats.editor.as_ref().is_some_and(|editor| editor.index == index) => {
+                self.close_stats_panels();
             }
+            Some(StatsAction::Edit(index)) => self.open_chart_editor(index, false),
             Some(StatsAction::Remove(index)) => {
+                self.close_stats_panels();
                 let mut charts = charts;
                 if index < charts.len() {
                     charts.remove(index);
@@ -200,6 +243,7 @@ impl PhotoApp {
                 }
             }
             Some(StatsAction::Defaults) => {
+                self.close_stats_panels();
                 self.settings.preferences.charts = None;
                 self.stats.cache = None;
                 self.save_settings();
@@ -219,10 +263,13 @@ impl PhotoApp {
         self.crop_factor_list(ui.ctx());
     }
 
-    fn chart_card(&self, ui: &mut egui::Ui, rect: Rect, index: usize, spec: &ChartSpec, counted: &Counted) -> Option<StatsAction> {
+    fn chart_card(&self, ui: &mut egui::Ui, rect: Rect, index: usize, spec: &ChartSpec, counted: &Counted, editing: bool) -> Option<StatsAction> {
         let data = &counted.data;
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 8., pal().raised);
+        if editing {
+            painter.rect_stroke(rect, 8., Stroke::new(1.5_f32, pal().accent), egui::StrokeKind::Inside);
+        }
         let inner = rect.shrink2(egui::vec2(14., 12.));
         let mut action = None;
         // The controls first, from the right; the title gets the room they leave.
@@ -234,7 +281,7 @@ impl PhotoApp {
             if island_icon(ui, &format!("stats-remove-{index}"), IslandIcon::Trash, t("stats.remove"), true, false).clicked() {
                 action = Some(StatsAction::Remove(index));
             }
-            if island_icon(ui, &format!("stats-edit-{index}"), IslandIcon::Pencil, t("stats.edit"), true, false).clicked() {
+            if island_icon(ui, &format!("stats-edit-{index}"), IslandIcon::Pencil, t("stats.edit"), true, editing).clicked() {
                 action = Some(StatsAction::Edit(index));
             }
             // A focal length chart: on the 35 mm scale, or as the files record it.
@@ -256,11 +303,20 @@ impl PhotoApp {
             .add(egui::Label::new(RichText::new(spec.title()).size(13.).strong()).truncate())
             .on_hover_text(spec.title());
         let mut body = Rect::from_min_max(inner.min + egui::vec2(0., 36.), inner.max);
-        // What the chart could not put on the 35 mm scale, and the way to fix it.
-        if counted.unknown + counted.by_factor > 0 {
+        // What the chart could not draw as asked or put on the 35 mm scale,
+        // and the way to fix the latter.
+        let equivalents = counted.unknown + counted.by_factor > 0;
+        if equivalents || counted.fallback.is_some() {
             let line = Rect::from_min_max(egui::pos2(body.left(), body.bottom() - NOTE_HEIGHT + 4.), body.max);
             body.max.y -= NOTE_HEIGHT;
             let mut parts = Vec::new();
+            match counted.fallback {
+                Some(Fallback::TooManyValues) => parts.push(t("stats.fallback.too_many").to_owned()),
+                Some(Fallback::NoStep) => parts.push(t("stats.fallback.no_step").to_owned()),
+                Some(Fallback::StepTooFine) => parts.push(t("stats.fallback.step_fine").to_owned()),
+                Some(Fallback::NoEdges) => parts.push(t("stats.fallback.no_edges").to_owned()),
+                None => {}
+            }
             if counted.unknown > 0 {
                 parts.push(tf("stats.equivalent.unknown", &[("photos", &tn("filter.photos", counted.unknown))]));
             }
@@ -269,7 +325,13 @@ impl PhotoApp {
             } else if counted.by_factor > 0 {
                 parts.push(tf("stats.equivalent.by_factor", &[("photos", &tn("filter.photos", counted.by_factor))]));
             }
-            let link = if counted.unknown > 0 { t("stats.equivalent.set") } else { t("stats.equivalent.change") };
+            let link = if !equivalents {
+                ""
+            } else if counted.unknown > 0 {
+                t("stats.equivalent.set")
+            } else {
+                t("stats.equivalent.change")
+            };
             let link_width = ui.painter().layout_no_wrap(link.to_owned(), FontId::proportional(theme::SMALL), pal().accent).size().x;
             let mut note = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(Align::Center)));
             note.spacing_mut().item_spacing.x = 8.;
@@ -281,9 +343,11 @@ impl PhotoApp {
                     ui.add(egui::Label::new(RichText::new(&said).size(theme::SMALL).color(pal().muted)).truncate()).on_hover_text(said)
                 },
             );
-            let response = note.link(RichText::new(link).size(theme::SMALL));
-            if response.clicked() {
-                action = Some(StatsAction::CropFactors(response.rect.left_bottom()));
+            if equivalents {
+                let response = note.link(RichText::new(link).size(theme::SMALL));
+                if response.clicked() {
+                    action = Some(StatsAction::CropFactors(response.rect.left_bottom()));
+                }
             }
         }
         if data.is_empty() {
@@ -397,14 +461,8 @@ impl PhotoApp {
             crop.changed = true;
             self.crop_factors_changed();
         }
-        // A click elsewhere or Esc closes the list, as it closes a rule's editor.
-        let panel = area.response.rect;
-        let before = crop.rect.replace(panel);
-        let clicked_outside = ctx.input(|i| i.pointer.any_click())
-            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !panel.contains(p) && !before.is_some_and(|r| r.contains(p)));
-        let escape = !dropdown_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        // The click that opened the list is still down in its first frame.
-        if done || escape || (clicked_outside && before.is_some() && !dropdown_open) {
+        let dismissed = dismissed(ctx, area.response.rect, &mut crop.rect, dropdown_open);
+        if done || dismissed {
             if crop.changed {
                 self.save_settings();
             }
@@ -413,118 +471,253 @@ impl PhotoApp {
         }
     }
 
-    /// The chart editor: which field, drawn how, and measured how.
-    fn chart_editor(&mut self, ctx: &Context) {
-        let Some((index, mut draft)) = self.stats.editor.take() else {
+    /// Opens the editor beside the chart at `index`. `reveal` brings the
+    /// card into view first: a chart just added lies below the others.
+    pub(super) fn open_chart_editor(&mut self, index: usize, reveal: bool) {
+        let Some(spec) = self.charts().get(index).cloned() else {
             return;
         };
-        let mut open = true;
-        let mut done = None;
-        egui::Window::new(if index.is_some() { t("stats.editor.edit") } else { t("stats.editor.new") })
-            .id(Id::unique("stats-editor"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0., 0.))
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_width(380.);
-                egui::Grid::new("stats-editor-grid").num_columns(2).spacing([14., 10.]).show(ui, |ui| {
-                    ui.label(t("stats.editor.field"));
-                    let before = draft.field.clone();
-                    egui::ComboBox::from_id_salt("stats-field")
-                        .selected_text(field_label(&draft.field))
-                        .width(220.)
-                        .height(420.)
-                        .show_ui(ui, |ui| {
-                            for field in charts::chart_fields() {
-                                ui.selectable_value(&mut draft.field, field.to_owned(), field_label(field));
-                            }
-                        });
-                    if draft.field != before && !charts::kinds_for(&draft.field).contains(&draft.kind) {
-                        draft.kind = charts::kinds_for(&draft.field).first().copied().unwrap_or_default();
-                    }
-                    ui.end_row();
+        self.close_stats_panels();
+        let field = spec.counted_field();
+        self.stats.editor = Some(EditorUi {
+            index,
+            card: None,
+            rect: None,
+            reveal,
+            edges: charts::edges_text(field, &spec.edges),
+            step: charts::step_text(field, spec.step),
+            changed: false,
+        });
+    }
+    /// Closes the chart editor and the crop factor list, keeping what they changed.
+    pub(super) fn close_stats_panels(&mut self) {
+        let editor = self.stats.editor.take().is_some_and(|editor| editor.changed);
+        let crop = self.stats.crop.take().is_some_and(|crop| crop.changed);
+        if editor || crop {
+            self.save_settings();
+        }
+    }
 
-                    ui.label(t("stats.editor.kind"));
+    /// The chart editor: a panel beside the card it changes, like the
+    /// filter's rule editor. Every choice applies at once, so the card is
+    /// the preview; there is nothing to save or cancel.
+    fn chart_editor(&mut self, ctx: &Context) {
+        let Some(mut editor) = self.stats.editor.take() else {
+            return;
+        };
+        let mut charts = self.charts();
+        let Some(original) = charts.get(editor.index).cloned() else {
+            return;
+        };
+        let mut spec = original.clone();
+        // A dropdown open as this frame starts owns this frame's click and Esc.
+        let dropdown_open = egui::Popup::is_any_open(ctx);
+        let decimal_comma = lang::decimal("1.5").contains(',');
+        // The edges the card shows now: where own edges start from, for a
+        // field without a scale of its own.
+        let shown_edges: Vec<f64> = match self.stats.cache.as_ref().and_then(|cache| cache.2.get(editor.index)).map(|counted| &counted.data) {
+            Some(ChartData::Upright(bars)) => {
+                let edges: Vec<String> = bars.iter().filter_map(|bar| bar.edge.clone()).collect();
+                charts::parse_edges(spec.counted_field(), &edges.join("; "), decimal_comma)
+            }
+            _ => Vec::new(),
+        };
+        // Beside the card: to its right, else to its left, else under it.
+        let screen = ctx.content_rect();
+        let outer = EDITOR_WIDTH + 16.;
+        let position = match editor.card {
+            Some(card) if card.right() + 8. + outer <= screen.right() => egui::pos2(card.right() + 8., card.top()),
+            Some(card) if card.left() - 8. - outer >= screen.left() => egui::pos2(card.left() - 8. - outer, card.top()),
+            Some(card) => card.left_bottom() + egui::vec2(0., 6.),
+            None => screen.center() - egui::vec2(outer / 2., 160.),
+        };
+        let (mut done, mut remove) = (false, false);
+        let area = egui::Area::new(Id::unique("stats-editor"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(position)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(EDITOR_WIDTH);
+                    ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
+                    let control = EDITOR_WIDTH - EDITOR_LABEL - 8.;
                     ui.horizontal(|ui| {
-                        for kind in charts::kinds_for(&draft.field) {
-                            ui.selectable_value(&mut draft.kind, *kind, charts::kind_label(*kind));
+                        ui.allocate_ui_with_layout(egui::vec2(EDITOR_WIDTH - 76., 28.), egui::Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(spec.title()).strong()).truncate());
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.;
+                            remove = island_icon(ui, "stats-editor-remove", IslandIcon::Trash, t("stats.remove"), true, false).clicked();
+                            done = island_icon(ui, "stats-editor-done", IslandIcon::Check, t("filter.done"), true, false).clicked();
+                        });
+                    });
+
+                    // Show: the field along the chart.
+                    editor_row(ui, t("stats.editor.field"), |ui| {
+                        let fields: Vec<(String, String)> = charts::chart_fields().into_iter().map(|field| (field.to_owned(), field_label(field))).collect();
+                        if crate::dialogs::dropdown_of(ui, "stats-editor-field", &mut spec.field, &fields, control) {
+                            // Groups belong to the field they were made for.
+                            spec.groups = Groups::Automatic;
+                            editor.edges.clear();
+                            editor.step.clear();
                         }
                     });
-                    ui.end_row();
-
-                    let numbers = charts::number_fields();
-                    let number_combo = |ui: &mut egui::Ui, salt: &str, value: &mut String, skip: &str| {
-                        if !numbers.contains(&value.as_str()) || value == skip {
-                            *value = numbers.iter().find(|f| **f != skip).map(|f| (*f).to_owned()).unwrap_or_default();
-                        }
-                        egui::ComboBox::from_id_salt(salt).selected_text(field_label(value)).width(220.).show_ui(ui, |ui| {
-                            for field in numbers.iter().filter(|f| **f != skip) {
-                                ui.selectable_value(value, (*field).to_owned(), field_label(field));
+                    // Unit: a focal length on the 35 mm scale, or as recorded.
+                    if spec.has_focal_length() {
+                        editor_row(ui, t("stats.editor.unit"), |ui| {
+                            let segments = [
+                                Segment { key: "stats-editor-equivalent", icon: None, label: t("stats.unit.equivalent"), hint: Some(t("stats.unit.equivalent_hint").into()) },
+                                Segment { key: "stats-editor-recorded", icon: None, label: t("stats.unit.recorded"), hint: Some(t("stats.unit.recorded_hint").into()) },
+                            ];
+                            if let Some(clicked) = segmented(ui, &segments, Some(usize::from(spec.recorded)), true, pal().well) {
+                                spec.recorded = clicked == 1;
                             }
                         });
+                    }
+                    // As: the ways to draw this field, where there is more than one.
+                    let kinds = charts::kinds_for(&spec.field);
+                    if kinds.len() > 1 {
+                        editor_row(ui, t("stats.editor.kind"), |ui| {
+                            let keys: Vec<String> = (0..kinds.len()).map(|i| format!("stats-editor-kind-{i}")).collect();
+                            let segments: Vec<Segment> =
+                                kinds.iter().zip(&keys).map(|(kind, key)| Segment { key, icon: None, label: charts::kind_label(*kind), hint: None }).collect();
+                            if let Some(clicked) = segmented(ui, &segments, kinds.iter().position(|kind| *kind == spec.kind), true, pal().well) {
+                                spec.kind = kinds[clicked];
+                            }
+                        });
+                    }
+                    let number_fields = |skip: &str| -> Vec<(String, String)> {
+                        charts::number_fields().into_iter().filter(|field| *field != skip).map(|field| (field.to_owned(), field_label(field))).collect()
                     };
-                    match draft.kind {
-                        ChartKind::Scatter => {
-                            ui.label(t("stats.editor.against"));
-                            let skip = draft.field.clone();
-                            number_combo(ui, "stats-against", &mut draft.value_field, &skip);
-                            ui.end_row();
-                        }
-                        ChartKind::Bars | ChartKind::Timeline => {
-                            ui.label(t("stats.editor.measure"));
-                            ui.horizontal(|ui| {
-                                egui::ComboBox::from_id_salt("stats-measure")
-                                    .selected_text(charts::measure_label(draft.measure))
-                                    .width(110.)
-                                    .show_ui(ui, |ui| {
-                                        for measure in [Measure::Count, Measure::Average, Measure::Minimum, Measure::Maximum] {
-                                            ui.selectable_value(&mut draft.measure, measure, charts::measure_label(measure));
+                    if spec.kind == ChartKind::Scatter {
+                        editor_row(ui, t("stats.editor.against"), |ui| {
+                            let fields = number_fields(&spec.field);
+                            crate::dialogs::dropdown_of(ui, "stats-editor-against", &mut spec.value_field, &fields, control);
+                        });
+                    }
+                    // Groups: how a chart of numbers forms its bars.
+                    if spec.has_groups() {
+                        let field = spec.counted_field().to_owned();
+                        editor_row(ui, t("stats.editor.groups"), |ui| {
+                            let choices = [
+                                (Groups::Automatic, "stats-editor-groups-automatic", t("stats.groups.automatic"), t("stats.groups.automatic_hint")),
+                                (Groups::Each, "stats-editor-groups-each", t("stats.groups.each"), t("stats.groups.each_hint")),
+                                (Groups::Steps, "stats-editor-groups-steps", t("stats.groups.steps"), t("stats.groups.steps_hint")),
+                                (Groups::Own, "stats-editor-groups-own", t("stats.groups.own"), t("stats.groups.own_hint")),
+                            ];
+                            let segments: Vec<Segment> =
+                                choices.iter().map(|(_, key, label, hint)| Segment { key, icon: None, label, hint: Some((*hint).into()) }).collect();
+                            let chosen = choices.iter().position(|(groups, ..)| *groups == spec.groups);
+                            if let Some(clicked) = segmented(ui, &segments, chosen, true, pal().well) {
+                                spec.groups = choices[clicked].0;
+                                match spec.groups {
+                                    Groups::Own => {
+                                        // Own edges start from the ones in use.
+                                        if editor.edges.trim().is_empty() {
+                                            let scale = charts::scale_edges(&field);
+                                            editor.edges = charts::edges_text(&field, if scale.is_empty() { &shown_edges } else { &scale });
                                         }
-                                    });
-                                if draft.measure != Measure::Count {
-                                    number_combo(ui, "stats-measure-field", &mut draft.value_field, "");
+                                        spec.edges = charts::parse_edges(&field, &editor.edges, decimal_comma);
+                                    }
+                                    Groups::Steps => spec.step = step_width(&field, &editor.step),
+                                    Groups::Automatic | Groups::Each => {}
                                 }
-                            });
-                            ui.end_row();
+                            }
+                        });
+                        match spec.groups {
+                            Groups::Steps => editor_row(ui, "", |ui| {
+                                let typed = ui.add(
+                                    text_field(&mut editor.step)
+                                        .id(Id::unique("stats-editor-step"))
+                                        .hint_text(t("stats.groups.step_field"))
+                                        .desired_width(control - 8.),
+                                );
+                                if typed.changed() {
+                                    spec.step = step_width(&field, &editor.step);
+                                }
+                            }),
+                            Groups::Own => {
+                                editor_row(ui, "", |ui| {
+                                    let typed = ui.add(
+                                        text_field(&mut editor.edges)
+                                            .id(Id::unique("stats-editor-edges"))
+                                            .hint_text(t("stats.groups.edges_field"))
+                                            .desired_width(control - 8.),
+                                    );
+                                    if typed.changed() {
+                                        spec.edges = charts::parse_edges(&field, &editor.edges, decimal_comma);
+                                    }
+                                });
+                                // Under the field, in a column of the field's width, so that it wraps.
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(EDITOR_LABEL + ui.spacing().item_spacing.x);
+                                    ui.allocate_ui_with_layout(egui::vec2(control, 10.), egui::Layout::top_down(Align::Min), |ui| {
+                                        ui.set_max_width(control);
+                                        ui.add(egui::Label::new(RichText::new(t("stats.groups.edges_note")).size(theme::SMALL).color(pal().muted)).wrap());
+                                    });
+                                });
+                            }
+                            Groups::Automatic | Groups::Each => {}
                         }
-                        ChartKind::Heatmap => {}
                     }
-                    ui.label(t("stats.editor.name"));
-                    let automatic = ChartSpec { title: String::new(), ..draft.clone() }.title();
-                    ui.add(text_field(&mut draft.title).hint_text(automatic).desired_width(220.));
-                    ui.end_row();
-                });
-                ui.add_space(10.);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(draft.is_valid(), crate::dialogs::primary(ui, t("stats.editor.save"))).clicked() {
-                        done = Some(true);
+                    // Bar height: how many photos, or a number field measured per bar.
+                    if matches!(spec.kind, ChartKind::Bars | ChartKind::Timeline) {
+                        editor_row(ui, t("stats.editor.measure"), |ui| {
+                            let measures: Vec<(Measure, String)> = [Measure::Count, Measure::Average, Measure::Minimum, Measure::Maximum]
+                                .into_iter()
+                                .map(|measure| (measure, charts::measure_label(measure).to_owned()))
+                                .collect();
+                            let measured = spec.measure != Measure::Count;
+                            let width = if measured { (control - 8.) / 2. } else { control };
+                            crate::dialogs::dropdown_of(ui, "stats-editor-measure", &mut spec.measure, &measures, width);
+                            if measured {
+                                let fields = number_fields("");
+                                crate::dialogs::dropdown_of(ui, "stats-editor-measured", &mut spec.value_field, &fields, width);
+                            }
+                        });
                     }
-                    if ui.add(crate::dialogs::button(t("stats.editor.cancel"))).clicked() {
-                        done = Some(false);
-                    }
+                    editor_row(ui, t("stats.editor.name"), |ui| {
+                        let automatic = ChartSpec { title: String::new(), ..spec.clone() }.title();
+                        ui.add(text_field(&mut spec.title).id(Id::unique("stats-editor-name")).hint_text(automatic).desired_width(control - 8.));
+                    });
                 });
             });
-        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        match done {
-            Some(true) => {
-                if draft.measure == Measure::Count && draft.kind != ChartKind::Scatter {
-                    draft.value_field.clear();
-                }
-                let mut charts = self.charts();
-                match index {
-                    Some(i) if i < charts.len() => charts[i] = draft,
-                    _ => charts.push(draft),
-                }
-                self.set_charts(charts);
+        if remove {
+            charts.remove(editor.index);
+            self.set_charts(charts);
+            return;
+        }
+        if spec != original {
+            spec.normalize();
+            charts[editor.index] = spec;
+            self.settings.preferences.charts = Some(charts);
+            self.stats.cache = None;
+            editor.changed = true;
+        }
+        let dismissed = dismissed(ctx, area.response.rect, &mut editor.rect, dropdown_open);
+        if done || dismissed {
+            if editor.changed {
+                self.save_settings();
             }
-            Some(false) => {}
-            None if open && !escape => self.stats.editor = Some((index, draft)),
-            None => {}
+        } else {
+            self.stats.editor = Some(editor);
         }
     }
     pub(super) fn stats_editor_open(&self) -> bool {
         self.stats.editor.is_some() || self.stats.crop.is_some()
+    }
+}
+
+/// For the tests that drive the page.
+#[cfg(test)]
+impl PhotoApp {
+    /// The chart whose editor is open, and where the editor's panel is.
+    pub(super) fn chart_editor_state(&self) -> Option<(usize, Option<Rect>)> {
+        self.stats.editor.as_ref().map(|editor| (editor.index, editor.rect))
+    }
+    /// Where each chart's card was drawn in the last frame.
+    pub(super) fn chart_cards(&self) -> &[Rect] {
+        &self.stats.cards
     }
 }
 
@@ -538,6 +731,35 @@ enum StatsAction {
     Recorded(usize, bool),
     /// Open the list of cameras without a 35 mm equivalent, below this point.
     CropFactors(Pos2),
+}
+
+/// Whether a click elsewhere or Esc closes a panel this frame, as they
+/// close the filter's rule editor. `last` is the panel's rect of the frame
+/// before, none in its first frame: the click that opened the panel is
+/// still down then, and a click can change the panel's size as it lands.
+/// A dropdown open as the frame started owns the click and Esc.
+fn dismissed(ctx: &Context, panel: Rect, last: &mut Option<Rect>, dropdown_open: bool) -> bool {
+    let before = last.replace(panel);
+    let clicked_outside = ctx.input(|i| i.pointer.any_click())
+        && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !panel.contains(p) && !before.is_some_and(|r| r.contains(p)));
+    let escape = !dropdown_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    escape || (clicked_outside && before.is_some() && !dropdown_open)
+}
+
+/// One row of the chart editor: its name in a column of its own, then its controls.
+fn editor_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(egui::vec2(EDITOR_LABEL, 28.), egui::Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(EDITOR_LABEL);
+            ui.label(RichText::new(label).color(pal().muted));
+        });
+        add(ui);
+    });
+}
+
+/// The width of a step as typed: a number above zero, else none (0).
+fn step_width(field: &str, text: &str) -> f64 {
+    parse_number(field, text).filter(|step| step.is_finite() && *step > 0.).unwrap_or(0.)
 }
 
 /// A crop factor as it is written: "1.5", "5.62", with the decimal mark in use.

@@ -153,16 +153,36 @@ timeline = "Timeline"
 heatmap = "Weekday × hour"
 scatter = "Against another number"
 
+# The chart editor: a panel beside the card, whose choices apply at once.
 [stats.editor]
-new = "New chart"
-edit = "Change chart"
 field = "Show"
+unit = "Unit"
 kind = "As"
 against = "Against"
+groups = "Groups"
 measure = "Bar height"
 name = "Name"
-save = "Save"
-cancel = "Cancel"
+
+# How a chart of numbers forms its bars.
+[stats.groups]
+automatic = "Automatic"
+automatic_hint = "By the scale photographers use for this field, or in round steps"
+each = "Each value"
+each_hint = "A bar for each value, for a few prime lenses or a phone"
+steps = "Even steps"
+steps_hint = "Steps of one width that you give"
+own = "Own"
+own_hint = "Between edges that you type"
+step_field = "Width of a step, such as 10"
+edges_field = "16, 24, 35, 50"
+edges_note = "A group runs from one edge up to the next. Separate the edges with commas, semicolons or spaces."
+
+# Under a chart that could not draw the groups it was asked for.
+[stats.fallback]
+too_many = "Too many values for a bar each: automatic groups shown"
+no_step = "Enter the width of a step: automatic groups shown"
+step_fine = "This step gives too many bars: automatic groups shown"
+no_edges = "Enter the edges: automatic groups shown"
 
 # The groups of a number chart. A group runs from its lower edge up to,
 # but not including, the next one.

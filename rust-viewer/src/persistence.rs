@@ -241,7 +241,12 @@ impl ViewPreferences {
                 .flatten()
                 .filter_map(|chart| serde_json::from_value(chart.clone()).ok())
                 .filter(crate::charts::ChartSpec::is_valid)
-                .take(32)
+                .map(|mut chart: crate::charts::ChartSpec| {
+                    // Bounds what a settings file from elsewhere may hold.
+                    chart.normalize();
+                    chart
+                })
+                .take(crate::charts::MAX_CHARTS)
                 .collect();
             preferences.charts = Some(charts);
         }
@@ -866,6 +871,14 @@ mod tests {
         value["preferences"]["charts"] = serde_json::json!([{"kind": "timeline", "field": "lens"}, {"kind": "bars", "field": "camera"}]);
         let preferences = ViewPreferences::from_value(&value["preferences"]);
         assert_eq!(preferences.charts.map(|c| c.len()), Some(1));
+        // A chart's groups travel with it; what a file holds beyond that is bounded.
+        value["preferences"]["charts"] = serde_json::json!([
+            {"kind": "bars", "field": "focal_length", "groups": "own", "edges": [35, 16, 35], "step": 9},
+            {"kind": "bars", "field": "lens", "groups": "steps", "step": 5, "recorded": true},
+        ]);
+        let charts = ViewPreferences::from_value(&value["preferences"]).charts.unwrap();
+        assert_eq!((charts[0].groups, charts[0].edges.as_slice(), charts[0].step), (crate::charts::Groups::Own, [16., 35.].as_slice(), 0.));
+        assert_eq!(charts[1], ChartSpec::new(ChartKind::Bars, "lens"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

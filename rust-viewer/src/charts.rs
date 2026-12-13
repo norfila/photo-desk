@@ -39,6 +39,29 @@ pub enum Measure {
     Maximum,
 }
 
+/// How a chart of numbers forms its bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Groups {
+    /// By the field's own scale (`scale`), or a bar each for a few values
+    /// and round steps for many.
+    #[default]
+    Automatic,
+    /// A bar for each value.
+    Each,
+    /// Steps of one width (`ChartSpec::step`).
+    Steps,
+    /// Between edges of the user's own (`ChartSpec::edges`).
+    Own,
+}
+
+/// As many charts as a page keeps.
+pub const MAX_CHARTS: usize = 32;
+/// More bars than this say nothing: a choice of groups that would give
+/// more is replaced by the automatic groups, and the card says so.
+const MAX_BARS: usize = 120;
+const MAX_EDGES: usize = 40;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartSpec {
@@ -57,6 +80,22 @@ pub struct ChartSpec {
     /// different sensors stand on one scale.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub recorded: bool,
+    /// How a bar chart of numbers is grouped.
+    #[serde(skip_serializing_if = "is_automatic")]
+    pub groups: Groups,
+    /// The width of a step, for `Groups::Steps`: in the field's unit
+    /// (mm, seconds), 0 while none is given.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub step: f64,
+    /// The edges between the groups, for `Groups::Own`, in ascending order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<f64>,
+}
+fn is_automatic(groups: &Groups) -> bool {
+    *groups == Groups::Automatic
+}
+fn is_zero(value: &f64) -> bool {
+    *value == 0.
 }
 
 /// The field a chart of `field` reads: the focal length is counted as its
@@ -122,6 +161,46 @@ impl ChartSpec {
         }
     }
     /// A spec whose fields fit its kind: what the editor may produce.
+    /// Whether the chart is bars over a number field, which can be grouped.
+    pub fn has_groups(&self) -> bool {
+        self.kind == ChartKind::Bars && field_kind(&self.field) == Kind::Number
+    }
+    /// Makes the parts of a chart fit each other after any of them changed
+    /// (in the editor, or in a settings file from elsewhere): a way to draw
+    /// that the field allows, a number field to measure, and no settings
+    /// left over that the chart does not use.
+    pub fn normalize(&mut self) {
+        let kinds = kinds_for(&self.field);
+        if !kinds.contains(&self.kind) {
+            self.kind = kinds.first().copied().unwrap_or_default();
+        }
+        if self.reads_value_field() {
+            let numbers = number_fields();
+            let taken = if self.kind == ChartKind::Scatter { self.field.as_str() } else { "" };
+            if !numbers.contains(&self.value_field.as_str()) || self.value_field == taken {
+                self.value_field = numbers.iter().find(|field| **field != taken).map(|field| (*field).to_owned()).unwrap_or_default();
+            }
+        } else {
+            self.value_field.clear();
+        }
+        if !self.has_focal_length() {
+            self.recorded = false;
+        }
+        if !self.has_groups() {
+            self.groups = Groups::Automatic;
+        }
+        if self.groups != Groups::Steps || !(self.step.is_finite() && self.step > 0.) {
+            self.step = 0.;
+        }
+        if self.groups == Groups::Own {
+            self.edges.retain(|edge| edge.is_finite());
+            self.edges.sort_by(f64::total_cmp);
+            self.edges.dedup();
+            self.edges.truncate(MAX_EDGES);
+        } else {
+            self.edges.clear();
+        }
+    }
     pub fn is_valid(&self) -> bool {
         let kind = field_kind(&self.field);
         let number = |field: &str| field_kind(field) == Kind::Number;
@@ -229,9 +308,14 @@ fn round_steps(low: f64, high: f64) -> Vec<f64> {
     let raw = ((high - low) / 10.).max(f64::MIN_POSITIVE);
     let power = 10f64.powf(raw.log10().floor());
     let step = [1., 2., 5., 10.].into_iter().map(|s| s * power).find(|s| *s >= raw).unwrap_or(raw);
+    multiples(low, high, step, MAX_EDGES)
+}
+/// The multiples of `step` from the one at or under `low` to the first
+/// above `high`, at most `limit` of them.
+fn multiples(low: f64, high: f64, step: f64, limit: usize) -> Vec<f64> {
     let mut edges = Vec::new();
     let mut index = (low / step).floor();
-    while edges.len() < 40 {
+    while edges.len() < limit {
         // A multiple of the step, not a running sum: sums drift (0.1 + 0.2).
         edges.push(index * step);
         if index * step > high {
@@ -239,6 +323,43 @@ fn round_steps(low: f64, high: f64) -> Vec<f64> {
         }
         index += 1.;
     }
+    edges
+}
+
+/// The edges of a field's own scale as they are typed: where the editor's
+/// own edges start from. Empty for a field without a scale.
+pub fn scale_edges(field: &str) -> Vec<f64> {
+    scale(field).map(<[f64]>::to_vec).unwrap_or_default()
+}
+/// Edges as text to change: "16, 24, 35", or "1,4; 2; 2,8" where the
+/// decimal mark in use is a comma.
+pub fn edges_text(field: &str, edges: &[f64]) -> String {
+    let written: Vec<String> = edges.iter().map(|edge| edge_label(field, &round_bound(field, *edge))).collect();
+    let separator = if written.iter().any(|edge| edge.contains(',')) { "; " } else { ", " };
+    written.join(separator)
+}
+/// The width of a step as text to change.
+pub fn step_text(field: &str, step: f64) -> String {
+    if step > 0. { edge_label(field, &round_bound(field, step)) } else { String::new() }
+}
+/// The edges typed into the editor, in ascending order. Semicolons and
+/// spaces separate them. So does a comma, unless it is the decimal mark
+/// in use and stands once inside a number: "1,4 2 2,8".
+pub fn parse_edges(field: &str, text: &str, decimal_comma: bool) -> Vec<f64> {
+    let mut edges: Vec<f64> = text
+        .split(|c: char| c == ';' || c.is_whitespace())
+        .flat_map(|token| {
+            let token = token.trim_matches(',');
+            let decimal = decimal_comma && token.matches(',').count() == 1;
+            if decimal { vec![token] } else { token.split(',').collect() }
+        })
+        .filter(|token| !token.is_empty() && !token.eq_ignore_ascii_case("mm") && *token != "s")
+        .filter_map(|token| parse_number(field, token))
+        .filter(|edge| edge.is_finite())
+        .collect();
+    edges.sort_by(f64::total_cmp);
+    edges.dedup();
+    edges.truncate(MAX_EDGES);
     edges
 }
 
@@ -299,6 +420,20 @@ pub struct Counted {
     pub unknown: usize,
     /// Photos whose equivalent comes from their camera's crop factor.
     pub by_factor: usize,
+    /// Why the chart shows automatic groups instead of the chosen ones.
+    pub fallback: Option<Fallback>,
+}
+/// Why a chart's choice of groups could not be drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// A bar for each value would be more bars than can be read.
+    TooManyValues,
+    /// Even steps, but no width given yet.
+    NoStep,
+    /// Steps so fine that they give more bars than can be read.
+    StepTooFine,
+    /// Own edges, but none given yet.
+    NoEdges,
 }
 pub fn count(spec: &ChartSpec, photos: &[Photo]) -> Counted {
     let (mut unknown, mut by_factor) = (0, 0);
@@ -311,15 +446,21 @@ pub fn count(spec: &ChartSpec, photos: &[Photo]) -> Counted {
             }
         }
     }
-    Counted { data: compute(spec, photos), unknown, by_factor }
+    let (data, fallback) = compute_noted(spec, photos);
+    Counted { data, unknown, by_factor, fallback }
 }
 
+/// A chart's numbers alone, as the tests look at them.
+#[cfg(test)]
 pub fn compute(spec: &ChartSpec, photos: &[Photo]) -> ChartData {
+    compute_noted(spec, photos).0
+}
+fn compute_noted(spec: &ChartSpec, photos: &[Photo]) -> (ChartData, Option<Fallback>) {
     let measured = |photo: &Photo| match spec.measure {
         Measure::Count => None,
         _ => number(photo, spec.counted_value_field()),
     };
-    match spec.kind {
+    let data = match spec.kind {
         ChartKind::Scatter => ChartData::Scatter(
             photos
                 .iter()
@@ -338,9 +479,10 @@ pub fn compute(spec: &ChartSpec, photos: &[Photo]) -> ChartData {
             ChartData::Heatmap(cells)
         }
         ChartKind::Timeline => timeline(spec, photos, &measured),
-        ChartKind::Bars if field_kind(&spec.field) == Kind::Number => numbers(spec, photos, &measured),
+        ChartKind::Bars if field_kind(&spec.field) == Kind::Number => return numbers(spec, photos, &measured),
         ChartKind::Bars => categories(spec, photos, &measured),
-    }
+    };
+    (data, None)
 }
 
 /// "2026:11:10 09:41:00" → ("2026-11-10", Some(9)).
@@ -417,13 +559,15 @@ fn categories(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> O
     ChartData::Across(bars)
 }
 
-/// Numbers in groups. A field with a scale of its own (`scale`) is always
-/// grouped by it, so that the chart keeps its form as the filter changes.
-/// Other fields get a bar for each distinct number while there are few,
-/// and round steps otherwise. A group runs from its lower edge up to, but
-/// not including, the next one, and its rules select exactly those photos:
-/// a photo at 35 mm is in "35–50" and nowhere else.
-fn numbers(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Option<f64>) -> ChartData {
+/// Numbers in groups, as the chart chooses them (`Groups`). Automatically,
+/// a field with a scale of its own (`scale`) is always grouped by it, so
+/// that the chart keeps its form as the filter changes; other fields get a
+/// bar for each distinct number while there are few, and round steps
+/// otherwise. A group runs from its lower edge up to, but not including,
+/// the next one, and its rules select exactly those photos: a photo at
+/// 35 mm is in "35–50" and nowhere else. A choice that cannot be drawn
+/// gives the automatic groups, and the reason.
+fn numbers(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Option<f64>) -> (ChartData, Option<Fallback>) {
     let field = spec.counted_field();
     let values: Vec<(f64, String, Option<f64>)> = photos
         .iter()
@@ -433,13 +577,29 @@ fn numbers(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opti
         })
         .collect();
     if values.is_empty() {
-        return ChartData::Upright(vec![]);
+        return (ChartData::Upright(vec![]), None);
     }
     let mut distinct: Vec<f64> = values.iter().map(|v| v.0).collect();
     distinct.sort_by(f64::total_cmp);
     distinct.dedup_by(|a, b| (*a - *b).abs() <= 1e-9 * a.abs().max(1.));
-    let scale = scale(field);
-    if scale.is_none() && distinct.len() <= DISTINCT_NUMBERS {
+    let (low, high) = (distinct[0], distinct[distinct.len() - 1]);
+    // The automatic groups: none for a bar each.
+    let automatic = || match scale(field) {
+        Some(edges) => Some(edges.to_vec()),
+        None if distinct.len() <= DISTINCT_NUMBERS => None,
+        None => Some(round_steps(low, high)),
+    };
+    let (edges, fallback) = match spec.groups {
+        Groups::Automatic => (automatic(), None),
+        Groups::Each if distinct.len() <= MAX_BARS => (None, None),
+        Groups::Each => (Some(scale(field).map_or_else(|| round_steps(low, high), <[f64]>::to_vec)), Some(Fallback::TooManyValues)),
+        Groups::Steps if !(spec.step.is_finite() && spec.step > 0.) => (automatic(), Some(Fallback::NoStep)),
+        Groups::Steps if (high - low) / spec.step > MAX_BARS as f64 => (automatic(), Some(Fallback::StepTooFine)),
+        Groups::Steps => (Some(multiples(low, high, spec.step, MAX_BARS + 2)), None),
+        Groups::Own if spec.edges.is_empty() => (automatic(), Some(Fallback::NoEdges)),
+        Groups::Own => (Some(spec.edges.clone()), None),
+    };
+    let Some(edges) = edges else {
         let bars = distinct
             .iter()
             .map(|&number| {
@@ -454,11 +614,7 @@ fn numbers(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opti
                 Bar::new(number_label(field, &text), &tally, spec.measure, vec![Rule::new(field, "eq", vec![text])])
             })
             .collect();
-        return ChartData::Upright(bars);
-    }
-    let edges: Vec<f64> = match scale {
-        Some(edges) => edges.to_vec(),
-        None => round_steps(distinct[0], distinct[distinct.len() - 1]),
+        return (ChartData::Upright(bars), fallback);
     };
     // Photos are counted on the edges as the rules will state them: an edge
     // is written with a few digits ("100" for 100.4), and two that come out
@@ -492,8 +648,10 @@ fn numbers(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opti
                 (format!("{}+", short(from)), tf("stats.group.from", &[("value", &long(from))]), vec![rule("ge", &bound(from))])
             } else {
                 let (from, to) = (index - 1, index);
+                // An en dash before a minus sign reads as one long stroke.
+                let dash = if short(to).starts_with(['-', '−']) { " … " } else { "–" };
                 (
-                    format!("{}–{}", short(from), short(to)),
+                    format!("{}{dash}{}", short(from), short(to)),
                     tf("stats.group.range", &[("from", &long(from)), ("to", &long(to))]),
                     vec![rule("ge", &bound(from)), rule("lt", &bound(to))],
                 )
@@ -506,7 +664,7 @@ fn numbers(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opti
     // lenses needs no empty "600 mm and up". Empty ones in between stay, so
     // that a gap shows as a gap.
     trim_empty_ends(&mut bars);
-    ChartData::Upright(bars)
+    (ChartData::Upright(bars), fallback)
 }
 /// Whether `value` has reached `edge`, decided as the filter's "≥" decides it.
 fn reaches(value: f64, edge: f64) -> bool {
@@ -916,6 +1074,134 @@ mod tests {
         assert_bars_select_their_photos(&ChartSpec::new(ChartKind::Bars, "width"), &shots);
         let shots: Vec<Shot> = (-15..=15).map(|i| shot("x.jpg", 0, &[("exposure_compensation", &format!("{:.2} EV", f64::from(i) / 3.))])).collect();
         assert_bars_select_their_photos(&ChartSpec::new(ChartKind::Bars, "exposure_compensation"), &shots);
+    }
+
+    #[test]
+    fn a_chart_chooses_its_groups() {
+        let lengths = [14, 16, 20, 24, 24, 28, 35, 35, 50, 85, 105, 135, 200, 400, 600];
+        let shots: Vec<Shot> = lengths.iter().map(|f| shot("x.jpg", 0, &[("focal_length", &format!("{f}.0 mm")), ("focal_length_35mm", &format!("{f} mm"))])).collect();
+        let focal = |groups: Groups| ChartSpec { groups, ..ChartSpec::new(ChartKind::Bars, "focal_length") };
+        let labels = |spec: &ChartSpec| bars(compute(spec, &photos(&shots))).into_iter().map(|bar| bar.0).collect::<Vec<_>>();
+
+        // Each value: a bar per focal length, also for a field with a scale.
+        let each = focal(Groups::Each);
+        assert_eq!(labels(&each).len(), 13);
+        assert_eq!(labels(&each)[..3], ["14 mm", "16 mm", "20 mm"]);
+        assert_bars_select_their_photos(&each, &shots);
+
+        // Even steps of 100 mm, from the step at or under the lowest value;
+        // the steps without photos in between stay.
+        let steps = ChartSpec { step: 100., ..focal(Groups::Steps) };
+        assert_eq!(labels(&steps), ["0–100", "100–200", "200–300", "300–400", "400–500", "500–600", "600–700"]);
+        assert_bars_select_their_photos(&steps, &shots);
+
+        // Own edges: under the first and from the last on are groups too.
+        let own = ChartSpec { edges: vec![24., 35., 100.], ..focal(Groups::Own) };
+        assert_eq!(labels(&own), ["< 24", "24–35", "35–100", "100+"]);
+        assert_eq!(bars(compute(&own, &photos(&shots))).iter().map(|bar| bar.1).collect::<Vec<_>>(), [3., 3., 4., 5.]);
+        assert_bars_select_their_photos(&own, &shots);
+        // Shutter speeds between own edges, written as fractions.
+        let speeds = ["1/8000 s", "1/2000 s", "1/500 s", "1/250 s", "1/125 s", "1/60 s", "1/30 s", "1 s", "30 s"];
+        let slow: Vec<Shot> = speeds.iter().map(|speed| shot("x.jpg", 0, &[("exposure", speed)])).collect();
+        let own = ChartSpec { groups: Groups::Own, edges: parse_edges("exposure", "1/500, 1/60, 1", false), ..ChartSpec::new(ChartKind::Bars, "exposure") };
+        assert_eq!(bars(compute(&own, &photos(&slow))).iter().map(|bar| bar.0.as_str()).collect::<Vec<_>>(), ["< 1/500", "1/500–1/60", "1/60–1", "1+"]);
+        assert_bars_select_their_photos(&own, &slow);
+        // Exposure compensation has edges below zero.
+        let stops: Vec<Shot> = (-9..=9).map(|i| shot("x.jpg", 0, &[("exposure_compensation", &format!("{:.2} EV", f64::from(i) / 3.))])).collect();
+        let own = ChartSpec { groups: Groups::Own, edges: vec![-1., 0., 1.], ..ChartSpec::new(ChartKind::Bars, "exposure_compensation") };
+        assert_eq!(bars(compute(&own, &photos(&stops))).iter().map(|bar| bar.0.as_str()).collect::<Vec<_>>(), ["< -1", "-1–0", "0–1", "1+"]);
+        assert_bars_select_their_photos(&own, &stops);
+    }
+
+    #[test]
+    fn groups_that_cannot_be_drawn_fall_back_to_the_automatic_ones() {
+        let shots: Vec<Shot> = (0..300).map(|i| shot("x.jpg", 0, &[("iso", &(100 + i * 10).to_string())])).collect();
+        let photos = photos(&shots);
+        let automatic = count(&ChartSpec::new(ChartKind::Bars, "iso"), &photos);
+        assert_eq!(automatic.fallback, None);
+        let with = |spec: ChartSpec| count(&spec, &photos);
+        let iso = |groups: Groups| ChartSpec { groups, ..ChartSpec::new(ChartKind::Bars, "iso") };
+        for (spec, why) in [
+            (iso(Groups::Each), Fallback::TooManyValues),
+            (iso(Groups::Steps), Fallback::NoStep),
+            (ChartSpec { step: 1., ..iso(Groups::Steps) }, Fallback::StepTooFine),
+            (iso(Groups::Own), Fallback::NoEdges),
+        ] {
+            let counted = with(spec);
+            assert_eq!(counted.fallback, Some(why));
+            assert_eq!(counted.data, automatic.data, "{why:?}");
+        }
+        assert_eq!(with(ChartSpec { step: 500., ..iso(Groups::Steps) }).fallback, None);
+    }
+
+    #[test]
+    fn edges_are_typed_with_commas_semicolons_or_spaces() {
+        assert_eq!(parse_edges("focal_length", "16, 24, 35", false), [16., 24., 35.]);
+        assert_eq!(parse_edges("focal_length", "35;16 ;24;;", false), [16., 24., 35.], "in ascending order");
+        assert_eq!(parse_edges("focal_length", "16,24,35", false), [16., 24., 35.]);
+        assert_eq!(parse_edges("focal_length", "24 mm, 35 mm, 35", false), [24., 35.], "units and repeats are passed over");
+        assert_eq!(parse_edges("aperture", "1.4, 2, 2.8", false), [1.4, 2., 2.8]);
+        // Where the decimal mark is a comma, one comma inside a number is that mark.
+        assert_eq!(parse_edges("aperture", "1,4; 2; 2,8", true), [1.4, 2., 2.8]);
+        assert_eq!(parse_edges("aperture", "1,4 2 2,8", true), [1.4, 2., 2.8]);
+        assert_eq!(parse_edges("focal_length", "16, 24, 35", true), [16., 24., 35.]);
+        assert_eq!(parse_edges("focal_length", "16,24,35", true), [16., 24., 35.]);
+        assert_eq!(parse_edges("exposure", "1/250, 1/60; 1", false), [1. / 250., 1. / 60., 1.]);
+        assert_eq!(parse_edges("exposure_compensation", "-1, 0, 1", false), [-1., 0., 1.]);
+        assert_eq!(parse_edges("iso", "many, , ;", false), [] as [f64; 0]);
+        assert_eq!(parse_edges("iso", &(1..=100).map(|i| i.to_string()).collect::<Vec<_>>().join(" "), false).len(), 40);
+        // Written back as they are typed.
+        assert_eq!(edges_text("focal_length", &[16., 24., 35.]), "16, 24, 35");
+        assert_eq!(edges_text("exposure", &[1. / 250., 1. / 60., 1.]), "1/250, 1/60, 1");
+        assert_eq!(parse_edges("aperture", &edges_text("aperture", &scale_edges("aperture")), false), scale_edges("aperture"));
+        assert_eq!(step_text("focal_length", 10.), "10");
+        assert_eq!(step_text("focal_length", 0.), "");
+    }
+
+    #[test]
+    fn a_chart_is_made_to_fit_after_a_change() {
+        // A date field cannot be bars; a measure needs a number field.
+        let mut chart = ChartSpec { measure: Measure::Average, ..ChartSpec::new(ChartKind::Bars, "captured_at") };
+        chart.normalize();
+        assert_eq!((chart.kind, chart.value_field.as_str()), (ChartKind::Timeline, "iso"));
+        assert!(chart.is_valid());
+        // A scatter chart is not drawn against its own field.
+        let mut chart = ChartSpec { value_field: "iso".into(), ..ChartSpec::new(ChartKind::Scatter, "iso") };
+        chart.normalize();
+        assert_ne!(chart.value_field, "iso");
+        assert!(chart.is_valid());
+        // What a chart does not use is not kept: a counted chart measures no
+        // field, a text field has no groups, another field no unit.
+        let mut chart = ChartSpec {
+            value_field: "iso".into(),
+            recorded: true,
+            groups: Groups::Own,
+            step: 5.,
+            edges: vec![1., 2.],
+            ..ChartSpec::new(ChartKind::Bars, "lens")
+        };
+        chart.normalize();
+        assert_eq!(chart, ChartSpec::new(ChartKind::Bars, "lens"));
+        // Own edges are kept in order, finite and few; a step only for steps.
+        let mut chart = ChartSpec {
+            groups: Groups::Own,
+            step: 5.,
+            edges: vec![35., f64::NAN, 16., 35., f64::INFINITY],
+            ..ChartSpec::new(ChartKind::Bars, "focal_length")
+        };
+        chart.normalize();
+        assert_eq!((chart.step, chart.edges.as_slice()), (0., [16., 35.].as_slice()));
+        let mut chart = ChartSpec { groups: Groups::Steps, step: -3., ..ChartSpec::new(ChartKind::Bars, "focal_length") };
+        chart.normalize();
+        assert_eq!(chart.step, 0.);
+
+        // A chart with automatic groups is saved as it was before there were groups.
+        let saved = serde_json::to_value(ChartSpec::new(ChartKind::Bars, "iso")).unwrap();
+        assert!(saved.get("groups").is_none() && saved.get("step").is_none() && saved.get("edges").is_none());
+        let own = ChartSpec { groups: Groups::Own, edges: vec![100., 800.], ..ChartSpec::new(ChartKind::Bars, "iso") };
+        let saved = serde_json::to_value(&own).unwrap();
+        assert_eq!(saved["groups"], "own");
+        assert_eq!(serde_json::from_value::<ChartSpec>(saved).unwrap(), own);
     }
 
     #[test]

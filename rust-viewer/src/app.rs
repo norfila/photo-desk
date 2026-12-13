@@ -3428,6 +3428,11 @@ impl PhotoApp {
         } else {
             self.folder_view
         };
+        // The statistics page's panels belong to that page: leaving it, by
+        // whichever way, closes them and keeps what they changed.
+        if other != FolderView::Statistics {
+            self.close_stats_panels();
+        }
         // Photos lie on the background chosen in the preferences; the charts'
         // cards on a recessed surface of the appearance in use.
         let background = match other {
@@ -5006,6 +5011,11 @@ impl PhotoApp {
                         self.browser();
                         self.capture_sample_metadata();
                         if mode == 29 {
+                            // The starting charts, whatever an earlier run
+                            // in this output folder left in its settings.
+                            self.settings.preferences.charts = None;
+                            self.settings.preferences.crop_factors.clear();
+                            self.crop_factors_changed();
                             self.show_folder_view(FolderView::Statistics);
                         } else {
                             // 31: the same with Sentinel-2 satellite tiles.
@@ -5319,6 +5329,25 @@ impl PhotoApp {
                         self.show_folder_view(FolderView::Statistics);
                         self.open_crop_factors(self.canvas_rect.left_top() + egui::vec2(280., 318.));
                     }
+                    61 => {
+                        // The chart editor beside its card, on edges of the
+                        // user's own. Isolated settings; no files change.
+                        self.dialogs = Dialogs::default();
+                        self.set_filter(PhotoFilter::default());
+                        self.browser();
+                        self.capture_sample_metadata();
+                        let chart = |field: &str| crate::charts::ChartSpec::new(crate::charts::ChartKind::Bars, field);
+                        self.settings.preferences.charts = Some(vec![
+                            crate::charts::ChartSpec { groups: crate::charts::Groups::Own, edges: vec![24., 50., 100.], ..chart("focal_length") },
+                            chart("lens"),
+                            chart("iso"),
+                            chart("aperture"),
+                        ]);
+                        self.settings.preferences.crop_factors.clear();
+                        self.crop_factors_changed();
+                        self.show_folder_view(FolderView::Statistics);
+                        self.open_chart_editor(0, false);
+                    }
                     57 => {
                         // The Photos menu for a selection of three: the
                         // rating and flag say how many they change.
@@ -5408,7 +5437,7 @@ impl PhotoApp {
                 2 | 3 | 10 => 1700,
                 // The metadata index feeds the search, the slider and the calendar.
                 17 | 19 | 21 | 24 | 25 | 26 | 36 | 41..=50 => 1200,
-                27..=30 | 33 | 59 | 60 => 1500,
+                27..=30 | 33 | 59..=61 => 1500,
                 // Street tiles come over the internet.
                 31 => 6000,
                 _ => 350,
@@ -5490,6 +5519,7 @@ impl PhotoApp {
                     "about",
                     "map-place",
                     "statistics-crop",
+                    "statistics-editor",
                 ];
                 let mode = modes[cap.step - photos];
                 cap.records.push(serde_json::json!({"mode":mode,"ok":true,"focused":self.focused,"fullscreen":self.fullscreen,"show_ribbon":self.settings.preferences.show_ribbon,"island":self.chrome_rect.map(|r|[r.left(),r.top(),r.width(),r.height()]),"canvas":[self.canvas_rect.left(),self.canvas_rect.top(),self.canvas_rect.width(),self.canvas_rect.height()]}));

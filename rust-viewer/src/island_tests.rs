@@ -1544,6 +1544,117 @@ fn statistics_charts_filter_with_a_click() {
     assert_eq!(app.folder_view, FolderView::Photo);
 }
 
+/// The chart editor is a panel beside its card. A choice applies as it is
+/// made, with nothing to save; the pencil of another card moves the editor
+/// there; a pick in a dropdown is not a click elsewhere; Esc closes the
+/// editor and leaves the page.
+#[test]
+fn the_chart_editor_changes_its_card_as_choices_are_made() {
+    use crate::charts::{ChartKind, ChartSpec, Groups};
+    let mut app = indexed_folder();
+    let chart = |field: &str| ChartSpec::new(ChartKind::Bars, field);
+    app.settings.preferences.charts = Some(vec![chart("iso"), chart("camera"), chart("rating")]);
+    frame(&mut app, 1280., 0., vec![]);
+    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    let shown = frame(&mut app, 1280., 0.2, vec![]);
+    assert!(find_text(&shown, "100–200").is_some(), "ISO in full stops");
+    // The pencil stands left of the bin, at the right of a card's header.
+    let pencil = |app: &PhotoApp, index: usize| {
+        let card = app.chart_cards()[index];
+        egui::pos2(card.right() - 14. - 28. - 2. - 14., card.top() + 12. + 14.)
+    };
+    let at = pencil(&app, 0);
+    click(&mut app, 1280., at, 0.3);
+    let shown = frame(&mut app, 1280., 0.5, vec![]);
+    assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(0));
+    assert!(find_text(&shown, "Groups").is_some() && find_text(&shown, "Bar height").is_some());
+    assert!(find_text(&shown, "Save").is_none(), "nothing to save");
+
+    // Each value: the card behind the panel is the preview.
+    click(&mut app, 1280., find_text(&shown, "Each value").expect("the groups").center(), 0.6);
+    assert_eq!(app.charts()[0].groups, Groups::Each);
+    let shown = frame(&mut app, 1280., 1.2, vec![]);
+    assert!(find_text(&shown, "ISO 3200").is_some() && find_text(&shown, "100–200").is_none());
+
+    // Own edges start from the field's scale.
+    click(&mut app, 1280., find_text(&shown, "Own").unwrap().center(), 1.3);
+    assert_eq!(app.charts()[0].edges, crate::charts::scale_edges("iso"));
+    let shown = frame(&mut app, 1280., 1.9, vec![]);
+    assert!(find_text(&shown, "100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 51200").is_some());
+
+    // Even steps ask for their width; until then the card says what it shows.
+    click(&mut app, 1280., find_text(&shown, "Even steps").unwrap().center(), 2.);
+    let shown = frame(&mut app, 1280., 2.6, vec![]);
+    assert!(find_text(&shown, "Enter the width of a step: automatic groups shown").is_some());
+    click(&mut app, 1280., find_text(&shown, "Width of a step, such as 10").expect("the step field").center(), 2.7);
+    type_text(&mut app, "1000", 2.9);
+    assert_eq!((app.charts()[0].groups, app.charts()[0].step), (Groups::Steps, 1000.));
+    let shown = frame(&mut app, 1280., 3.5, vec![]);
+    assert!(find_text(&shown, "0–1000").is_some() && find_text(&shown, "3000–4000").is_some());
+
+    // The pencil of another card moves the editor there, in one click. (The
+    // card beside the first lies under the panel; the third is below it.)
+    let at = pencil(&app, 2);
+    click(&mut app, 1280., at, 3.6);
+    let shown = frame(&mut app, 1280., 4.2, vec![]);
+    assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2));
+    assert!(find_text(&shown, "Show").is_some());
+    assert!(find_text(&shown, "Groups").is_none(), "a rating is not grouped");
+
+    // A pick in the field's dropdown is not a click elsewhere.
+    let panel = app.chart_editor_state().and_then(|(_, rect)| rect).expect("the panel");
+    // "Rating" stands three times in the panel: its title, the field, and the name it suggests.
+    let mut named: Vec<Rect> = find_texts(&shown, "Rating").into_iter().filter(|found| panel.contains(found.center())).collect();
+    named.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(named.len(), 3);
+    click(&mut app, 1280., named[1].center(), 4.3);
+    let shown = frame(&mut app, 1280., 4.9, vec![]);
+    click(&mut app, 1280., find_text(&shown, "Lens").expect("the list of fields").center(), 5.);
+    let shown = frame(&mut app, 1280., 5.6, vec![]);
+    assert_eq!(app.charts()[2].field, "lens");
+    assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2), "still open");
+    assert!(find_text(&shown, "Show").is_some());
+
+    // Leaving the page, as the toolbar does, closes the editor and keeps
+    // what it changed. (Shortcuts wait while the editor is open, as they
+    // do for the filter's rule editor.)
+    app.toggle_folder_view(FolderView::Statistics);
+    frame(&mut app, 1280., 5.64, vec![]);
+    assert_ne!(app.folder_view, FolderView::Statistics);
+    assert_eq!(app.chart_editor_state(), None, "the editor does not wait behind another view");
+    assert_eq!(app.charts()[2].field, "lens");
+    app.toggle_folder_view(FolderView::Statistics);
+    frame(&mut app, 1280., 5.68, vec![]);
+    assert_eq!(app.chart_editor_state(), None);
+    let at = pencil(&app, 2);
+    click(&mut app, 1280., at, 5.7);
+    frame(&mut app, 1280., 5.75, vec![]);
+    assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2));
+
+    // Esc closes the editor, not the page.
+    press(&mut app, egui::Key::Escape, Modifiers::NONE, 5.8);
+    frame(&mut app, 1280., 6., vec![]);
+    assert_eq!(app.chart_editor_state(), None);
+    assert_eq!(app.folder_view, FolderView::Statistics);
+
+    // Add chart: a new card at the end, with its editor open; the bin in
+    // the editor removes it again.
+    let shown = frame(&mut app, 1280., 6.2, vec![]);
+    click(&mut app, 1280., find_text(&shown, "Add chart").unwrap().center(), 6.3);
+    assert_eq!(app.charts().len(), 4);
+    // The page scrolls the new card into view, and the panel goes with it.
+    for step in 0..6 {
+        frame(&mut app, 1280., 6.9 + 0.5 * f64::from(step), vec![]);
+    }
+    let (index, panel) = app.chart_editor_state().expect("the new chart's editor");
+    assert_eq!(index, 3);
+    let panel = panel.expect("the panel");
+    // The bin is the editor's rightmost control.
+    click(&mut app, 1280., egui::pos2(panel.right() - 8. - 14., panel.top() + 8. + 14.), 10.);
+    assert_eq!(app.charts().len(), 3);
+    assert_eq!(app.chart_editor_state(), None);
+}
+
 /// A field with many values is grouped by its own scale (ISO in full
 /// stops). A click on a group filters from its lower edge up to, but not
 /// including, the next: two rules, and the next click replaces both.

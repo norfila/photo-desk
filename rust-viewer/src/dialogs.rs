@@ -366,15 +366,29 @@ pub(crate) fn switch(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Respon
     response
 }
 
-/// A dropdown of `choices` (value, label); one whose value is not among
-/// them shows the first.
-fn dropdown<T: PartialEq + Clone>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, value: &mut T, choices: &[(T, String)]) {
+/// A dropdown of `choices` (value, label), `width` wide; one whose value
+/// is not among them shows the first. The app's one dropdown: the
+/// preferences and the chart editor use it. Returns whether the value
+/// changed.
+pub(crate) fn dropdown_of<T: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut T,
+    choices: &[(T, String)],
+    width: f32,
+) -> bool {
     let shown = choices.iter().find(|(choice, _)| choice == value).or(choices.first()).map_or("", |(_, label)| label.as_str());
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(DROPDOWN).height(420.).show_ui(ui, |ui| {
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).height(420.).show_ui(ui, |ui| {
         for (choice, label) in choices {
-            ui.selectable_value(value, choice.clone(), label.as_str());
+            changed |= ui.selectable_value(value, choice.clone(), label.as_str()).changed();
         }
     });
+    changed
+}
+/// The dropdown at the width of a preferences row.
+fn dropdown<T: PartialEq + Clone>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, value: &mut T, choices: &[(T, String)]) {
+    dropdown_of(ui, id, value, choices, DROPDOWN);
 }
 
 /// Choices whose labels are text keys.

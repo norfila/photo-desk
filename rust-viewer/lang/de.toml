@@ -144,15 +144,32 @@ heatmap = "Wochentag × Uhrzeit"
 scatter = "Gegen eine andere Zahl"
 
 [stats.editor]
-new = "Neues Diagramm"
-edit = "Diagramm ändern"
 field = "Anzeigen"
+unit = "Einheit"
 kind = "Als"
 against = "Gegen"
+groups = "Gruppen"
 measure = "Balkenhöhe"
 name = "Name"
-save = "Speichern"
-cancel = "Abbrechen"
+
+[stats.groups]
+automatic = "Automatisch"
+automatic_hint = "Nach der Skala, die Fotografen für dieses Feld verwenden, oder in runden Schritten"
+each = "Jeder Wert"
+each_hint = "Ein Balken je Wert, für wenige Festbrennweiten oder ein Smartphone"
+steps = "Schritte"
+steps_hint = "Gleich breite Schritte, deren Breite Sie angeben"
+own = "Eigene"
+own_hint = "Zwischen Grenzen, die Sie eingeben"
+step_field = "Breite eines Schritts, etwa 10"
+edges_field = "16; 24; 35; 50"
+edges_note = "Eine Gruppe reicht von einer Grenze bis unter die nächste. Grenzen mit Semikolon oder Leerzeichen trennen; 1,4 ist eine Zahl."
+
+[stats.fallback]
+too_many = "Zu viele Werte für einen Balken je Wert: automatische Gruppen"
+no_step = "Schrittbreite eingeben: automatische Gruppen"
+step_fine = "Dieser Schritt ergibt zu viele Balken: automatische Gruppen"
+no_edges = "Grenzen eingeben: automatische Gruppen"
 
 [stats.group]
 under = "unter {value}"
