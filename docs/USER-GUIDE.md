@@ -161,7 +161,9 @@ nothing for is left out, and a line longer than the photo area ends in "…". In
 focused photo view the lines move below the toolbar when it is pinned and would
 cover them. The overlay is not drawn in the compare view.
 
-Press **Ctrl+I** (or the round **i** button) for photo information. At its top,
+Press **Ctrl+I** (or the round **i** button) for photo information. In the folder
+views (grid, photo with filmstrip, statistics, map) the panel stays as you left it,
+shown or closed, also after a restart; in the photo view it starts closed. At its top,
 **Histogram** and **Color wheel** switch between the RGB histogram and a color wheel
 of the kind video scopes draw: gray lies in the middle, stronger colors further out,
 and the direction is the hue (red at the top left, blue at the right, yellow at the

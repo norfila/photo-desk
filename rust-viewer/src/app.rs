@@ -399,6 +399,8 @@ impl PhotoApp {
             crate::keyword_list::KeywordList::load(settings.path.with_file_name("keywords.json"));
         let keymap = Keymap::new(&settings.preferences.shortcuts);
         let now = Instant::now();
+        // The panel on the right of the folder views, as it was left.
+        let info = settings.browsing.info;
         let mut app = Self {
             keymap,
             shortcut_editor: shortcuts::Editor::default(),
@@ -473,7 +475,7 @@ impl PhotoApp {
             view: View::default(),
             focused: false,
             fullscreen: false,
-            info: true,
+            info,
             viewer_info: false,
             metadata_search: String::new(),
             information_request,
@@ -1852,7 +1854,17 @@ impl PhotoApp {
         if self.focused || self.fullscreen {
             self.viewer_info = !self.viewer_info
         } else {
-            self.info = !self.info
+            self.set_info(!self.info);
+        }
+    }
+    /// Shows or hides the panel on the right of the folder views, and
+    /// keeps that for the next start. (The photo view's own panel starts
+    /// closed each time the photo view is entered.)
+    fn set_info(&mut self, shown: bool) {
+        self.info = shown;
+        if self.settings.browsing.info != shown {
+            self.settings.browsing.info = shown;
+            self.save_settings();
         }
     }
     fn toggle_ribbon(&mut self) {

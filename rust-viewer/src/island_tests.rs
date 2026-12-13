@@ -1655,6 +1655,37 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     assert_eq!(app.chart_editor_state(), None);
 }
 
+/// The panel on the right of the folder views is, after a restart, as it
+/// was left: closed stays closed. Asking for one of its tabs opens it
+/// again, and that is kept too. The photo view's own panel is separate.
+#[test]
+fn the_information_pane_is_as_it_was_left() {
+    let mut app = folder_view();
+    assert!(app.info && app.settings.browsing.info, "shown until it is closed");
+    app.toggle_info();
+    assert!(!app.info);
+    let saved = SettingsStore::load(app.settings.path.clone());
+    assert!(!saved.browsing.info, "written when it changes, not only on leaving");
+
+    // The next start.
+    let root = app.settings.path.parent().unwrap().to_path_buf();
+    let (_tx, rx) = mpsc::channel();
+    let mut again = PhotoApp::new(Context::default(), saved, ReviewStore::load(root.join("reviews.json")), rx, vec![], None);
+    assert!(!again.info);
+    // Its closed state holds in every folder view, the map among them.
+    again.folder_view = FolderView::Map;
+    assert!(!again.info);
+
+    again.show_location();
+    assert!(again.info && SettingsStore::load(again.settings.path.clone()).browsing.info);
+    // The photo view's panel does not change the folder views' one.
+    again.toggle_info();
+    assert!(!again.info);
+    again.focused = true;
+    again.toggle_info();
+    assert!(again.viewer_info && !again.info && !again.settings.browsing.info);
+}
+
 /// A timeline's step is chosen in its card's header; a cell of a grid of
 /// years filters to its month, and the next cell replaces it; the editor
 /// offers the step, the typical charts and the layouts.

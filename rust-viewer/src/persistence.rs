@@ -312,6 +312,9 @@ pub struct Browsing {
     pub roots: Vec<String>,
     /// A folder's photos come with those of the folders inside it.
     pub subfolders: bool,
+    /// The panel on the right of the folder views (information, keywords,
+    /// location) is shown.
+    pub info: bool,
 }
 pub const SORT_KEYS: [&str; 5] = ["name", "captured", "modified", "rating", "type"];
 pub const GRID_TILE: (f32, f32) = (96., 288.);
@@ -328,6 +331,7 @@ impl Default for Browsing {
             folders_width: 230.,
             roots: Vec::new(),
             subfolders: true,
+            info: true,
         }
     }
 }
@@ -344,6 +348,7 @@ impl Browsing {
         browsing.descending = value["descending"].as_bool().unwrap_or(false);
         browsing.folders = value["folders"].as_bool().unwrap_or(false);
         browsing.subfolders = value["subfolders"].as_bool().unwrap_or(true);
+        browsing.info = value["info"].as_bool().unwrap_or(true);
         let number = |key: &str, (low, high): (f32, f32), usual: f32| {
             value[key].as_f64().filter(|number| number.is_finite()).map_or(usual, |number| (number as f32).clamp(low, high))
         };
@@ -624,6 +629,7 @@ mod tests {
         store.browsing.descending = true;
         store.browsing.tile = 220.;
         store.browsing.folders = true;
+        store.browsing.info = false;
         assert!(store.browsing.add_root(r"C:\Photos"));
         assert!(!store.browsing.add_root(r"c:\photos"), "the same folder again");
         store.save().unwrap();
@@ -659,6 +665,11 @@ mod tests {
         assert_eq!(loaded.browsing.tile, GRID_TILE.1);
         assert_eq!(loaded.browsing.view, "grid");
         assert_eq!(loaded.browsing.roots, [r"D:\Photos"]);
+        assert!(!loaded.browsing.info, "the panel on the right stays closed");
+        // A settings file from before the panel's state was kept: shown, as it always was.
+        document["browsing"].as_object_mut().unwrap().remove("info");
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        assert!(SettingsStore::load(&path).browsing.info);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
     #[test]

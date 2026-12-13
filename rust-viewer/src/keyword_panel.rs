@@ -907,7 +907,7 @@ impl PhotoApp {
         if self.focused {
             self.viewer_info = true;
         } else {
-            self.info = true;
+            self.set_info(true);
         }
         self.side_tab = SideTab::Keywords;
         self.kw.focus_entry = true;
