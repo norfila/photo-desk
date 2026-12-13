@@ -10,8 +10,10 @@ use crate::metadata::field_title;
 use crate::types::Metadata;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::RwLock;
 
 pub const FLAGS: &[&str] = &["pick", "none", "reject"];
 
@@ -136,6 +138,93 @@ pub fn field_label(key: &str) -> String {
         }
     }
     field_title(key)
+}
+
+// ---------------------------------------------------------------------------
+// A photo's value for a field
+
+/// Crop factors by camera name, for cameras that do not write a 35 mm
+/// equivalent into their photos. Set from the preferences and held for the
+/// whole program, like the date and number formats, so that the filter, its
+/// value lists and the charts all read the same focal length.
+#[cfg(not(test))]
+static CROP_FACTORS: RwLock<BTreeMap<String, f64>> = RwLock::new(BTreeMap::new());
+// Tests run side by side in one process: each gets a table of its own.
+#[cfg(test)]
+thread_local! {
+    static CROP_FACTORS: RwLock<BTreeMap<String, f64>> = const { RwLock::new(BTreeMap::new()) };
+}
+#[cfg(not(test))]
+fn with_crop_factors<T>(read: impl FnOnce(&RwLock<BTreeMap<String, f64>>) -> T) -> T {
+    read(&CROP_FACTORS)
+}
+#[cfg(test)]
+fn with_crop_factors<T>(read: impl FnOnce(&RwLock<BTreeMap<String, f64>>) -> T) -> T {
+    CROP_FACTORS.with(read)
+}
+/// The crop factors that can be set: from a large medium format sensor
+/// (0.5) to the smallest phone and webcam sensors.
+pub const CROP_FACTOR_RANGE: std::ops::RangeInclusive<f64> = 0.3..=30.;
+
+pub fn set_crop_factors(factors: &BTreeMap<String, f64>) {
+    with_crop_factors(|table| {
+        let mut held = table.write().unwrap_or_else(|e| e.into_inner());
+        if *held != *factors {
+            held.clone_from(factors);
+        }
+    });
+}
+fn crop_factor(camera: &str) -> Option<f64> {
+    with_crop_factors(|table| table.read().unwrap_or_else(|e| e.into_inner()).get(camera).copied())
+        .filter(|factor| factor.is_finite() && *factor > 0.)
+}
+
+/// A photo's focal length as 35 mm equivalent, and where it comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Equivalent {
+    /// The file states it.
+    Stated(f64),
+    /// The focal length times the crop factor set for the camera.
+    ByFactor(f64),
+    /// There is a focal length, but nothing to convert it with.
+    Unknown,
+    /// The photo has no focal length.
+    Absent,
+}
+
+/// A focal length above zero: some cameras write 0 for "not known".
+fn focal(metadata: &Metadata, field: &str) -> Option<f64> {
+    metadata.get(field).and_then(|raw| parse_number(field, raw)).filter(|v| *v > 0.)
+}
+
+pub fn equivalent_focal(metadata: &Metadata) -> Equivalent {
+    if let Some(stated) = focal(metadata, "focal_length_35mm") {
+        return Equivalent::Stated(stated);
+    }
+    let Some(length) = focal(metadata, "focal_length") else {
+        return Equivalent::Absent;
+    };
+    match metadata.get("camera").and_then(|camera| crop_factor(camera.trim())) {
+        Some(factor) => Equivalent::ByFactor((length * factor).round()),
+        None => Equivalent::Unknown,
+    }
+}
+
+/// What `field` says for a photo: the one lookup behind the filter, its
+/// value lists and the charts. A focal length of 0 is no value, and the
+/// 35 mm equivalent is worked out where the file leaves it out and the
+/// camera has a crop factor.
+pub fn metadata_value<'a>(metadata: &'a Metadata, field: &str) -> Option<Cow<'a, str>> {
+    let stored = || metadata.get(field).map(|v| v.trim()).filter(|v| !v.is_empty()).map(Cow::Borrowed);
+    match field {
+        "focal_length_35mm" => match equivalent_focal(metadata) {
+            Equivalent::Stated(_) => stored(),
+            Equivalent::ByFactor(length) => Some(Cow::Owned(format!("{length:.0} mm"))),
+            Equivalent::Unknown | Equivalent::Absent => None,
+        },
+        "focal_length" => focal(metadata, field).and_then(|_| stored()),
+        _ => stored(),
+    }
 }
 
 /// The comparisons a field offers, in menu order.
@@ -300,11 +389,8 @@ impl Rule {
             }
             _ => {}
         }
-        let raw = photo
-            .metadata
-            .and_then(|m| m.get(&self.field))
-            .map(|v| v.trim())
-            .filter(|v| !v.is_empty());
+        let raw = photo.metadata.and_then(|m| metadata_value(m, &self.field));
+        let raw = raw.as_deref();
         match self.op.as_str() {
             "set" => return raw.is_some(),
             "empty" => return raw.is_none(),
@@ -997,7 +1083,9 @@ impl Facets {
                 if value.is_empty() || value.len() > 100 || value.starts_with("Opaque binary") || !filterable(key) {
                     continue;
                 }
-                if key == "captured_at" {
+                if key == "focal_length" || key == "focal_length_35mm" {
+                    // Counted below, as the filter reads them.
+                } else if key == "captured_at" {
                     if let Some(day) = normalize_date(value) {
                         add(&mut counts, key, day);
                     }
@@ -1007,6 +1095,13 @@ impl Facets {
                     }
                 } else {
                     add(&mut counts, key, value.to_owned());
+                }
+            }
+            if let Some(metadata) = photo.metadata {
+                for field in ["focal_length", "focal_length_35mm"] {
+                    if let Some(value) = metadata_value(metadata, field) {
+                        add(&mut counts, field, value.into_owned());
+                    }
                 }
             }
         }
@@ -1256,6 +1351,42 @@ mod tests {
     }
     fn rule(field: &str, op: &str, values: &[&str]) -> Rule {
         Rule::new(field, op, values.iter().map(|v| (*v).into()).collect())
+    }
+
+    #[test]
+    fn the_35_mm_equivalent_is_stated_or_worked_out_with_the_cameras_crop_factor() {
+        set_crop_factors(&BTreeMap::from([("Test Phone".to_owned(), 7.2)]));
+        let stated = metadata(&[("camera", "Test Camera"), ("focal_length", "50.0 mm"), ("focal_length_35mm", "75 mm")]);
+        // Some phones write 0 for "not known".
+        let phone = metadata(&[("camera", "Test Phone"), ("focal_length", "3.9 mm"), ("focal_length_35mm", "0 mm")]);
+        let unknown = metadata(&[("camera", "Test Webcam"), ("focal_length", "4.2 mm")]);
+        let none = metadata(&[("camera", "Test Webcam"), ("focal_length", "0.0 mm")]);
+        assert_eq!(equivalent_focal(&stated), Equivalent::Stated(75.));
+        assert_eq!(equivalent_focal(&phone), Equivalent::ByFactor(28.), "3.9 mm × 7.2, to the millimetre");
+        assert_eq!(equivalent_focal(&unknown), Equivalent::Unknown);
+        assert_eq!(equivalent_focal(&none), Equivalent::Absent);
+        assert_eq!(metadata_value(&stated, "focal_length_35mm").as_deref(), Some("75 mm"));
+        assert_eq!(metadata_value(&phone, "focal_length_35mm").as_deref(), Some("28 mm"));
+        assert_eq!(metadata_value(&unknown, "focal_length_35mm"), None);
+        assert_eq!(metadata_value(&none, "focal_length"), None, "a focal length of 0 is no focal length");
+        assert_eq!(metadata_value(&phone, "camera").as_deref(), Some("Test Phone"));
+
+        // The filter reads the same value.
+        let shots = [&stated, &phone, &unknown, &none].map(|m| photo("x.jpg", 0, "none", Some(m)));
+        let matching = |rule: Rule| shots.iter().map(|p| rule.matches(p, TODAY)).collect::<Vec<_>>();
+        assert_eq!(matching(rule("focal_length_35mm", "lt", &["35"])), [false, true, false, false]);
+        assert_eq!(matching(rule("focal_length_35mm", "empty", &[])), [false, false, true, true]);
+        assert_eq!(matching(rule("focal_length", "set", &[])), [true, true, true, false]);
+        // And so do the lists the filter offers its values from.
+        let facets = Facets::build(shots.iter().cloned());
+        assert_eq!(facets.count("focal_length_35mm", "28 mm"), 1);
+        assert_eq!(facets.count("focal_length_35mm", "0 mm"), 0);
+        assert_eq!(facets.values("focal_length_35mm").len(), 2);
+        assert_eq!(facets.values("focal_length").len(), 3);
+
+        // Without the factor, the phone's photo has no equivalent again.
+        set_crop_factors(&BTreeMap::new());
+        assert_eq!(equivalent_focal(&phone), Equivalent::Unknown);
     }
 
     #[test]

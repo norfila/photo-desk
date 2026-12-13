@@ -1544,6 +1544,111 @@ fn statistics_charts_filter_with_a_click() {
     assert_eq!(app.folder_view, FolderView::Photo);
 }
 
+/// A field with many values is grouped by its own scale (ISO in full
+/// stops). A click on a group filters from its lower edge up to, but not
+/// including, the next: two rules, and the next click replaces both.
+#[test]
+fn a_group_of_numbers_filters_with_two_rules() {
+    use crate::charts::{ChartKind, ChartSpec};
+    let mut app = indexed_folder();
+    let values = [50, 64, 100, 125, 160, 200, 250, 320, 400, 400, 500, 640, 800, 1000, 1250, 1600, 3200, 6400, 12800, 25600, 51200];
+    app.paths = (0..values.len()).map(|i| PathBuf::from(format!("{i:02}.jpg"))).collect();
+    app.visible = app.paths.clone();
+    app.current = Some(app.paths[0].clone());
+    app.metadata = app.paths.iter().zip(values).map(|(path, iso)| (path.clone(), Metadata::from([("iso".to_string(), iso.to_string())]))).collect();
+    app.settings.preferences.charts = Some(vec![ChartSpec::new(ChartKind::Bars, "iso"), ChartSpec::new(ChartKind::Bars, "camera")]);
+    frame(&mut app, 1280., 0., vec![]);
+    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    let shown = frame(&mut app, 1280., 0.2, vec![]);
+    // Eleven groups do not fit their labels ("12800–25600") in half the
+    // window: the axis shows the edges between the bars.
+    assert!(find_text(&shown, "12800–25600").is_none());
+    let edge = |text: &str| find_text(&shown, text).unwrap_or_else(|| panic!("the edge {text}")).center();
+    let (from, to, next) = (edge("400"), edge("800"), edge("1600"));
+    assert!(find_text(&shown, "100").is_some() && find_text(&shown, "51200").is_some(), "every edge is named");
+
+    // The bar between two edges: 400, 400, 500 and 640, but not 800.
+    click(&mut app, 1280., egui::pos2((from.x + to.x) / 2., from.y - 40.), 0.3);
+    assert_eq!(app.filter.rules, [rule("iso", "ge", &["400"]), rule("iso", "lt", &["800"])]);
+    assert_eq!(names(&app.visible), ["08.jpg", "09.jpg", "10.jpg", "11.jpg"]);
+
+    // The whole folder again, and the next group: its range replaces the first.
+    app.stats.whole_folder = true;
+    let shown = frame(&mut app, 1280., 1., vec![]);
+    // The filter's chip says "800" too: the one on the chart's axis is meant.
+    let on_axis = find_texts(&shown, "800").into_iter().any(|found| found.center() == to);
+    assert!(on_axis, "the same chart as before");
+    click(&mut app, 1280., egui::pos2((to.x + next.x) / 2., to.y - 40.), 1.2);
+    assert_eq!(app.filter.rules, [rule("iso", "ge", &["800"]), rule("iso", "lt", &["1600"])]);
+    assert_eq!(names(&app.visible), ["12.jpg", "13.jpg", "14.jpg"]);
+}
+
+/// A focal length chart counts the 35 mm equivalent. Photos that state none
+/// are named under the chart, and a crop factor for their camera brings
+/// them in; the switch in the card's header goes back to the recorded value.
+#[test]
+fn a_focal_length_chart_counts_the_35_mm_equivalent_and_takes_crop_factors() {
+    use crate::charts::{ChartKind, ChartSpec};
+    let mut app = indexed_folder();
+    // a.jpg states its equivalent; the cameras of b.jpg and c.jpg write none.
+    let lengths: [(&str, &[(&str, &str)]); 3] = [
+        ("a.jpg", &[("focal_length", "50.0 mm"), ("focal_length_35mm", "50 mm")]),
+        ("b.jpg", &[("focal_length", "6.0 mm")]),
+        ("c.jpg", &[("focal_length", "4.0 mm"), ("focal_length_35mm", "0 mm")]),
+    ];
+    for (name, pairs) in lengths {
+        let metadata = app.metadata.get_mut(Path::new(name)).unwrap();
+        metadata.extend(pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())));
+    }
+    app.settings.preferences.charts = Some(vec![ChartSpec::new(ChartKind::Bars, "focal_length")]);
+    frame(&mut app, 1280., 0., vec![]);
+    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    let shown = frame(&mut app, 1280., 0.2, vec![]);
+    assert!(find_text(&shown, "50–85").is_some(), "the photo that states its equivalent");
+    assert!(find_text(&shown, "< 16").is_none(), "recorded lengths are not on this scale");
+    assert!(find_text(&shown, "2 photos without a 35 mm equivalent").is_some());
+
+    // The line under the chart opens the list of those cameras.
+    let link = find_text(&shown, "Set crop factor…").expect("the way to fix it");
+    click(&mut app, 1280., link.center(), 0.3);
+    let shown = frame(&mut app, 1280., 0.5, vec![]);
+    assert!(find_text(&shown, "Crop factors").is_some());
+    assert!(find_text(&shown, "NIKON D850").is_some() && find_text(&shown, "SONY ILCE-7RM5").is_some());
+    assert!(find_text(&shown, "SONY ILCE-7M3").is_none(), "its photo states the equivalent");
+    // Cameras with as many photos stand by name: the first field is the Nikon's.
+    let fields = find_texts(&shown, "1.5 or 28 mm");
+    assert_eq!(fields.len(), 2);
+    click(&mut app, 1280., fields[0].center(), 0.6);
+    type_text(&mut app, "7", 0.8);
+    assert_eq!(app.settings.preferences.crop_factors.get("NIKON D850"), Some(&7.));
+    let shown = frame(&mut app, 1280., 1.5, vec![]);
+    assert!(find_text(&shown, "24–35").is_some(), "4 mm × 7 = 28 mm joins the chart");
+    assert!(find_text(&shown, "1 photo without a 35 mm equivalent · 1 by crop factor").is_some());
+    assert!(find_text(&shown, "4 mm → 28 mm").is_some());
+
+    // The filter reads the worked-out value too.
+    app.set_filter(PhotoFilter::with(vec![rule("focal_length_35mm", "lt", &["35"])]));
+    assert_eq!(names(&app.visible), ["c.jpg"]);
+
+    // Esc closes the list, not the page; then back to the recorded lengths.
+    press(&mut app, egui::Key::Escape, Modifiers::NONE, 2.);
+    let shown = frame(&mut app, 1280., 2.2, vec![]);
+    assert_eq!(app.folder_view, FolderView::Statistics);
+    assert!(find_text(&shown, "Crop factors").is_none());
+    let recorded = find_text(&shown, "As recorded").expect("the unit switch");
+    click(&mut app, 1280., recorded.center(), 2.4);
+    assert!(app.charts()[0].recorded);
+    app.stats.whole_folder = true;
+    let shown = frame(&mut app, 1280., 3.2, vec![]);
+    let short = find_text(&shown, "< 16").expect("4 mm and 6 mm, as recorded");
+    assert!(find_text_starting(&shown, "1 photo without").is_none(), "nothing is left out of the recorded lengths");
+    // A click on a recorded group takes the place of the range on the equivalent.
+    click(&mut app, 1280., short.center() - egui::vec2(0., 40.), 3.4);
+    assert_eq!(app.filter.rules, [rule("focal_length", "lt", &["16"])]);
+    assert_eq!(names(&app.visible), ["b.jpg", "c.jpg"]);
+    crate::filters::set_crop_factors(&Default::default());
+}
+
 /// The map groups photos taken close together; a box drawn with Shift held
 /// filters to the photos inside it.
 #[test]

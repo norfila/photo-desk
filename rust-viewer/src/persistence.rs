@@ -50,6 +50,10 @@ pub struct ViewPreferences {
     /// the built-in set can still improve.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub charts: Option<Vec<crate::charts::ChartSpec>>,
+    /// Crop factors by camera name, for cameras that do not write a 35 mm
+    /// equivalent into their photos (see `filters::equivalent_focal`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub crop_factors: BTreeMap<String, f64>,
     /// The map's background: `builtin` (offline), `streets` (OpenStreetMap)
     /// or `satellite` (Sentinel-2 cloudless by EOX).
     pub map_layer: String,
@@ -135,6 +139,7 @@ impl Default for ViewPreferences {
             date_format: crate::lang::AUTO.into(),
             number_format: crate::lang::AUTO.into(),
             charts: None,
+            crop_factors: BTreeMap::new(),
             map_layer: "builtin".into(),
             filmstrip_height: 150.,
             gps_markers: false,
@@ -239,6 +244,13 @@ impl ViewPreferences {
                 .take(32)
                 .collect();
             preferences.charts = Some(charts);
+        }
+        if let Some(factors) = object.get("crop_factors").and_then(Value::as_object) {
+            for (camera, factor) in factors.iter().take(500) {
+                if let Some(factor) = factor.as_f64().filter(|f| crate::filters::CROP_FACTOR_RANGE.contains(f)) {
+                    preferences.crop_factors.insert(camera.clone(), factor);
+                }
+            }
         }
         if let Some(value) = object.get("filmstrip_height").and_then(Value::as_f64) {
             preferences.filmstrip_height = value as f32;
@@ -809,6 +821,23 @@ mod tests {
         assert!(!SettingsStore::load(&path).preferences.show_empty_metadata);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+    #[test]
+    fn crop_factors_are_saved_and_checked_on_loading() {
+        let path = path();
+        let mut store = SettingsStore::load(&path);
+        assert!(store.preferences.crop_factors.is_empty());
+        store.preferences.crop_factors.insert("ZUK Z1".into(), 7.2);
+        store.save().unwrap();
+        let again = SettingsStore::load(&path);
+        assert_eq!(again.preferences.crop_factors.get("ZUK Z1"), Some(&7.2));
+        assert_eq!(again.export_value()["preferences"]["crop_factors"]["ZUK Z1"], 7.2);
+        // Only factors a sensor can have are taken from a settings file.
+        let value = serde_json::json!({"crop_factors": {"A": 1.5, "B": 0, "C": "x", "D": 400, "E": -2}});
+        let preferences = ViewPreferences::from_value(&value);
+        assert_eq!(preferences.crop_factors.keys().collect::<Vec<_>>(), ["A"]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn charts_and_the_street_map_choice_are_saved_and_exported() {
         use crate::charts::{ChartKind, ChartSpec, Measure};

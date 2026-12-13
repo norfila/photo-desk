@@ -154,6 +154,33 @@ name = "Name"
 save = "Speichern"
 cancel = "Abbrechen"
 
+[stats.group]
+under = "unter {value}"
+from = "ab {value}"
+range = "{from} bis unter {to}"
+
+[stats.unit]
+equivalent = "35-mm-Äquivalent"
+equivalent_hint = "Alle Kameras auf einer Skala: die Brennweite, die eine Vollformatkamera für denselben Bildausschnitt bräuchte"
+recorded = "Wie aufgezeichnet"
+recorded_hint = "Die tatsächliche Brennweite des Objektivs, wie sie in der Datei steht"
+
+[stats.equivalent]
+unknown = "{photos} ohne 35-mm-Äquivalent"
+by_factor = "{photos} per Cropfaktor"
+and_by_factor = "{count} per Cropfaktor"
+set = "Cropfaktor festlegen…"
+change = "Cropfaktoren…"
+
+[stats.crop]
+title = "Cropfaktoren"
+intro = "Diese Kameras schreiben kein 35-mm-Äquivalent in ihre Fotos. Geben Sie für jede Kamera den Cropfaktor an oder wem ihr Objektiv entspricht, dann erscheinen ihre Fotos in den Brennweiten-Diagrammen und -Filtern."
+none = "Jedes Foto mit Brennweite in diesem Ordner nennt sein 35-mm-Äquivalent."
+hint = "1,5 oder 28 mm"
+use = "{factor} übernehmen"
+use_hint = "Aus der Sensorgröße berechnet, die in diesen Dateien steht. Bei zugeschnittenen oder verkleinerten Kopien stimmt der Wert nicht."
+sizes = "Übliche Sensoren: Vollformat 1 · APS-C 1,5 (Canon 1,6) · Four Thirds 2 · 1 Zoll 2,7 · Smartphones etwa 5 bis 8"
+
 [map]
 title = "Karte"
 north = "N"
@@ -528,6 +555,7 @@ title = "FOTOINFORMATIONEN"
 show_empty = "Leere Felder anzeigen"
 search = "Metadaten durchsuchen…"
 partial = "Einige eingebettete Metadaten konnten nicht gelesen werden"
+calculated = "{value} (berechnet)"
 histogram = "RGB-Histogramm"
 histogram_short = "Histogramm"
 wheel = "Farbkreis"

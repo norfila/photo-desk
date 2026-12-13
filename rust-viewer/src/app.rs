@@ -2851,18 +2851,33 @@ impl PhotoApp {
                 if let Some(data) = &data {
                     metadata.extend(data.metadata.clone());
                 }
+                // A 35 mm equivalent the file leaves out, worked out with the
+                // camera's crop factor, is shown and marked as calculated.
+                if let crate::filters::Equivalent::ByFactor(length) = crate::filters::equivalent_focal(&metadata) {
+                    metadata.insert("focal_length_35mm".into(), tf("info.calculated", &[("value", &format!("{length:.0} mm"))]));
+                }
                 let detail_error = detailed.is_some_and(Result::is_err);
                 // Values as the folder's metadata index records them, so a
                 // "Filter by this value" rule matches this photo exactly.
                 let indexed: HashMap<String, String> = detailed
                     .and_then(|result| result.as_ref().ok())
                     .map(|m| {
-                        m.iter()
+                        let mut indexed: HashMap<String, String> = m
+                            .iter()
                             .filter(|(key, value)| {
                                 crate::filters::filterable(key) && !value.trim().is_empty()
                             })
                             .map(|(k, v)| (k.clone(), v.clone()))
-                            .collect()
+                            .collect();
+                        // Focal lengths as the filter reads them: a stated 0 is no
+                        // value, and the equivalent may come from a crop factor.
+                        for field in ["focal_length", "focal_length_35mm"] {
+                            match crate::filters::metadata_value(m, field) {
+                                Some(value) => indexed.insert(field.into(), value.into_owned()),
+                                None => indexed.remove(field),
+                            };
+                        }
+                        indexed
                     })
                     .unwrap_or_default();
                 self.side_tabs(ui);
@@ -3623,6 +3638,7 @@ impl PhotoApp {
         self.keymap = Keymap::new(&self.settings.preferences.shortcuts);
         lang::set_language(&self.settings.preferences.language, lang::directory().as_deref());
         lang::set_formats(&self.settings.preferences.date_format, &self.settings.preferences.number_format);
+        self.crop_factors_changed();
         self.ctx.set_theme(theme::preference(&self.settings.preferences.appearance));
         crate::caption::set_merged(self.settings.preferences.merge_title_bar);
         if self.focused || self.fullscreen {
@@ -3639,6 +3655,7 @@ impl PhotoApp {
                     prefs.show_filter_bar = self.settings.preferences.show_filter_bar;
                     prefs.gps_markers = self.settings.preferences.gps_markers;
                     prefs.tile_keywords = self.settings.preferences.tile_keywords;
+                    prefs.crop_factors = self.settings.preferences.crop_factors.clone();
                     let reading_files = !self.settings.preferences.write_xmp && prefs.write_xmp;
                     self.settings.preferences = prefs;
                     self.preferences_changed();
@@ -5256,6 +5273,52 @@ impl PhotoApp {
                         self.show_folder_view(FolderView::Map);
                         self.open_photos(spot);
                     }
+                    60 => {
+                        // Statistics with cameras that state no 35 mm
+                        // equivalent: an older Canon whose files give the
+                        // sensor size, and a phone with a crop factor set.
+                        // Isolated settings; no files change.
+                        self.dialogs = Dialogs::default();
+                        self.set_filter(PhotoFilter::default());
+                        self.browser();
+                        self.capture_sample_metadata();
+                        for (i, path) in self.paths.clone().iter().enumerate() {
+                            let Some(data) = self.metadata.get_mut(path) else {
+                                continue;
+                            };
+                            let sample: &[(&str, &str)] = match i % 6 {
+                                1 => &[
+                                    ("camera", "Canon EOS 350D DIGITAL"),
+                                    ("lens", "EF 50mm f/1.8 II"),
+                                    ("focal_length", "50.0 mm"),
+                                    ("EXIF/Photo/FocalPlaneXResolution", "3954.2 pixels per inch"),
+                                    ("EXIF/Photo/FocalPlaneResolutionUnit", "inch"),
+                                    ("EXIF/Photo/PixelXDimension", "3456 pixels"),
+                                ],
+                                4 => &[("camera", "OnePlus Nord 2T"), ("lens", ""), ("focal_length", "5.6 mm"), ("focal_length_35mm", "0 mm")],
+                                _ => continue,
+                            };
+                            if i % 6 == 1 {
+                                data.remove("focal_length_35mm");
+                            }
+                            data.extend(sample.iter().map(|(key, value)| (key.to_string(), value.to_string())));
+                        }
+                        self.settings.preferences.charts = Some(vec![
+                            crate::charts::ChartSpec::new(crate::charts::ChartKind::Bars, "focal_length"),
+                            // A long title beside the unit switch.
+                            crate::charts::ChartSpec {
+                                measure: crate::charts::Measure::Average,
+                                value_field: "focal_length".into(),
+                                ..crate::charts::ChartSpec::new(crate::charts::ChartKind::Bars, "camera")
+                            },
+                            crate::charts::ChartSpec::new(crate::charts::ChartKind::Bars, "iso"),
+                            crate::charts::ChartSpec::new(crate::charts::ChartKind::Bars, "exposure"),
+                        ]);
+                        self.settings.preferences.crop_factors = std::collections::BTreeMap::from([("OnePlus Nord 2T".to_owned(), 4.3)]);
+                        self.crop_factors_changed();
+                        self.show_folder_view(FolderView::Statistics);
+                        self.open_crop_factors(self.canvas_rect.left_top() + egui::vec2(280., 318.));
+                    }
                     57 => {
                         // The Photos menu for a selection of three: the
                         // rating and flag say how many they change.
@@ -5308,6 +5371,8 @@ impl PhotoApp {
                 ("lens", lenses[i % lenses.len()].to_owned()),
                 ("iso", [100, 400, 800, 3200, 200, 1600][i % 6].to_string()),
                 ("focal_length", [24, 85, 16, 200, 35, 70][i % 6].to_string() + ".0 mm"),
+                // Full-frame cameras: the equivalent is the focal length itself.
+                ("focal_length_35mm", [24, 85, 16, 200, 35, 70][i % 6].to_string() + " mm"),
                 ("aperture", ["f/2.8", "f/1.4", "f/8", "f/4", "f/5.6", "f/2.8"][i % 6].to_owned()),
                 ("exposure", ["1/250 s", "1/1000 s", "1/60 s", "1/500 s", "1/125 s", "1/2000 s"][i % 6].to_owned()),
                 ("captured_at", format!("2026:06:{:02} {:02}:15:00", 1 + i * 2, 7 + (i * 3) % 14)),
@@ -5343,7 +5408,7 @@ impl PhotoApp {
                 2 | 3 | 10 => 1700,
                 // The metadata index feeds the search, the slider and the calendar.
                 17 | 19 | 21 | 24 | 25 | 26 | 36 | 41..=50 => 1200,
-                27..=30 | 33 | 59 => 1500,
+                27..=30 | 33 | 59 | 60 => 1500,
                 // Street tiles come over the internet.
                 31 => 6000,
                 _ => 350,
@@ -5424,6 +5489,7 @@ impl PhotoApp {
                     "photos-menu",
                     "about",
                     "map-place",
+                    "statistics-crop",
                 ];
                 let mode = modes[cap.step - photos];
                 cap.records.push(serde_json::json!({"mode":mode,"ok":true,"focused":self.focused,"fullscreen":self.fullscreen,"show_ribbon":self.settings.preferences.show_ribbon,"island":self.chrome_rect.map(|r|[r.left(),r.top(),r.width(),r.height()]),"canvas":[self.canvas_rect.left(),self.canvas_rect.top(),self.canvas_rect.width(),self.canvas_rect.height()]}));
@@ -5512,6 +5578,7 @@ pub fn run() {
     };
     lang::set_language(&settings.preferences.language, lang::directory().as_deref());
     lang::set_formats(&settings.preferences.date_format, &settings.preferences.number_format);
+    crate::filters::set_crop_factors(&settings.preferences.crop_factors);
     let (tx, rx) = mpsc::channel();
     if !isolated_mode && !new_window {
         if let Err(e) = platform::start_instance(tx) {

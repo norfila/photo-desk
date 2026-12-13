@@ -395,14 +395,34 @@ ISO, and when photos are taken (weekday × hour).
 
 - **Add chart** makes your own: choose the field to **Show** (camera, lens, ISO, focal
   length, aperture, shutter speed, rating, flag, file type, keywords, city, and the
-  other metadata fields) and how to draw it. Text fields become bars; numbers become a
-  bar per value (50 mm, f/2.8) or ranges when there are many, or dots **against**
-  another number (aperture against focal length); the capture date becomes a timeline
-  (by hour, day, month, or year as the dates span) or a weekday × hour grid.
+  other metadata fields) and how to draw it. Text fields become bars; numbers become
+  groups, or dots **against** another number (aperture against focal length); the
+  capture date becomes a timeline (by hour, day, month, or year as the dates span) or
+  a weekday × hour grid.
+- **Groups of numbers** follow the scale photographers use: focal lengths in classes
+  (16, 24, 35, 50, 85, 135, 200, 400, 600 mm), ISO and aperture in full stops, shutter
+  speeds in steps of two stops. Other number fields, such as the width, get a bar per
+  value while there are few and round steps otherwise. A group runs from its lower
+  edge up to, but not including, the next: a photo at 35 mm counts in 35–50. Groups
+  without photos at either end are left out; an empty one in between stays, so a gap
+  shows. A narrow chart names the edges between the bars instead of each group; point
+  at a bar to read its range.
+- **Focal length** is counted as **35 mm equivalent**, so a phone and a full-frame
+  camera stand on one scale; **As recorded** in the chart's header shows the lens's real
+  focal length instead. Where a file does not state its equivalent, the line under the
+  chart says how many photos are left out. **Set crop factor…** lists those cameras:
+  enter each camera's crop factor (1.5), or what its lens equals (28 mm), and its photos
+  join the chart. Where the files state the sensor's size, the list offers the factor
+  that follows from it (**Use 1.62**); it is wrong for cropped or resized copies, so it
+  is only taken when you click it. Crop factors are saved with the preferences. The
+  filter's **35 mm equivalent** field and the information panel use them too; the
+  panel marks such a value as calculated.
 - **Bar height** counts photos, or shows the average, lowest, or highest value of a
-  number field per bar, such as the average ISO per lens.
+  number field per bar, such as the average ISO per lens. A lens none of whose photos
+  has that value gets no bar.
 - **Click a bar** to filter to its photos: a lens is added to the filter, a day or a
-  range replaces the field's earlier range. Charts update as the filter changes.
+  range replaces the field's earlier range. A group of numbers adds two rules, from its
+  lower edge (≥) and below its upper one (<). Charts update as the filter changes.
 - The pencil changes a chart and the bin removes it. **Default charts** brings the
   starting set back. Charts are saved with the preferences and travel with an
   exported settings file.

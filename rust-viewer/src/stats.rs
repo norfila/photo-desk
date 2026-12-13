@@ -4,11 +4,26 @@
 //! straight to the photos behind it.
 
 use super::*;
-use crate::charts::{self, Bar, ChartData, ChartKind, ChartSpec, Measure};
+use crate::charts::{self, Bar, CameraGap, ChartData, ChartKind, ChartSpec, Counted, Measure};
 use crate::filters::{Rule, add_value_rule, field_label, takes_list};
 
 const CARD_HEIGHT: f32 = 270.;
 const GAP: f32 = 14.;
+/// The line under a chart that says what it left out.
+const NOTE_HEIGHT: f32 = 20.;
+const CROP_WIDTH: f32 = 560.;
+
+/// The list of cameras without a 35 mm equivalent, open over the page.
+struct CropUi {
+    anchor: Pos2,
+    cameras: Vec<CameraGap>,
+    /// The photos and details the cameras were gathered from.
+    gathered: (usize, usize),
+    /// What is typed for a camera, kept as typed ("28 mm").
+    drafts: HashMap<String, String>,
+    rect: Option<Rect>,
+    changed: bool,
+}
 
 #[derive(Default)]
 pub(super) struct StatsUi {
@@ -16,7 +31,8 @@ pub(super) struct StatsUi {
     pub whole_folder: bool,
     /// The chart being edited: its place (none for a new chart) and draft.
     editor: Option<(Option<usize>, ChartSpec)>,
-    cache: Option<(u64, Instant, Vec<ChartData>)>,
+    crop: Option<CropUi>,
+    cache: Option<(u64, Instant, Vec<Counted>)>,
 }
 
 impl PhotoApp {
@@ -31,7 +47,7 @@ impl PhotoApp {
 
     /// The charts' numbers, recounted when the photos or charts change, and
     /// at most twice a second while metadata or reviews come in.
-    fn chart_data(&mut self, charts: &[ChartSpec]) -> Vec<ChartData> {
+    fn chart_data(&mut self, charts: &[ChartSpec]) -> Vec<Counted> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let paths = if self.stats.whole_folder { &self.paths } else { &self.visible };
@@ -44,26 +60,58 @@ impl PhotoApp {
             }
         }
         let photos: Vec<crate::filters::Photo> = paths.iter().map(|p| self.photo(p)).collect();
-        let data: Vec<ChartData> = charts.iter().map(|spec| charts::compute(spec, &photos)).collect();
+        let data: Vec<Counted> = charts.iter().map(|spec| charts::count(spec, &photos)).collect();
         self.stats.cache = Some((signature, Instant::now(), data.clone()));
         data
     }
 
-    /// A click on a bar: its rule joins the filter. A value of a list rule
+    /// A click on a bar: its rules join the filter. A value of a list rule
     /// ("Lens is …") is added to the list; a range or a day replaces the
-    /// field's earlier range.
-    fn apply_chart_rule(&mut self, rule: Rule) {
+    /// field's earlier range. A group of numbers brings two rules, "from"
+    /// and "below", which together are its range.
+    fn apply_chart_rules(&mut self, rules: Vec<Rule>) {
         let mut filter = self.filter.clone();
         filter.enabled = true;
-        if takes_list(&rule.op) {
-            add_value_rule(&mut filter, &rule.field, &rule.values[0], &rule.op);
-        } else {
-            filter.rules.retain(|r| r.field != rule.field || takes_list(&r.op));
-            filter.rules.push(rule.clone());
+        for (index, rule) in rules.iter().enumerate() {
+            if takes_list(&rule.op) {
+                add_value_rule(&mut filter, &rule.field, &rule.values[0], &rule.op);
+            } else {
+                if index == 0 {
+                    // The focal length and its 35 mm equivalent are one scale read two
+                    // ways: a range on either gives way to the new one.
+                    let focal = |field: &str| matches!(field, "focal_length" | "focal_length_35mm");
+                    filter.rules.retain(|r| !(r.field == rule.field || (focal(&r.field) && focal(&rule.field))) || takes_list(&r.op));
+                }
+                filter.rules.push(rule.clone());
+            }
         }
         self.stats.whole_folder = false;
         self.set_filter(filter);
-        self.notice(tf("stats.filtered", &[("rule", &rule.describe()), ("count", &self.count_text())]));
+        let described = rules.iter().map(Rule::describe).collect::<Vec<_>>().join(", ");
+        self.notice(tf("stats.filtered", &[("rule", &described), ("count", &self.count_text())]));
+    }
+
+    /// Opens the list of cameras without a 35 mm equivalent below `anchor`.
+    pub(super) fn open_crop_factors(&mut self, anchor: Pos2) {
+        self.stats.crop = Some(CropUi {
+            anchor,
+            cameras: Vec::new(),
+            gathered: (usize::MAX, usize::MAX),
+            drafts: HashMap::new(),
+            rect: None,
+            changed: false,
+        });
+    }
+
+    /// The crop factors changed: everything that reads a 35 mm equivalent
+    /// reads it again.
+    pub(super) fn crop_factors_changed(&mut self) {
+        crate::filters::set_crop_factors(&self.settings.preferences.crop_factors);
+        self.stats.cache = None;
+        self.facets_dirty = true;
+        if self.filter.active() && self.filter.rules.iter().any(|rule| rule.field == "focal_length_35mm") {
+            self.apply_filter(None);
+        }
     }
 
     pub(super) fn stats_canvas(&mut self, ui: &mut egui::Ui, area: Rect) {
@@ -156,24 +204,32 @@ impl PhotoApp {
                 self.stats.cache = None;
                 self.save_settings();
             }
-            Some(StatsAction::Filter(rule)) => self.apply_chart_rule(rule),
+            Some(StatsAction::Filter(rules)) => self.apply_chart_rules(rules),
+            Some(StatsAction::Recorded(index, recorded)) => {
+                let mut charts = charts;
+                if let Some(chart) = charts.get_mut(index) {
+                    chart.recorded = recorded;
+                    self.set_charts(charts);
+                }
+            }
+            Some(StatsAction::CropFactors(anchor)) => self.open_crop_factors(anchor),
             None => {}
         }
         self.chart_editor(ui.ctx());
+        self.crop_factor_list(ui.ctx());
     }
 
-    fn chart_card(&self, ui: &mut egui::Ui, rect: Rect, index: usize, spec: &ChartSpec, data: &ChartData) -> Option<StatsAction> {
+    fn chart_card(&self, ui: &mut egui::Ui, rect: Rect, index: usize, spec: &ChartSpec, counted: &Counted) -> Option<StatsAction> {
+        let data = &counted.data;
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 8., pal().raised);
         let inner = rect.shrink2(egui::vec2(14., 12.));
         let mut action = None;
-        let mut header = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(inner.min, egui::vec2(inner.width(), 28.)))
-                .layout(egui::Layout::left_to_right(Align::Center)),
-        );
-        header.add(egui::Label::new(RichText::new(spec.title()).size(13.).strong()).truncate());
-        header.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+        // The controls first, from the right; the title gets the room they leave.
+        let header = Rect::from_min_size(inner.min, egui::vec2(inner.width(), 28.));
+        let mut controls = ui.new_child(egui::UiBuilder::new().max_rect(header).layout(egui::Layout::right_to_left(Align::Center)));
+        {
+            let ui = &mut controls;
             ui.spacing_mut().item_spacing.x = 2.;
             if island_icon(ui, &format!("stats-remove-{index}"), IslandIcon::Trash, t("stats.remove"), true, false).clicked() {
                 action = Some(StatsAction::Remove(index));
@@ -181,8 +237,55 @@ impl PhotoApp {
             if island_icon(ui, &format!("stats-edit-{index}"), IslandIcon::Pencil, t("stats.edit"), true, false).clicked() {
                 action = Some(StatsAction::Edit(index));
             }
-        });
-        let body = Rect::from_min_max(inner.min + egui::vec2(0., 36.), inner.max);
+            // A focal length chart: on the 35 mm scale, or as the files record it.
+            if spec.has_focal_length() {
+                ui.add_space(4.);
+                // Right to left: the last choice is added first.
+                let (equivalent, recorded) = (format!("stats-unit-equivalent-{index}"), format!("stats-unit-recorded-{index}"));
+                let segments = [
+                    Segment { key: &recorded, icon: None, label: t("stats.unit.recorded"), hint: Some(t("stats.unit.recorded_hint").into()) },
+                    Segment { key: &equivalent, icon: None, label: t("stats.unit.equivalent"), hint: Some(t("stats.unit.equivalent_hint").into()) },
+                ];
+                if let Some(clicked) = segmented(ui, &segments, Some(usize::from(!spec.recorded)), true, pal().well) {
+                    action = Some(StatsAction::Recorded(index, clicked == 0));
+                }
+            }
+        }
+        let title = Rect::from_min_max(header.min, egui::pos2((controls.min_rect().left() - 10.).max(header.left()), header.bottom()));
+        ui.new_child(egui::UiBuilder::new().max_rect(title).layout(egui::Layout::left_to_right(Align::Center)))
+            .add(egui::Label::new(RichText::new(spec.title()).size(13.).strong()).truncate())
+            .on_hover_text(spec.title());
+        let mut body = Rect::from_min_max(inner.min + egui::vec2(0., 36.), inner.max);
+        // What the chart could not put on the 35 mm scale, and the way to fix it.
+        if counted.unknown + counted.by_factor > 0 {
+            let line = Rect::from_min_max(egui::pos2(body.left(), body.bottom() - NOTE_HEIGHT + 4.), body.max);
+            body.max.y -= NOTE_HEIGHT;
+            let mut parts = Vec::new();
+            if counted.unknown > 0 {
+                parts.push(tf("stats.equivalent.unknown", &[("photos", &tn("filter.photos", counted.unknown))]));
+            }
+            if counted.by_factor > 0 && counted.unknown > 0 {
+                parts.push(tf("stats.equivalent.and_by_factor", &[("count", &lang::count(counted.by_factor))]));
+            } else if counted.by_factor > 0 {
+                parts.push(tf("stats.equivalent.by_factor", &[("photos", &tn("filter.photos", counted.by_factor))]));
+            }
+            let link = if counted.unknown > 0 { t("stats.equivalent.set") } else { t("stats.equivalent.change") };
+            let link_width = ui.painter().layout_no_wrap(link.to_owned(), FontId::proportional(theme::SMALL), pal().accent).size().x;
+            let mut note = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(Align::Center)));
+            note.spacing_mut().item_spacing.x = 8.;
+            note.allocate_ui_with_layout(
+                egui::vec2((line.width() - link_width - 10.).max(40.), line.height()),
+                egui::Layout::left_to_right(Align::Center),
+                |ui| {
+                    let said = parts.join(" · ");
+                    ui.add(egui::Label::new(RichText::new(&said).size(theme::SMALL).color(pal().muted)).truncate()).on_hover_text(said)
+                },
+            );
+            let response = note.link(RichText::new(link).size(theme::SMALL));
+            if response.clicked() {
+                action = Some(StatsAction::CropFactors(response.rect.left_bottom()));
+            }
+        }
         if data.is_empty() {
             painter.text(body.center(), egui::Align2::CENTER_CENTER, t("stats.empty"), FontId::proportional(12.), pal().muted);
             return action;
@@ -201,6 +304,113 @@ impl PhotoApp {
             }
         };
         action.or(picked.map(StatsAction::Filter))
+    }
+
+    /// The cameras whose photos state no 35 mm equivalent, with a crop
+    /// factor to set for each. What is typed applies at once: the charts
+    /// behind the list redraw, and the filter reads the new values.
+    fn crop_factor_list(&mut self, ctx: &Context) {
+        let Some(mut crop) = self.stats.crop.take() else {
+            return;
+        };
+        // The folder's cameras, gathered again as details come in.
+        let gathered = (self.paths.len(), self.metadata.len());
+        if crop.gathered != gathered {
+            let photos: Vec<crate::filters::Photo> = self.paths.iter().map(|p| self.photo(p)).collect();
+            crop.cameras = charts::cameras_without_equivalent(&photos);
+            crop.gathered = gathered;
+        }
+        let dropdown_open = egui::Popup::is_any_open(ctx);
+        let mut done = false;
+        let mut changes: Vec<(String, Option<f64>)> = Vec::new();
+        let area = egui::Area::new(Id::unique("stats-crop-factors"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(crop.anchor + egui::vec2(0., 6.))
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(CROP_WIDTH);
+                    ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t("stats.crop.title")).strong());
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if island_icon(ui, "stats-crop-done", IslandIcon::Check, t("filter.done"), true, false).clicked() {
+                                done = true;
+                            }
+                        });
+                    });
+                    ui.label(RichText::new(t("stats.crop.intro")).size(theme::SMALL).color(pal().muted));
+                    if crop.cameras.is_empty() {
+                        ui.label(t("stats.crop.none"));
+                        return;
+                    }
+                    egui::ScrollArea::vertical().id_salt("stats-crop-scroll").max_height(300.).show(ui, |ui| {
+                        // Columns of a fixed width: camera, photos, crop factor, what it gives.
+                        let cell = |ui: &mut egui::Ui, width: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+                            ui.allocate_ui_with_layout(egui::vec2(width, 24.), egui::Layout::left_to_right(Align::Center), |ui| {
+                                ui.set_min_width(width);
+                                add(ui);
+                            });
+                        };
+                        for gap in &crop.cameras {
+                            let saved = self.settings.preferences.crop_factors.get(&gap.camera).copied();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.;
+                                cell(ui, 160., &mut |ui| {
+                                    ui.add(egui::Label::new(gap.camera.as_str()).truncate()).on_hover_text(gap.camera.as_str());
+                                });
+                                cell(ui, 62., &mut |ui| {
+                                    ui.label(RichText::new(tn("filter.photos", gap.photos)).size(theme::SMALL).color(pal().muted));
+                                });
+                                let draft = crop.drafts.entry(gap.camera.clone()).or_insert_with(|| saved.map(factor_text).unwrap_or_default());
+                                let field = ui.add(text_field(draft).hint_text(t("stats.crop.hint")).desired_width(104.));
+                                if field.changed() {
+                                    changes.push((gap.camera.clone(), charts::parse_crop_factor(draft, gap.focal)));
+                                }
+                                let length = charts::axis_label("focal_length", gap.focal);
+                                let result = match saved {
+                                    Some(factor) => charts::axis_label("focal_length", (gap.focal * factor).round()),
+                                    None => "?".into(),
+                                };
+                                ui.label(RichText::new(format!("{length} → {result}")).size(theme::SMALL).color(pal().muted));
+                                // The sensor size the files state: taken with one click, never by itself.
+                                if let Some(sensor) = gap.sensor.filter(|_| saved.is_none()) {
+                                    let offer = tf("stats.crop.use", &[("factor", &factor_text(sensor))]);
+                                    if ui.link(RichText::new(offer).size(theme::SMALL)).on_hover_text(t("stats.crop.use_hint")).clicked() {
+                                        *draft = factor_text(sensor);
+                                        changes.push((gap.camera.clone(), Some(sensor)));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    ui.label(RichText::new(t("stats.crop.sizes")).size(theme::SMALL).color(pal().muted));
+                });
+            });
+        if !changes.is_empty() {
+            for (camera, factor) in changes {
+                match factor {
+                    Some(factor) => self.settings.preferences.crop_factors.insert(camera, factor),
+                    None => self.settings.preferences.crop_factors.remove(&camera),
+                };
+            }
+            crop.changed = true;
+            self.crop_factors_changed();
+        }
+        // A click elsewhere or Esc closes the list, as it closes a rule's editor.
+        let panel = area.response.rect;
+        let before = crop.rect.replace(panel);
+        let clicked_outside = ctx.input(|i| i.pointer.any_click())
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !panel.contains(p) && !before.is_some_and(|r| r.contains(p)));
+        let escape = !dropdown_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        // The click that opened the list is still down in its first frame.
+        if done || escape || (clicked_outside && before.is_some() && !dropdown_open) {
+            if crop.changed {
+                self.save_settings();
+            }
+        } else {
+            self.stats.crop = Some(crop);
+        }
     }
 
     /// The chart editor: which field, drawn how, and measured how.
@@ -314,7 +524,7 @@ impl PhotoApp {
         }
     }
     pub(super) fn stats_editor_open(&self) -> bool {
-        self.stats.editor.is_some()
+        self.stats.editor.is_some() || self.stats.crop.is_some()
     }
 }
 
@@ -323,7 +533,17 @@ enum StatsAction {
     Edit(usize),
     Remove(usize),
     Defaults,
-    Filter(Rule),
+    Filter(Vec<Rule>),
+    /// A focal length chart counts the recorded value (true) or the 35 mm equivalent.
+    Recorded(usize, bool),
+    /// Open the list of cameras without a 35 mm equivalent, below this point.
+    CropFactors(Pos2),
+}
+
+/// A crop factor as it is written: "1.5", "5.62", with the decimal mark in use.
+fn factor_text(factor: f64) -> String {
+    let text = format!("{factor:.2}");
+    lang::decimal(text.trim_end_matches('0').trim_end_matches('.'))
 }
 
 /// A bar's value as written beside it: photos, or the measured field.
@@ -334,18 +554,18 @@ fn value_text(bar: &Bar, spec: &ChartSpec) -> String {
     }
 }
 fn tooltip(bar: &Bar, spec: &ChartSpec) -> String {
-    let mut text = format!("{}\n{}", bar.label, tn("filter.photos", bar.count));
+    let mut text = format!("{}\n{}", bar.detail.as_deref().unwrap_or(&bar.label), tn("filter.photos", bar.count));
     if spec.measure != Measure::Count {
         text = format!("{text} · {}: {}", charts::measure_label(spec.measure), value_text(bar, spec));
     }
-    if bar.rule.is_some() {
+    if !bar.rules.is_empty() {
         text = format!("{text}\n{}", t("stats.click_to_filter"));
     }
     text
 }
 
 /// Category bars across: the label on the left, the bar, and its value.
-fn across(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec) -> Option<Rule> {
+fn across(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec) -> Option<Vec<Rule>> {
     let max = bars.iter().map(|b| b.value).fold(0., f64::max).max(1e-9);
     let row = (rect.height() / bars.len().max(1) as f32).min(22.);
     let label_width = (rect.width() * 0.38).min(200.);
@@ -354,7 +574,7 @@ fn across(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec)
     let painter = ui.painter_at(rect);
     for (i, bar) in bars.iter().enumerate() {
         let row_rect = Rect::from_min_size(rect.min + egui::vec2(0., i as f32 * row), egui::vec2(rect.width(), row));
-        let response = ui.interact(row_rect, id.with(i), if bar.rule.is_some() { Sense::click() } else { Sense::hover() });
+        let response = ui.interact(row_rect, id.with(i), if bar.rules.is_empty() { Sense::hover() } else { Sense::click() });
         if response.hovered() {
             painter.rect_filled(row_rect, 3., pal().tint(10));
         }
@@ -378,14 +598,14 @@ fn across(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec)
         );
         let response = response.on_hover_text(tooltip(bar, spec));
         if response.clicked() {
-            picked = bar.rule.clone();
+            picked = Some(bar.rules.clone());
         }
     }
     picked
 }
 
 /// Bars along an ordered axis (numbers, time), with a few labels under them.
-fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec) -> Option<Rule> {
+fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec) -> Option<Vec<Rule>> {
     let max = bars.iter().map(|b| b.value).filter(|v| v.is_finite()).fold(0., f64::max).max(1e-9);
     let plot = Rect::from_min_max(rect.min + egui::vec2(0., 14.), rect.max - egui::vec2(0., 20.));
     let painter = ui.painter_at(rect);
@@ -401,7 +621,7 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
     let mut picked = None;
     for (i, bar) in bars.iter().enumerate() {
         let column = Rect::from_min_size(egui::pos2(plot.left() + i as f32 * width, plot.top()), egui::vec2(width, plot.height()));
-        let response = ui.interact(column, id.with(i), if bar.rule.is_some() { Sense::click() } else { Sense::hover() });
+        let response = ui.interact(column, id.with(i), if bar.rules.is_empty() { Sense::hover() } else { Sense::click() });
         let height = (plot.height() * (bar.value / max) as f32).max(if bar.count > 0 { 1.5 } else { 0. });
         let shape = Rect::from_min_max(
             egui::pos2(column.left() + gap / 2., plot.bottom() - height),
@@ -413,12 +633,32 @@ fn upright(ui: &mut egui::Ui, rect: Rect, id: Id, bars: &[Bar], spec: &ChartSpec
         painter.rect_filled(shape, 1.5, if response.hovered() { pal().accent } else { pal().chart_bar });
         let response = response.on_hover_text(tooltip(bar, spec));
         if response.clicked() {
-            picked = bar.rule.clone();
+            picked = Some(bar.rules.clone());
         }
     }
-    // As many labels as fit, evenly spread, always including the first.
-    let fit = ((plot.width() / 78.).floor() as usize).max(1);
+    // As many labels as fit, evenly spread, always including the first:
+    // every bar's while the longest has room under its bar.
+    let font = FontId::proportional(theme::TINY);
+    let longest = bars.iter().map(|bar| painter.layout_no_wrap(bar.label.clone(), font.clone(), pal().muted).size().x).fold(0., f32::max);
+    let fit = ((plot.width() / (longest + 14.)).floor() as usize).max(1);
     let step = bars.len().div_ceil(fit).max(1);
+    // Groups of numbers that do not all fit their label ("135–200") show
+    // the edges between the bars instead, as a histogram does: 135, 200.
+    if step > 1 && bars.iter().any(|bar| bar.edge.is_some()) {
+        let galleys: Vec<(usize, std::sync::Arc<egui::Galley>)> = bars
+            .iter()
+            .enumerate()
+            .filter_map(|(i, bar)| Some((i, painter.layout_no_wrap(bar.edge.clone()?, font.clone(), pal().muted))))
+            .collect();
+        let longest = galleys.iter().map(|(_, galley)| galley.size().x).fold(0., f32::max);
+        let step = (((longest + 6.) / width).ceil() as usize).max(1);
+        for (i, galley) in galleys.into_iter().step_by(step) {
+            let x = plot.left() + i as f32 * width;
+            let left = (x - galley.size().x / 2.).clamp(plot.left(), plot.right() - galley.size().x);
+            painter.galley(egui::pos2(left, plot.bottom() + 5.), galley, pal().muted);
+        }
+        return picked;
+    }
     for (i, bar) in bars.iter().enumerate().step_by(step) {
         let x = plot.left() + (i as f32 + 0.5) * width;
         let mut job = egui::text::LayoutJob::simple_singleline(bar.label.clone(), FontId::proportional(theme::TINY), pal().muted);

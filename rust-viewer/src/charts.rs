@@ -6,8 +6,8 @@
 //! narrows the folder to it.
 
 use crate::filters::{
-    Kind, Photo, Rule, field_kind, field_label, flag_label, format_key, format_label, normalize_date,
-    number_text, parse_number, text_values, value_label, weekday,
+    Equivalent, Kind, Photo, Rule, equivalent_focal, field_kind, field_label, flag_label, format_key, format_label,
+    metadata_value, normalize_date, number_text, parse_number, text_values, value_label, weekday,
 };
 use crate::lang::{self, t, tf};
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,17 @@ pub struct ChartSpec {
     pub value_field: String,
     /// A name of the user's own; the chart is named after its fields otherwise.
     pub title: String,
+    /// Focal lengths as the files record them. Otherwise a chart of the
+    /// focal length counts the 35 mm equivalent, so that cameras with
+    /// different sensors stand on one scale.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recorded: bool,
+}
+
+/// The field a chart of `field` reads: the focal length is counted as its
+/// 35 mm equivalent unless the chart asks for the recorded one.
+fn counted(field: &str, recorded: bool) -> &str {
+    if field == "focal_length" && !recorded { "focal_length_35mm" } else { field }
 }
 
 impl ChartSpec {
@@ -68,6 +79,28 @@ impl ChartSpec {
             Self::new(ChartKind::Bars, "iso"),
             Self::new(ChartKind::Heatmap, "captured_at"),
         ]
+    }
+    /// The field along the chart, as it is counted and filtered.
+    pub fn counted_field(&self) -> &str {
+        counted(&self.field, self.recorded)
+    }
+    /// The measured field (or a scatter chart's vertical axis), likewise.
+    pub fn counted_value_field(&self) -> &str {
+        counted(&self.value_field, self.recorded)
+    }
+    /// Whether the chart reads its second field: a measure, or a scatter
+    /// chart's vertical axis.
+    fn reads_value_field(&self) -> bool {
+        self.kind == ChartKind::Scatter || (self.measure != Measure::Count && self.kind != ChartKind::Heatmap)
+    }
+    /// Whether the chart draws focal lengths as 35 mm equivalent.
+    pub fn uses_equivalent(&self) -> bool {
+        self.counted_field() == "focal_length_35mm" || (self.reads_value_field() && self.counted_value_field() == "focal_length_35mm")
+    }
+    /// Whether the chart is about the focal length, which can be counted
+    /// as 35 mm equivalent or as recorded.
+    pub fn has_focal_length(&self) -> bool {
+        self.field == "focal_length" || (self.reads_value_field() && self.value_field == "focal_length")
     }
     pub fn title(&self) -> String {
         if !self.title.trim().is_empty() {
@@ -130,13 +163,25 @@ pub fn kind_label(kind: ChartKind) -> &'static str {
 }
 
 /// One bar: its label, its height, how many photos it stands for, and the
-/// rule that selects them (none where no rule can say it, e.g. an hour).
+/// rules that together select them (none where no rule can say it, e.g. an
+/// hour). A group of numbers takes two: from its lower edge, and below its
+/// upper one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bar {
     pub label: String,
     pub value: f64,
     pub count: usize,
-    pub rule: Option<Rule>,
+    pub rules: Vec<Rule>,
+    /// The bar in words, where the label is short: "24 mm up to 35 mm".
+    pub detail: Option<String>,
+    /// For a group of numbers, the edge it starts at ("24"): what the axis
+    /// shows between the bars where the groups' own labels have no room.
+    pub edge: Option<String>,
+}
+impl Bar {
+    fn new(label: String, tally: &Tally, measure: Measure, rules: Vec<Rule>) -> Self {
+        Self { label, value: tally.value(measure), count: tally.count, rules, detail: None, edge: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -163,9 +208,39 @@ impl ChartData {
 /// Most categories a bar chart lists; the rest are summed into "Other".
 const MOST_BARS: usize = 12;
 /// Up to this many distinct numbers, each gets its own bar (50 mm, f/2.8);
-/// more are grouped into ranges.
+/// more are grouped.
 const DISTINCT_NUMBERS: usize = 16;
-const RANGES: usize = 12;
+
+/// Where the groups of a number chart start, for the fields photographers
+/// have a scale for: focal length classes, full stops of ISO and aperture,
+/// every second stop of the shutter speed.
+fn scale(field: &str) -> Option<&'static [f64]> {
+    Some(match field {
+        "focal_length" | "focal_length_35mm" => &[16., 24., 35., 50., 85., 135., 200., 400., 600.],
+        "iso" => &[100., 200., 400., 800., 1600., 3200., 6400., 12800., 25600., 51200.],
+        "aperture" => &[1., 1.4, 2., 2.8, 4., 5.6, 8., 11., 16., 22.],
+        "exposure" => &[1. / 4000., 1. / 1000., 1. / 250., 1. / 60., 1. / 15., 1. / 4., 1., 4.],
+        _ => return None,
+    })
+}
+/// Round steps (1, 2, 5, 10, 20 …) that cut `low..=high` into about ten
+/// groups, for number fields without a scale of their own.
+fn round_steps(low: f64, high: f64) -> Vec<f64> {
+    let raw = ((high - low) / 10.).max(f64::MIN_POSITIVE);
+    let power = 10f64.powf(raw.log10().floor());
+    let step = [1., 2., 5., 10.].into_iter().map(|s| s * power).find(|s| *s >= raw).unwrap_or(raw);
+    let mut edges = Vec::new();
+    let mut index = (low / step).floor();
+    while edges.len() < 40 {
+        // A multiple of the step, not a running sum: sums drift (0.1 + 0.2).
+        edges.push(index * step);
+        if index * step > high {
+            break;
+        }
+        index += 1.;
+    }
+    edges
+}
 
 /// The value of `field` for a photo, as the filter reads it.
 fn raw_value<'a>(photo: &Photo<'a>, field: &str) -> Option<String> {
@@ -174,11 +249,7 @@ fn raw_value<'a>(photo: &Photo<'a>, field: &str) -> Option<String> {
         "flag" => Some(photo.flag.to_owned()),
         "type" => Some(format_key(photo.path)),
         "filename" => photo.path.file_name().map(|n| n.to_string_lossy().into_owned()),
-        _ => photo
-            .metadata
-            .and_then(|m| m.get(field))
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty()),
+        _ => photo.metadata.and_then(|m| metadata_value(m, field)).map(|v| v.into_owned()),
     }
 }
 fn number(photo: &Photo, field: &str) -> Option<f64> {
@@ -219,16 +290,40 @@ impl Tally {
     }
 }
 
+/// A chart's numbers, and what it has to say about focal lengths it could
+/// not put on the 35 mm scale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Counted {
+    pub data: ChartData,
+    /// Photos with a focal length but no 35 mm equivalent: left out.
+    pub unknown: usize,
+    /// Photos whose equivalent comes from their camera's crop factor.
+    pub by_factor: usize,
+}
+pub fn count(spec: &ChartSpec, photos: &[Photo]) -> Counted {
+    let (mut unknown, mut by_factor) = (0, 0);
+    if spec.uses_equivalent() {
+        for photo in photos {
+            match photo.metadata.map(equivalent_focal) {
+                Some(Equivalent::Unknown) => unknown += 1,
+                Some(Equivalent::ByFactor(_)) => by_factor += 1,
+                _ => {}
+            }
+        }
+    }
+    Counted { data: compute(spec, photos), unknown, by_factor }
+}
+
 pub fn compute(spec: &ChartSpec, photos: &[Photo]) -> ChartData {
     let measured = |photo: &Photo| match spec.measure {
         Measure::Count => None,
-        _ => number(photo, &spec.value_field),
+        _ => number(photo, spec.counted_value_field()),
     };
     match spec.kind {
         ChartKind::Scatter => ChartData::Scatter(
             photos
                 .iter()
-                .filter_map(|p| Some((number(p, &spec.field)?, number(p, &spec.value_field)?)))
+                .filter_map(|p| Some((number(p, spec.counted_field())?, number(p, spec.counted_value_field())?)))
                 .collect(),
         ),
         ChartKind::Heatmap => {
@@ -259,7 +354,7 @@ fn date_and_hour(raw: &str) -> Option<(String, Option<u32>)> {
 }
 
 fn categories(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Option<f64>) -> ChartData {
-    let field = spec.field.as_str();
+    let field = spec.counted_field();
     // Keyed by the lower-case value; the first spelling seen is shown.
     let mut tallies: HashMap<String, (String, Tally)> = HashMap::new();
     for photo in photos {
@@ -296,11 +391,11 @@ fn categories(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> O
     };
     let mut bars: Vec<(String, Bar)> = tallies
         .into_values()
+        // A lens or camera none of whose photos has the measured value has no
+        // average to show: no bar, instead of one that says 0.
+        .filter(|(_, tally)| spec.measure == Measure::Count || tally.measured > 0)
         .map(|(shown, tally)| {
-            (
-                shown.clone(),
-                Bar { label: label(&shown), value: tally.value(spec.measure), count: tally.count, rule: Some(rule(&shown)) },
-            )
+            (shown.clone(), Bar::new(label(&shown), &tally, spec.measure, vec![rule(&shown)]))
         })
         .collect();
     match field {
@@ -316,17 +411,20 @@ fn categories(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> O
         if spec.measure == Measure::Count {
             let count = rest.iter().map(|b| b.count).sum::<usize>();
             let label = tf("stats.other", &[("count", &lang::count(rest.len()))]);
-            bars.push(Bar { label, value: count as f64, count, rule: None });
+            bars.push(Bar { label, value: count as f64, count, rules: vec![], detail: None, edge: None });
         }
     }
     ChartData::Across(bars)
 }
 
-/// Each distinct number its own bar while there are few (focal lengths,
-/// apertures, ISO steps); otherwise even ranges, on a logarithmic scale for
-/// shutter speeds and ISO, whose values span powers of two.
+/// Numbers in groups. A field with a scale of its own (`scale`) is always
+/// grouped by it, so that the chart keeps its form as the filter changes.
+/// Other fields get a bar for each distinct number while there are few,
+/// and round steps otherwise. A group runs from its lower edge up to, but
+/// not including, the next one, and its rules select exactly those photos:
+/// a photo at 35 mm is in "35–50" and nowhere else.
 fn numbers(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Option<f64>) -> ChartData {
-    let field = spec.field.as_str();
+    let field = spec.counted_field();
     let values: Vec<(f64, String, Option<f64>)> = photos
         .iter()
         .filter_map(|p| {
@@ -340,7 +438,8 @@ fn numbers(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opti
     let mut distinct: Vec<f64> = values.iter().map(|v| v.0).collect();
     distinct.sort_by(f64::total_cmp);
     distinct.dedup_by(|a, b| (*a - *b).abs() <= 1e-9 * a.abs().max(1.));
-    if distinct.len() <= DISTINCT_NUMBERS {
+    let scale = scale(field);
+    if scale.is_none() && distinct.len() <= DISTINCT_NUMBERS {
         let bars = distinct
             .iter()
             .map(|&number| {
@@ -352,44 +451,71 @@ fn numbers(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opti
                         text.clone_from(t);
                     }
                 }
-                Bar {
-                    label: number_label(field, &text),
-                    value: tally.value(spec.measure),
-                    count: tally.count,
-                    rule: Some(Rule::new(field, "eq", vec![text])),
-                }
+                Bar::new(number_label(field, &text), &tally, spec.measure, vec![Rule::new(field, "eq", vec![text])])
             })
             .collect();
         return ChartData::Upright(bars);
     }
-    let (low, high) = (distinct[0], distinct[distinct.len() - 1]);
-    let logarithmic = matches!(field, "iso" | "exposure") && low > 0.;
-    let (from, to) = if logarithmic { (low.ln(), high.ln()) } else { (low, high) };
-    let step = (to - from) / RANGES as f64;
-    let edge = |i: usize| {
-        let x = from + step * i as f64;
-        if logarithmic { x.exp() } else { x }
+    let edges: Vec<f64> = match scale {
+        Some(edges) => edges.to_vec(),
+        None => round_steps(distinct[0], distinct[distinct.len() - 1]),
     };
-    let mut tallies: Vec<Tally> = (0..RANGES).map(|_| Tally::default()).collect();
-    for (v, _, m) in &values {
-        let x = if logarithmic { v.ln() } else { *v };
-        let index = (((x - from) / step) as usize).min(RANGES - 1);
-        tallies[index].add(*m);
-    }
-    let bars = tallies
+    // Photos are counted on the edges as the rules will state them: an edge
+    // is written with a few digits ("100" for 100.4), and two that come out
+    // the same are one.
+    let mut edges: Vec<(f64, String)> = edges
         .iter()
-        .enumerate()
-        .map(|(i, tally)| {
-            let (lo, hi) = (round_bound(field, edge(i)), round_bound(field, edge(i + 1)));
-            Bar {
-                label: format!("{}–{}", number_label(field, &lo), number_label(field, &hi)),
-                value: tally.value(spec.measure),
-                count: tally.count,
-                rule: Some(Rule::new(field, "between", vec![lo, hi])),
-            }
+        .map(|edge| {
+            let text = round_bound(field, *edge);
+            (parse_number(field, &text).unwrap_or(*edge), text)
         })
         .collect();
+    edges.dedup_by(|a, b| reaches(a.0, b.0) && reaches(b.0, a.0));
+    // Group 0 lies under the first edge, group i from edge i - 1 on.
+    let mut tallies: Vec<Tally> = (0..=edges.len()).map(|_| Tally::default()).collect();
+    for (v, _, m) in &values {
+        tallies[edges.iter().take_while(|edge| reaches(*v, edge.0)).count()].add(*m);
+    }
+    let bound = |index: usize| edges[index].1.clone();
+    let rule = |op: &str, value: &str| Rule::new(field, op, vec![value.to_owned()]);
+    let mut bars: Vec<Bar> = tallies
+        .iter()
+        .enumerate()
+        .map(|(index, tally)| {
+            // Short on the axis ("24–35"), in words with the unit when pointed at.
+            let short = |index: usize| edge_label(field, &bound(index));
+            let long = |index: usize| number_label(field, &bound(index));
+            let (label, detail, rules) = if index == 0 {
+                (format!("< {}", short(0)), tf("stats.group.under", &[("value", &long(0))]), vec![rule("lt", &bound(0))])
+            } else if index == edges.len() {
+                let from = index - 1;
+                (format!("{}+", short(from)), tf("stats.group.from", &[("value", &long(from))]), vec![rule("ge", &bound(from))])
+            } else {
+                let (from, to) = (index - 1, index);
+                (
+                    format!("{}–{}", short(from), short(to)),
+                    tf("stats.group.range", &[("from", &long(from)), ("to", &long(to))]),
+                    vec![rule("ge", &bound(from)), rule("lt", &bound(to))],
+                )
+            };
+            let edge = (index > 0).then(|| short(index - 1));
+            Bar { detail: Some(detail), edge, ..Bar::new(label, tally, spec.measure, rules) }
+        })
+        .collect();
+    // Groups without photos at either end say nothing: a folder without long
+    // lenses needs no empty "600 mm and up". Empty ones in between stay, so
+    // that a gap shows as a gap.
+    trim_empty_ends(&mut bars);
     ChartData::Upright(bars)
+}
+/// Whether `value` has reached `edge`, decided as the filter's "≥" decides it.
+fn reaches(value: f64, edge: f64) -> bool {
+    value >= edge || (value - edge).abs() <= 1e-6 * value.abs().max(edge.abs()).max(1.)
+}
+/// A group's edge on the axis, without its unit: the card's title names
+/// the field, and nine groups leave no room for nine units.
+fn edge_label(field: &str, text: &str) -> String {
+    if field == "exposure" { text.to_owned() } else { value_label(field, text) }
 }
 /// A range edge as a rule would store it: shutter speeds as fractions.
 fn round_bound(field: &str, value: f64) -> String {
@@ -404,7 +530,7 @@ fn round_bound(field: &str, value: f64) -> String {
 pub fn number_label(field: &str, text: &str) -> String {
     let shown = value_label(field, text);
     match field {
-        "focal_length" => format!("{shown} mm"),
+        "focal_length" | "focal_length_35mm" => format!("{shown} mm"),
         "aperture" => format!("f/{shown}"),
         "exposure" => format!("{text} s"),
         "iso" => format!("ISO {shown}"),
@@ -448,7 +574,9 @@ fn timeline(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opt
                     label: if days > 1 { format!("{} {hour:02}:00", lang::date(&date)) } else { format!("{hour:02}:00") },
                     value: tally.value(spec.measure),
                     count: tally.count,
-                    rule: None,
+                    rules: vec![],
+                    detail: None,
+                    edge: None,
                 });
             }
             if date >= last {
@@ -469,7 +597,9 @@ fn timeline(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opt
                 label: lang::date(&date),
                 value: tally.value(spec.measure),
                 count: tally.count,
-                rule: Some(Rule::new(field, "on", vec![date.clone()])),
+                rules: vec![Rule::new(field, "on", vec![date.clone()])],
+                detail: None,
+                edge: None,
             });
             if date >= last {
                 break;
@@ -492,7 +622,9 @@ fn timeline(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opt
                 label: month_label(year, month),
                 value: tally.value(spec.measure),
                 count: tally.count,
-                rule: Some(Rule::new(field, "between", vec![start, finish])),
+                rules: vec![Rule::new(field, "between", vec![start, finish])],
+                detail: None,
+                edge: None,
             });
             if key.as_str() >= end {
                 break;
@@ -511,7 +643,9 @@ fn timeline(spec: &ChartSpec, photos: &[Photo], measured: &dyn Fn(&Photo) -> Opt
                 label: key.clone(),
                 value: tally.value(spec.measure),
                 count: tally.count,
-                rule: Some(Rule::new(field, "between", vec![format!("{key}-01-01"), format!("{key}-12-31")])),
+                rules: vec![Rule::new(field, "between", vec![format!("{key}-01-01"), format!("{key}-12-31")])],
+                detail: None,
+                edge: None,
             });
         }
     }
@@ -542,6 +676,86 @@ fn month_label(year: u32, month: u32) -> String {
     let names = t("calendar.months");
     let name = names.split_whitespace().nth(month as usize - 1).unwrap_or("?");
     format!("{name} {year}")
+}
+
+/// A camera whose photos state no 35 mm equivalent: what the crop factor
+/// list shows for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraGap {
+    pub camera: String,
+    pub photos: usize,
+    /// The usual focal length of those photos (their median), in mm.
+    pub focal: f64,
+    /// A crop factor worked out from the sensor size the files state. Only a
+    /// suggestion: a cropped or resized copy states a sensor that is too
+    /// small or too large.
+    pub sensor: Option<f64>,
+}
+
+/// The crop factor a file's sensor size points to: 36 mm over the sensor's
+/// width, which is the image's width over the focal plane resolution.
+fn sensor_crop_factor(metadata: &crate::types::Metadata) -> Option<f64> {
+    let number = |key: &str| metadata.get(key).and_then(|raw| parse_number(key, raw)).filter(|v| *v > 0.);
+    let resolution = metadata.get("EXIF/Photo/FocalPlaneXResolution")?;
+    let unit = metadata.get("EXIF/Photo/FocalPlaneResolutionUnit").map_or("", String::as_str);
+    let stated = format!("{resolution} {unit}").to_lowercase();
+    let millimetres = if stated.contains("inch") {
+        25.4
+    } else if stated.contains("cm") {
+        10.
+    } else if stated.contains("mm") {
+        1.
+    } else {
+        return None;
+    };
+    let per_unit = parse_number("", resolution).filter(|v| *v > 0.)?;
+    let pixels = number("EXIF/Photo/PixelXDimension").or_else(|| number("width"))?;
+    let width = pixels / per_unit * millimetres;
+    (1. ..80.).contains(&width).then(|| 36. / width)
+}
+
+fn median(values: &mut [f64]) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied()
+}
+
+/// The cameras among `photos` whose photos have a focal length but state no
+/// 35 mm equivalent, most photos first.
+pub fn cameras_without_equivalent(photos: &[Photo]) -> Vec<CameraGap> {
+    let mut cameras: HashMap<String, (Vec<f64>, Vec<f64>)> = HashMap::new();
+    for metadata in photos.iter().filter_map(|photo| photo.metadata) {
+        if !matches!(equivalent_focal(metadata), Equivalent::ByFactor(_) | Equivalent::Unknown) {
+            continue;
+        }
+        let Some(camera) = metadata.get("camera").map(|c| c.trim()).filter(|c| !c.is_empty()) else {
+            continue;
+        };
+        let Some(length) = metadata.get("focal_length").and_then(|raw| parse_number("focal_length", raw)) else {
+            continue;
+        };
+        let (lengths, sensors) = cameras.entry(camera.to_owned()).or_default();
+        lengths.push(length);
+        sensors.extend(sensor_crop_factor(metadata));
+    }
+    let mut gaps: Vec<CameraGap> = cameras
+        .into_iter()
+        .map(|(camera, (mut lengths, mut sensors))| CameraGap {
+            camera,
+            photos: lengths.len(),
+            focal: median(&mut lengths).unwrap_or(0.),
+            sensor: median(&mut sensors).map(|factor| (factor * 100.).round() / 100.),
+        })
+        .collect();
+    gaps.sort_by(|a, b| b.photos.cmp(&a.photos).then_with(|| a.camera.cmp(&b.camera)));
+    gaps
+}
+
+/// A crop factor as typed into the list: the factor itself ("5.6"), or what
+/// the lens equals ("28 mm") for a camera whose usual focal length is `focal`.
+pub fn parse_crop_factor(text: &str, focal: f64) -> Option<f64> {
+    let value = parse_number("focal_length", text).filter(|v| *v > 0.)?;
+    let factor = if text.to_lowercase().contains("mm") || value > 15. { value / focal } else { value };
+    crate::filters::CROP_FACTOR_RANGE.contains(&factor).then(|| (factor * 1000.).round() / 1000.)
 }
 
 /// The fields a chart can show, in the order the filter suggests them:
@@ -591,9 +805,9 @@ mod tests {
             .map(|s| Photo { path: Path::new(&s.path), rating: s.rating, flag: "none", metadata: Some(&s.metadata) })
             .collect()
     }
-    fn bars(data: ChartData) -> Vec<(String, f64, Option<Rule>)> {
+    fn bars(data: ChartData) -> Vec<(String, f64, Vec<Rule>)> {
         match data {
-            ChartData::Across(b) | ChartData::Upright(b) => b.into_iter().map(|b| (b.label, b.value, b.rule)).collect(),
+            ChartData::Across(b) | ChartData::Upright(b) => b.into_iter().map(|b| (b.label, b.value, b.rules)).collect(),
             _ => panic!("bars expected"),
         }
     }
@@ -609,23 +823,146 @@ mod tests {
         let result = bars(compute(&ChartSpec::new(ChartKind::Bars, "lens"), &photos(&shots)));
         assert_eq!(result[0].0, "FE 85mm");
         assert_eq!(result[0].1, 2.);
-        assert_eq!(result[0].2, Some(Rule::new("lens", "is", vec!["FE 85mm".into()])));
+        assert_eq!(result[0].2, [Rule::new("lens", "is", vec!["FE 85mm".into()])]);
         assert_eq!(result.len(), 2, "photos without the value are left out");
     }
 
     #[test]
-    fn few_numbers_get_a_bar_each_many_are_grouped_into_ranges() {
-        let shots: Vec<Shot> = [24, 50, 50, 85].iter().map(|f| shot("x.jpg", 0, &[("focal_length", &format!("{f}.0 mm"))])).collect();
-        let result = bars(compute(&ChartSpec::new(ChartKind::Bars, "focal_length"), &photos(&shots)));
-        assert_eq!(result.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["24 mm", "50 mm", "85 mm"]);
+    fn numbers_are_grouped_by_the_fields_scale_or_get_a_bar_each() {
+        // A field without a scale of its own: a bar for each of a few values.
+        let shots: Vec<Shot> = [3000, 4000, 4000, 6000].iter().map(|w| shot("x.jpg", 0, &[("width", &w.to_string())])).collect();
+        let result = bars(compute(&ChartSpec::new(ChartKind::Bars, "width"), &photos(&shots)));
+        assert_eq!(result.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["3000", "4000", "6000"]);
         assert_eq!(result[1].1, 2.);
-        assert_eq!(result[1].2, Some(Rule::new("focal_length", "eq", vec!["50".into()])));
+        assert_eq!(result[1].2, [Rule::new("width", "eq", vec!["4000".into()])]);
 
+        // Focal lengths keep their classes however few there are; the empty
+        // class in between stays, so that the gap shows.
+        let shots: Vec<Shot> = [24, 50, 50, 135].iter().map(|f| shot("x.jpg", 0, &[("focal_length", &format!("{f}.0 mm"))])).collect();
+        let recorded = ChartSpec { recorded: true, ..ChartSpec::new(ChartKind::Bars, "focal_length") };
+        let result = bars(compute(&recorded, &photos(&shots)));
+        assert_eq!(result.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["24–35", "35–50", "50–85", "85–135", "135–200"]);
+        assert_eq!(result.iter().map(|b| b.1).collect::<Vec<_>>(), [1., 0., 2., 0., 1.]);
+        assert_eq!(result[2].2, [Rule::new("focal_length", "ge", vec!["50".into()]), Rule::new("focal_length", "lt", vec!["85".into()])]);
+
+        // ISO 100 to 4000 in steps of 100: full stops, empty ones at the ends left out.
         let many: Vec<Shot> = (1..=40).map(|i| shot("x.jpg", 0, &[("iso", &(i * 100).to_string())])).collect();
         let result = bars(compute(&ChartSpec::new(ChartKind::Bars, "iso"), &photos(&many)));
-        assert_eq!(result.len(), RANGES);
-        assert_eq!(result.iter().map(|b| b.1).sum::<f64>(), 40.);
-        assert!(matches!(&result[0].2, Some(rule) if rule.op == "between"));
+        assert_eq!(result.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), [
+            "100–200", "200–400", "400–800", "800–1600", "1600–3200", "3200–6400",
+        ]);
+        assert_eq!(result.iter().map(|b| b.1).collect::<Vec<_>>(), [1., 2., 4., 8., 16., 9.]);
+        assert_eq!(result[0].2, [Rule::new("iso", "ge", vec!["100".into()]), Rule::new("iso", "lt", vec!["200".into()])]);
+    }
+
+    /// Every bar's rules select exactly the photos the bar counted: a value
+    /// on an edge belongs to the group that starts there, and to no other.
+    fn assert_bars_select_their_photos(spec: &ChartSpec, shots: &[Shot]) {
+        let photos = photos(shots);
+        let ChartData::Upright(bars) = compute(spec, &photos) else {
+            panic!("upright bars expected")
+        };
+        assert!(!bars.is_empty());
+        let mut selected = 0;
+        for bar in &bars {
+            let matching = photos.iter().filter(|p| bar.rules.iter().all(|rule| rule.matches(p, "2026-12-13"))).count();
+            assert_eq!(matching, bar.count, "{}: {:?}", bar.label, bar.rules);
+            selected += matching;
+        }
+        let with_value = photos.iter().filter(|p| raw_value(p, spec.counted_field()).is_some()).count();
+        assert_eq!(selected, with_value, "every photo with a value is in exactly one bar");
+    }
+
+    #[test]
+    fn a_groups_rules_select_exactly_its_photos() {
+        // 35 mm equivalents on and around the edges of the scale.
+        let lengths = [12, 16, 16, 20, 24, 24, 24, 28, 34, 35, 35, 36, 49, 50, 51, 84, 85, 86, 135, 199, 200, 201, 400, 600, 840];
+        let shots: Vec<Shot> = lengths.iter().map(|f| shot("x.jpg", 0, &[("focal_length", &format!("{f}.0 mm")), ("focal_length_35mm", &format!("{f} mm"))])).collect();
+        let spec = ChartSpec::new(ChartKind::Bars, "focal_length");
+        assert_bars_select_their_photos(&spec, &shots);
+        let result = bars(compute(&spec, &photos(&shots)));
+        assert_eq!(result.first().map(|b| b.0.as_str()), Some("< 16"));
+        assert_eq!(result.last().map(|b| b.0.as_str()), Some("600+"));
+        let ChartData::Upright(described) = compute(&spec, &photos(&shots)) else { panic!() };
+        let details: Vec<&str> = described.iter().filter_map(|bar| bar.detail.as_deref()).collect();
+        assert_eq!(details[..3], ["under 16 mm", "16 mm up to 24 mm", "24 mm up to 35 mm"]);
+        assert_eq!(details.last(), Some(&"600 mm and up"));
+        // The edge each group starts at, for an axis too narrow for the groups' labels.
+        let edges: Vec<Option<&str>> = described.iter().map(|bar| bar.edge.as_deref()).collect();
+        assert_eq!(edges[..4], [None, Some("16"), Some("24"), Some("35")]);
+        let wide = result.iter().find(|b| b.0 == "24–35").expect("the group from 24 mm");
+        assert_eq!(wide.1, 5., "24, 24, 24, 28 and 34 mm; 35 mm starts the next group");
+        assert_eq!(wide.2, [Rule::new("focal_length_35mm", "ge", vec!["24".into()]), Rule::new("focal_length_35mm", "lt", vec!["35".into()])]);
+
+        // Shutter speeds and apertures, whose edges are fractions and decimals.
+        let speeds = ["1/8000 s", "1/4000 s", "1/2000 s", "1/1000 s", "1/500 s", "1/250 s", "1/125 s", "1/60 s", "1/30 s", "1/15 s",
+            "1/8 s", "1/4 s", "1/2 s", "1 s", "2 s", "4 s", "8 s", "30 s"];
+        let shots: Vec<Shot> = speeds.iter().map(|speed| shot("x.jpg", 0, &[("exposure", speed)])).collect();
+        assert_bars_select_their_photos(&ChartSpec::new(ChartKind::Bars, "exposure"), &shots);
+        let stops = ["1", "1.2", "1.4", "1.8", "2", "2.2", "2.5", "2.8", "3.2", "3.5", "4", "4.5", "5", "5.6", "6.3", "7.1", "8", "9", "11", "16", "22", "32"];
+        let shots: Vec<Shot> = stops.iter().map(|stop| shot("x.jpg", 0, &[("aperture", &format!("f/{stop}"))])).collect();
+        assert_bars_select_their_photos(&ChartSpec::new(ChartKind::Bars, "aperture"), &shots);
+
+        // A field without a scale of its own gets round steps.
+        let shots: Vec<Shot> = (0..60).map(|i| shot("x.jpg", 0, &[("width", &(1000 + i * 137).to_string())])).collect();
+        assert_bars_select_their_photos(&ChartSpec::new(ChartKind::Bars, "width"), &shots);
+        let result = bars(compute(&ChartSpec::new(ChartKind::Bars, "width"), &photos(&shots)));
+        assert_eq!(result[0].0, "1000–2000");
+        // Steps finer than an edge is written with: the photos are counted
+        // on the edges as written, so bars and rules still agree.
+        let shots: Vec<Shot> = (0..60).map(|i| shot("x.jpg", 0, &[("width", &format!("{:.1}", 100. + f64::from(i) * 0.1))])).collect();
+        assert_bars_select_their_photos(&ChartSpec::new(ChartKind::Bars, "width"), &shots);
+        let shots: Vec<Shot> = (1..=40).map(|i| shot("x.jpg", 0, &[("width", &format!("{:.3}", f64::from(i) * 0.001))])).collect();
+        assert_bars_select_their_photos(&ChartSpec::new(ChartKind::Bars, "width"), &shots);
+        let shots: Vec<Shot> = (-15..=15).map(|i| shot("x.jpg", 0, &[("exposure_compensation", &format!("{:.2} EV", f64::from(i) / 3.))])).collect();
+        assert_bars_select_their_photos(&ChartSpec::new(ChartKind::Bars, "exposure_compensation"), &shots);
+    }
+
+    #[test]
+    fn focal_lengths_are_counted_as_35_mm_equivalent() {
+        let mut factors = std::collections::BTreeMap::new();
+        factors.insert("Charts Test Phone".to_owned(), 7.0);
+        crate::filters::set_crop_factors(&factors);
+        let shots = [
+            // The file states it.
+            shot("a.jpg", 0, &[("camera", "Charts Test Camera"), ("focal_length", "50.0 mm"), ("focal_length_35mm", "50 mm")]),
+            // Worked out with the camera's crop factor; a stated 0 is no statement.
+            shot("b.jpg", 0, &[("camera", "Charts Test Phone"), ("focal_length", "4.0 mm"), ("focal_length_35mm", "0 mm")]),
+            // Nothing to convert it with: left out, and counted as such.
+            shot("c.jpg", 0, &[("camera", "Charts Test Unknown"), ("focal_length", "3.5 mm")]),
+            // No focal length at all.
+            shot("d.jpg", 0, &[("camera", "Charts Test Unknown")]),
+        ];
+        let spec = ChartSpec::new(ChartKind::Bars, "focal_length");
+        let counted = count(&spec, &photos(&shots));
+        assert_eq!((counted.unknown, counted.by_factor), (1, 1));
+        let result = bars(counted.data);
+        // 4 mm × 7 = 28 mm, and the stated 50 mm; nothing between them.
+        assert_eq!(result.iter().map(|b| (b.0.as_str(), b.1)).collect::<Vec<_>>(), [("24–35", 1.), ("35–50", 0.), ("50–85", 1.)]);
+        // The rule of the worked-out bar finds its photo through the filter.
+        let photos = photos(&shots);
+        assert_eq!(photos.iter().filter(|p| result[0].2.iter().all(|rule| rule.matches(p, "2026-12-13"))).count(), 1);
+
+        // As the files record it: the phone's own 4 mm, nothing left out.
+        let recorded = ChartSpec { recorded: true, ..spec };
+        let counted = count(&recorded, &photos);
+        assert_eq!((counted.unknown, counted.by_factor), (0, 0));
+        let result = bars(counted.data);
+        assert_eq!((result[0].0.as_str(), result[0].1), ("< 16", 2.), "3.5 mm and 4 mm");
+        assert_eq!(result.last().map(|b| (b.0.as_str(), b.1)), Some(("50–85", 1.)));
+    }
+
+    #[test]
+    fn a_bar_without_a_measured_value_is_left_out() {
+        let shots = [
+            shot("a.jpg", 0, &[("lens", "FE 85mm"), ("iso", "400")]),
+            shot("b.jpg", 0, &[("lens", "Old lens")]),
+        ];
+        let average = ChartSpec { measure: Measure::Average, value_field: "iso".into(), ..ChartSpec::new(ChartKind::Bars, "lens") };
+        let result = bars(compute(&average, &photos(&shots)));
+        assert_eq!(result.iter().map(|b| (b.0.as_str(), b.1)).collect::<Vec<_>>(), [("FE 85mm", 400.)]);
+        // Counted, both lenses are there.
+        assert_eq!(bars(compute(&ChartSpec::new(ChartKind::Bars, "lens"), &photos(&shots))).len(), 2);
     }
 
     #[test]
@@ -649,7 +986,7 @@ mod tests {
         let result = bars(compute(&ChartSpec::new(ChartKind::Timeline, "captured_at"), &photos(&shots)));
         assert_eq!(result.len(), 4);
         assert_eq!(result.iter().map(|b| b.1).collect::<Vec<_>>(), [2., 0., 0., 1.]);
-        assert_eq!(result[0].2, Some(Rule::new("captured_at", "on", vec!["2026-06-01".into()])));
+        assert_eq!(result[0].2, [Rule::new("captured_at", "on", vec!["2026-06-01".into()])]);
     }
 
     #[test]

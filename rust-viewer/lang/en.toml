@@ -164,6 +164,36 @@ name = "Name"
 save = "Save"
 cancel = "Cancel"
 
+# The groups of a number chart. A group runs from its lower edge up to,
+# but not including, the next one.
+[stats.group]
+under = "under {value}"
+from = "{value} and up"
+range = "{from} up to {to}"
+
+# A focal length chart counts the 35 mm equivalent or the recorded value.
+[stats.unit]
+equivalent = "35 mm equivalent"
+equivalent_hint = "Every camera on one scale: the focal length a full-frame camera would need for the same view"
+recorded = "As recorded"
+recorded_hint = "The lens's real focal length, as the file states it"
+
+[stats.equivalent]
+unknown = "{photos} without a 35 mm equivalent"
+by_factor = "{photos} by crop factor"
+and_by_factor = "{count} by crop factor"
+set = "Set crop factor…"
+change = "Crop factors…"
+
+[stats.crop]
+title = "Crop factors"
+intro = "These cameras do not write a 35 mm equivalent into their photos. Enter each camera's crop factor, or what its lens equals, and its photos join the focal length charts and filters."
+none = "Every photo with a focal length in this folder states its 35 mm equivalent."
+hint = "1.5 or 28 mm"
+use = "Use {factor}"
+use_hint = "Worked out from the sensor size these files state. It is wrong for cropped or resized copies."
+sizes = "Common sensors: full frame 1 · APS-C 1.5 (Canon 1.6) · Four Thirds 2 · 1-inch 2.7 · phones about 5 to 8"
+
 [map]
 title = "Map"
 # Hemispheres after a latitude or longitude: "48.1–48.3° N"
@@ -555,6 +585,7 @@ title = "PHOTO INFORMATION"
 show_empty = "Show empty fields"
 search = "Search metadata…"
 partial = "Some embedded metadata could not be read"
+calculated = "{value} (calculated)"
 histogram = "RGB histogram"
 histogram_short = "Histogram"
 wheel = "Color wheel"
