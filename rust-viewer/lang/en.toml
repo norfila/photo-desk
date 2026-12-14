@@ -1,7 +1,7 @@
-# Photo viewer — English interface texts.
+# Photo Desk — English interface texts.
 #
 # This file is built into the program. To add a language, copy it to
-# lang/<code>.toml beside "Photo viewer.exe" (for example lang/fr.toml),
+# lang/<code>.toml beside "Photo Desk.exe" (for example lang/fr.toml),
 # translate the texts in quotes, and choose the language in Preferences.
 # A text that a language file leaves out is shown in English.
 #
@@ -324,9 +324,9 @@ store_emptied = "What was kept from your photos is deleted: {size} freed."
 no_images = "No accessible images were supplied"
 no_supported = "No supported images were found in this folder"
 exported = "Ratings and flags exported"
-licenses = "The licenses folder is beside Photo viewer.exe in the portable release"
+licenses = "The licenses folder is beside Photo Desk.exe in the portable release"
 preferences_failed = "Could not save preferences: {error}"
-rating_not_in_file = "{file} kept its rating in Photo viewer, but it could not be saved in the file: {error}"
+rating_not_in_file = "{file} kept its rating in Photo Desk, but it could not be saved in the file: {error}"
 import_failed = "Ratings from the photo files could not be saved: {error}"
 folder_failed = "Could not read folder: {error}"
 detail_failed = "Sharper image unavailable: {error}"
@@ -366,7 +366,7 @@ default_apps = "Windows could not open Default Apps settings"
 decode = "This image could not be decoded: {error}. Windows decoder: {native}"
 decode_heif = "Could not decode this HEIF/AVIF image: {error}. Windows decoder: {native}"
 read_file = "Could not read {path}: {error}"
-raw_missing = "The bundled RAW decoder is missing (codecs/raw_r.dll). Restore the complete Photo viewer folder."
+raw_missing = "The bundled RAW decoder is missing (codecs/raw_r.dll). Restore the complete Photo Desk folder."
 
 [field]
 rating = "Rating"
@@ -419,6 +419,7 @@ after = "after"
 between = "between"
 last_days = "in the last"
 within = "in"
+proposable = "can be proposed"
 
 [flag]
 pick = "Picked"
@@ -530,7 +531,7 @@ number = "compare a number"
 date = "choose dates"
 rating = "choose stars"
 choice = "choose"
-location = "with a position, or an area of the map"
+location = "with a position, one that can be proposed, or an area of the map"
 
 [preset]
 title = "Presets"
@@ -572,7 +573,7 @@ name = "A preset needs a name"
 taken = "A preset already has that name"
 full = "There are already 64 presets. Remove one before saving another."
 missing = "That preset no longer exists"
-file = "That file has no Photo viewer presets"
+file = "That file has no Photo Desk presets"
 
 [settings]
 transfer = "Move settings to another computer"
@@ -585,7 +586,7 @@ exported = "Settings exported"
 imported = "Settings imported"
 
 [settings.error]
-file = "That file has no Photo viewer settings"
+file = "That file has no Photo Desk settings"
 
 [preferences]
 title = "Preferences"
@@ -614,13 +615,16 @@ background = "Photo background"
 background_dark = "Always dark"
 slideshow = "Slideshow interval"
 seconds = "seconds"
+nearby = "Positions from nearby photos: time limit"
+nearby_hint = "A photo without a position can be given the position of a photo the same camera took at most this many minutes earlier or later. Used by “Propose from nearby photos” in the location editor."
+minutes = "minutes"
 language = "Language"
 date_format = "Date format"
 number_format = "Number format"
 # The choice that follows the language file, with its example.
 as_language = "As the language: {example}"
 write_xmp = "Save ratings, flags, keywords and positions in the photo files"
-write_xmp_hint = "Like Lightroom Classic: inside JPEG, PNG, TIFF, and DNG files, and in an .xmp sidecar beside RAW and HEIC files. Image data is never changed. Off: ratings and flags stay in Photo viewer only; keywords and positions cannot be changed."
+write_xmp_hint = "Like Lightroom Classic: inside JPEG, PNG, TIFF, and DNG files, and in an .xmp sidecar beside RAW and HEIC files. Image data is never changed. Off: ratings and flags stay in Photo Desk only; keywords and positions cannot be changed."
 raw_develop = "Develop RAW sensor data when zooming past the camera preview"
 raw_develop_hint = "Off: RAW files always show the camera's own JPEG rendering, so the look never changes. On: more detail when the camera's preview is small, but with a different, flatter look."
 store = "Kept from your photos"
@@ -632,7 +636,7 @@ shortcuts_title = "Keyboard shortcuts"
 shortcuts_hint = "The defaults follow Lightroom Classic."
 change = "Change…"
 windows = "Open from Windows"
-windows_hint = "Register Photo viewer, then choose it in Windows Default apps."
+windows_hint = "Register Photo Desk, then choose it in Windows Default apps."
 windows_setup = "Set up double-click opening…"
 save = "Save preferences"
 licenses = "Licenses"
@@ -1065,6 +1069,11 @@ remove_short = "Remove"
 edit_on_map = "Edit on the map…"
 edit_on_map_hint = "Open the location editor: the map with a list of these photos"
 editor_title = "Location"
+# The title of the location editor's own window
+window_title = "Edit locations"
+# In the main window's Location tab while the editor's window is open
+in_editor = "Positions are being edited in the location editor's window."
+show_editor = "Show the editor"
 close = "Close"
 close_hint = "Leave the location editor"
 list_name = "File name"
@@ -1118,6 +1127,61 @@ other = "{count} changed positions have not been applied yet. Apply writes them 
 [position.refused]
 exif_gps = "Its EXIF data could not be read reliably."
 exif_full = "Its EXIF data has no room left for a position."
+
+# Positions proposed from photos the same camera took shortly before or
+# after, in the location editor.
+[nearby]
+propose_menu = "Propose from nearby photos…"
+# Beside Copy, Paste and Remove under the coordinates: for the chosen photo.
+propose_short = "Propose"
+propose_one_hint = "Propose a position for this photo from a photo the same camera took shortly before or after. You see it with the photo it comes from; nothing is written until you choose Apply."
+# {minutes}: the time limit from the preferences
+propose_all_hint = "Every photo of this list that has no position gets the position of a photo the same camera took up to {minutes} min earlier or later. You see each one with the photo it comes from and can leave it out; nothing is written until you choose Apply. For one photo only: pick it and choose Propose beside its coordinates."
+# {minutes}: the time limit from the preferences
+propose_hint = "Photos without a position get the position of a photo the same camera took up to {minutes} min earlier or later. You see each one with the photo it comes from, and nothing is written until you choose Apply. The time limit is in the preferences, under Files."
+reading = "The photos' details are still being read. The proposals follow when that is done."
+no_photo = "No photo here is without a position"
+title = "Proposed position"
+left_title = "Proposal left out"
+between_note = "Between these two photos, by the time taken"
+# {when}: "3 min later"
+taken = "taken {when}"
+later_min = "{count} min later"
+earlier_min = "{count} min earlier"
+later_s = "{count} s later"
+earlier_s = "{count} s earlier"
+same_time = "at the same time"
+leave = "Leave out"
+leave_hint = "Do not give this photo the proposed position"
+take = "Take"
+take_hint = "Give this photo the proposed position after all"
+# The hollow pin on a thumbnail. {file}, {first}, {second}: photo names
+# without their ending; {when}: "3 min later"
+# Under the filter rule "GPS position can be proposed"
+rule_hint = "Photos without a position that can get one from a photo the same camera took up to {minutes} min earlier or later."
+could_from = "No position. One can be proposed from {file}, taken {when}. Click to see it."
+could_between = "No position. One can be proposed between {first} and {second}. Click to see it."
+# The list's Status column. {file}, {first}, {second}: photo names without
+# their ending; {when}: "3 min later"
+status_from = "From {file}, {when}"
+status_between = "Between {first} and {second}"
+status_left = "Proposal left out"
+status_none = "Nothing within {minutes} min"
+
+# The button under the location editor's list, after "{count} without a
+# position". {count}: the photos of the list that have no position.
+[nearby.propose_all]
+one = "Propose for it"
+other = "Propose for all {count}"
+
+[nearby.proposed]
+one = "{count} position proposed"
+other = "{count} positions proposed"
+
+# {minutes}: the time limit
+[nearby.unmatched]
+one = "{count} photo has no photo with a position within {minutes} min"
+other = "{count} photos have no photo with a position within {minutes} min"
 
 [overlay]
 title = "Info overlay"
@@ -1192,12 +1256,12 @@ prepare_full = "The store is full (1 GB): no more photos are prepared."
 prepare_hint = "The folders in the tree are prepared in the background, so they open at once: first the photos' details, then their thumbnails. This pauses while photos you look at are loading, and carries on after a restart."
 
 [about]
-menu = "About Photo viewer"
-title = "About Photo viewer"
-name = "Photo viewer"
+menu = "About Photo Desk"
+title = "About Photo Desk"
+name = "Photo Desk"
 version = "Version {version}"
 what = "Browse a shoot quickly and cull it the way Lightroom Classic does. Ratings, flags, keywords and positions can be saved in the photos, as Lightroom does; image data is never changed."
-data = "Photo viewer keeps its settings, a copy of your ratings and flags, and what it read from your photos in this folder:"
+data = "Photo Desk keeps its settings, a copy of your ratings and flags, and what it read from your photos in this folder:"
 store = "What was read from the photos, and their thumbnails, are in its “store” folder, at most 1 GB. Deleting that is safe: they are then made again."
 open_data = "Open this folder"
 close = "Close"

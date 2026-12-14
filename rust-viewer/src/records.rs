@@ -161,7 +161,7 @@ fn read(path: &Path, files: bool) -> (Answer, bool) {
 /// reader (`decode::read_metadata_full`) change what a record holds: records
 /// kept on disk by another version are not used, and their photos are read
 /// again.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// The details worth keeping for every photo of the session: the summary
 /// fields, and the source tags a filter can offer (short values, no binary
@@ -185,7 +185,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("photo-viewer-records-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("photo-desk-records-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         folder

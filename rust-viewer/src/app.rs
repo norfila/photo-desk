@@ -560,6 +560,26 @@ impl PhotoApp {
         self.message_until = Instant::now() + Duration::from_secs(4);
         self.ctx.request_repaint();
     }
+    /// The notice, at the bottom of the window being drawn: the main
+    /// window, and the location editor's own, where it is likely about
+    /// what was just done there.
+    fn notice_area(&self, ctx: &Context) {
+        if Instant::now() < self.message_until {
+            egui::Area::new(Id::unique("feedback"))
+                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0., -28.))
+                .order(egui::Order::Tooltip)
+                // A notice can lie over buttons (Apply under the location
+                // editor's list): it must not take their clicks.
+                .interactable(false)
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style())
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.label(&self.message);
+                        });
+                });
+        }
+    }
     fn clear_selection(&mut self) {
         self.compare = None;
         self.loader.cancel();
@@ -607,8 +627,10 @@ impl PhotoApp {
             self.place.ask = Some(place::After::Open(paths, external, self.folders.from_tree));
             return;
         }
-        // The location editor's list belongs to the folder that is left.
-        self.place.editor = None;
+        // The location editor's list belongs to the folder that is left,
+        // and so does what was proposed there.
+        self.leave_location_editor();
+        self.place.nearby.clear();
         let paths: Vec<_> = paths
             .into_iter()
             .filter(|p| p.exists())
@@ -1170,6 +1192,8 @@ impl PhotoApp {
         }
     }
     fn apply_filter(&mut self, preferred: Option<PathBuf>) {
+        // A rule on what can be proposed needs it worked out first.
+        self.could_up_to_date();
         let target = self.current.clone().or(preferred);
         let today = crate::filters::today();
         // A photo kept in view after its rating or flag changed stays until
@@ -1931,9 +1955,15 @@ impl PhotoApp {
         self.grid_keys();
         self.location_keys();
         self.map_keys();
+        for command in self.pressed_commands() {
+            self.run_command(command);
+        }
+    }
+    /// The commands whose keys were pressed in the window being drawn.
+    fn pressed_commands(&self) -> Vec<Command> {
         let ctx = self.ctx.clone();
         let keymap = &self.keymap;
-        let commands: Vec<Command> = ctx.input_mut(|input| {
+        ctx.input_mut(|input| {
             let mut found = Vec::new();
             input.events.retain(|event| {
                 let egui::Event::Key {
@@ -1960,13 +1990,12 @@ impl PhotoApp {
                 false
             });
             found
-        });
-        for command in commands {
-            self.run_command(command);
-        }
+        })
     }
     fn run_command(&mut self, command: Command) {
-        if self.location_editing() && !self.location_command(command) {
+        // In its own window the editor answers its keys and no others: the
+        // rest belongs to the main window.
+        if self.location_editing() && (!self.location_command(command) || !self.place.embedded) {
             return;
         }
         if self.map_command(command) {
@@ -2901,6 +2930,13 @@ impl PhotoApp {
                         ui.set_min_height(height);
                         if self.side_tab == place::SideTab::Keywords {
                             self.keywords_tab(ui);
+                        } else if self.place.editor.is_some() {
+                            // Positions are typed in one place at a time.
+                            ui.label(RichText::new(t("position.in_editor")).size(theme::SMALL).color(pal().muted));
+                            ui.add_space(6.);
+                            if ui.add(crate::dialogs::button(t("position.show_editor"))).clicked() {
+                                self.place.front = true;
+                            }
                         } else {
                             self.location_tab(ui);
                         }
@@ -3270,7 +3306,7 @@ impl PhotoApp {
         let icon = self
             .about_icon
             .get_or_insert_with(|| {
-                let image = image::load_from_memory_with_format(include_bytes!("../../assets/photo-viewer.png"), image::ImageFormat::Png)
+                let image = image::load_from_memory_with_format(include_bytes!("../../assets/photo-desk.png"), image::ImageFormat::Png)
                     .map(|image| image.into_rgba8())
                     .unwrap_or_default();
                 let size = [image.width() as usize, image.height() as usize];
@@ -3773,7 +3809,8 @@ impl PhotoApp {
         self.poll_paste();
         self.escape_from_typing();
         self.guard_close(ctx);
-        self.location_editor_frame();
+        self.location_editor_frame(ctx);
+        self.nearby_frame();
         self.map_frame();
         self.finish_startup(ctx);
         self.track_window(ctx);
@@ -3806,10 +3843,11 @@ impl PhotoApp {
             self.last_pointer = pointer;
             self.pointer_at = Instant::now();
         }
-        let focused = self.focused || self.fullscreen;
-        // The location editor has the map, its list and its details; the
-        // filter, the filmstrip and the side panels belong to browsing.
-        let editing = self.location_editing();
+        // The location editor has a window of its own. Where it cannot
+        // (tests, verification runs) it takes the room under the top bar:
+        // the filter, the filmstrip and the side panels belong to browsing.
+        let editing = self.location_embedded();
+        let focused = (self.focused || self.fullscreen) && !editing;
         // With nothing open there is nothing to filter or to list.
         let nothing_open = self.nothing_open();
         let bar_shown = !focused && !editing && !self.distraction && !nothing_open && self.settings.preferences.show_filter_bar;
@@ -3820,8 +3858,7 @@ impl PhotoApp {
         if !focused {
             self.top_bar(root);
             if editing {
-                self.location_details(root);
-                self.location_list(root);
+                self.as_editor(|app| app.editor_ui(root));
             } else if !self.distraction {
                 if bar_shown {
                     self.filter_bar(root);
@@ -3856,7 +3893,9 @@ impl PhotoApp {
         if !focused && !self.distraction && !editing && self.folders_showing() {
             self.folders_panel(root);
         }
-        self.canvas(root);
+        if !editing {
+            self.canvas(root);
+        }
         self.filmstrip_edge(ctx);
         if focused {
             self.photo_island(ctx);
@@ -3866,29 +3905,17 @@ impl PhotoApp {
             self.chrome_more_rect = None;
             self.chrome_menu_open = false;
         }
-        // Photos dragged from the filmstrip are dropped, on the map or not,
-        // when the button is let go.
-        if !ctx.input(|i| i.pointer.any_down()) {
-            self.place.dragged = None;
+        // Leaving the editor is asked about in the editor's own window.
+        if self.place.embedded || self.place.ask != Some(place::After::Leave) {
+            self.positions_dialog(ctx);
         }
-        self.positions_dialog(ctx);
         self.keyword_dialog(ctx);
         self.rule_editor_popup(ctx);
         self.presets_menu(ctx);
         self.palette(ctx);
         self.import_dialog(ctx);
-        if Instant::now() < self.message_until {
-            egui::Area::new(Id::unique("feedback"))
-                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0., -28.))
-                .order(egui::Order::Tooltip)
-                .show(ctx, |ui| {
-                    egui::Frame::popup(ui.style())
-                        .inner_margin(10)
-                        .show(ui, |ui| {
-                            ui.label(&self.message);
-                        });
-                });
-        }
+        self.notice_area(ctx);
+        self.editor_window(ctx);
         self.actions();
         match self.shortcut_editor.show(ctx) {
             EditorResult::Save(overrides) => {
@@ -4485,12 +4512,12 @@ fn island_separator(ui: &mut egui::Ui) {
         Stroke::new(1.0_f32, pal().tint(25)),
     );
 }
-/// "IMG_0412.jpg · 2026 Iceland · Photo viewer": the photo and its folder.
+/// "IMG_0412.jpg · 2026 Iceland · Photo Desk": the photo and its folder.
 fn window_title(path: &Path) -> String {
     let folder = path.parent().map(file_name).filter(|name| !name.is_empty());
     match folder {
-        Some(folder) => format!("{} · {folder} · Photo viewer", file_name(path)),
-        None => format!("{} · Photo viewer", file_name(path)),
+        Some(folder) => format!("{} · {folder} · Photo Desk", file_name(path)),
+        None => format!("{} · Photo Desk", file_name(path)),
     }
 }
 fn color_image(pixels: &[u8], width: u32, height: u32) -> egui::ColorImage {
@@ -4546,6 +4573,25 @@ fn paint_gps_badge(painter: &egui::Painter, rect: Rect, pin: Color32) {
     }
     painter.add(egui::Shape::convex_polygon(points, pin, Stroke::NONE));
     painter.circle_filled(head, 1.45 * scale, theme::BADGE_HOLE);
+}
+/// The badge of a photo without a position that could get one proposed:
+/// the pin's outline, empty, in the colour of positions that wait (a
+/// proposed one is that pin filled).
+fn paint_gps_badge_hollow(painter: &egui::Painter, rect: Rect) {
+    painter.rect_filled(rect, 4., theme::BADGE_SCRIM);
+    let scale = rect.height() / 16.;
+    let head = rect.center() + egui::vec2(0., -1.6 * scale);
+    let radius = 3.4 * scale;
+    let tip = rect.center() + egui::vec2(0., 5.3 * scale);
+    let spread = (radius / (tip.y - head.y)).acos();
+    let down = std::f32::consts::FRAC_PI_2;
+    let steps = 20;
+    let mut points = vec![tip];
+    for step in 0..=steps {
+        let angle = down + spread + (std::f32::consts::TAU - 2. * spread) * step as f32 / steps as f32;
+        points.push(head + radius * egui::vec2(angle.cos(), angle.sin()));
+    }
+    painter.add(egui::Shape::closed_line(points, Stroke::new(1.5 * scale, theme::MARKER_PENDING)));
 }
 fn paint_flag(painter: &egui::Painter, center: Pos2, flag: &str, height: f32, color: Color32) {
     let h = height / 2.;
@@ -5266,7 +5312,12 @@ impl PhotoApp {
                         if let Some(photo) = shown.get(1) {
                             self.select(photo.clone());
                         }
-                        self.open_location_editor(Vec::new());
+                        // As after selecting all the photos: one marked
+                        // photo would be listed alone.
+                        self.edit_locations_of(shown.clone());
+                        if let Some(editor) = &mut self.place.editor {
+                            editor.go = Some(true);
+                        }
                         if let Some(photo) = shown.get(3) {
                             self.place(&[photo.clone()], crate::gps::Position::new(64.9, -18.6));
                         }
@@ -5413,6 +5464,86 @@ impl PhotoApp {
                         self.selection.clear();
                         self.about = true;
                     }
+                    65..=67 => {
+                        // Positions proposed from nearby photos, in the
+                        // location editor: one camera's morning, whose
+                        // first photos have no position yet. One proposal
+                        // is left out, one is copied from a later photo
+                        // (65: picked), one lies between two photos (66:
+                        // picked). 67: the grid before any of it, with a
+                        // hollow pin on the photos a position can be
+                        // proposed for. Isolated settings; no files change.
+                        self.dialogs = Dialogs::default();
+                        self.close_stats_panels();
+                        self.set_filter(PhotoFilter::default());
+                        self.place.editor = None;
+                        self.discard_positions();
+                        self.settings.browsing.folders = false;
+                        self.settings.preferences.write_xmp = true;
+                        self.settings.preferences.map_layer = "builtin".into();
+                        self.settings.preferences.nearby_minutes = 10;
+                        self.map.route = false;
+                        self.capture_sample_metadata();
+                        // Minutes after nine, and where: nowhere for the
+                        // photos taken before the camera had found its place.
+                        let morning = [(0, None), (3, None), (5, Some((64.1466, -21.9426))), (9, None), (13, Some((64.2620, -21.1240))), (45, None)];
+                        let photos = self.visible.clone();
+                        for (i, path) in photos.iter().enumerate() {
+                            let Some(data) = self.metadata.get_mut(path) else {
+                                continue;
+                            };
+                            data.insert("camera".into(), "SONY ILCE-7M4".into());
+                            data.insert("camera_serial".into(), "4711".into());
+                            // The rest of the day keeps its sample places.
+                            let (minutes, place) = morning.get(i).copied().map_or((60 + 25 * i, None), |(minutes, place)| (minutes, Some(place)));
+                            data.insert("captured_at".into(), format!("2026:06:14 {:02}:{:02}:00", 9 + minutes / 60, minutes % 60));
+                            match place {
+                                Some(Some((latitude, longitude))) => {
+                                    data.insert("latitude".into(), format!("{latitude:.6}° N"));
+                                    data.insert("longitude".into(), format!("{:.6}° W", -longitude));
+                                }
+                                Some(None) => {
+                                    data.remove("latitude");
+                                    data.remove("longitude");
+                                }
+                                None => {}
+                            }
+                            match i {
+                                2 => drop(data.insert("city".into(), "Reykjavík".into())),
+                                4 => drop(data.insert("city".into(), "Þingvellir".into())),
+                                _ => {}
+                            }
+                        }
+                        self.positions_rev += 1;
+                        self.browser();
+                        self.selection.clear();
+                        if let Some(first) = photos.first() {
+                            self.select(first.clone());
+                        }
+                        self.settings.preferences.gps_markers = mode == 67;
+                        if mode == 67 {
+                            self.show_folder_view(FolderView::Grid);
+                        } else {
+                            self.edit_locations_of(photos.clone());
+                            self.propose_nearby(photos.clone());
+                            if let Some(first) = photos.first() {
+                                self.leave_proposal(first);
+                            }
+                            if let Some(picked) = photos.get(if mode == 65 { 1 } else { 3 }) {
+                                self.location_pick(picked.clone());
+                            }
+                            if let Some(editor) = &mut self.place.editor {
+                                editor.go = Some(true);
+                            }
+                        }
+                        // The notice lies over the buttons under the list.
+                        self.message_until = Instant::now();
+                        // 65 in the smallest window, as left by the scenes
+                        // before; 66 in the window the program starts with.
+                        if mode == 66 {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1280., 850.)));
+                        }
+                    }
                     _ => {
                         egui::Popup::close_all(ctx);
                         self.about = false;
@@ -5482,7 +5613,7 @@ impl PhotoApp {
                 2 | 3 | 10 => 1700,
                 // The metadata index feeds the search, the slider and the calendar.
                 17 | 19 | 21 | 24 | 25 | 26 | 36 | 41..=50 => 1200,
-                27..=30 | 33 | 59..=64 => 1500,
+                27..=30 | 33 | 59..=67 => 1500,
                 // Street tiles come over the internet.
                 31 => 6000,
                 _ => 350,
@@ -5568,6 +5699,9 @@ impl PhotoApp {
                     "statistics-time",
                     "statistics-grids",
                     "statistics-grid-editor",
+                    "location-proposals",
+                    "location-proposals-between",
+                    "thumbnails-proposable",
                 ];
                 let mode = modes[cap.step - photos];
                 cap.records.push(serde_json::json!({"mode":mode,"ok":true,"focused":self.focused,"fullscreen":self.fullscreen,"show_ribbon":self.settings.preferences.show_ribbon,"island":self.chrome_rect.map(|r|[r.left(),r.top(),r.width(),r.height()]),"canvas":[self.canvas_rect.left(),self.canvas_rect.top(),self.canvas_rect.width(),self.canvas_rect.height()]}));
@@ -5638,7 +5772,7 @@ pub fn run() {
         .filter(|p| p.exists())
         .map(|p| library::absolute_path(&p).unwrap_or(p))
         .collect();
-    // A separate window: the right-click "Open in new Photo viewer window"
+    // A separate window: the right-click "Open in new Photo Desk window"
     // entry, or Ctrl still held from a Ctrl+double-click in Explorer.
     let new_window = arguments.iter().any(|a| a == "--new-window")
         || (!isolated_mode && !paths.is_empty() && platform::control_key_down());
@@ -5675,7 +5809,7 @@ pub fn run() {
     }
     let size = settings.window_size;
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Photo viewer")
+        .with_title("Photo Desk")
         .with_inner_size(size)
         .with_min_inner_size([960., 640.]);
     // Reopen where the window was, if that place is still on a connected monitor.
@@ -5695,7 +5829,7 @@ pub fn run() {
         ..Default::default()
     };
     if let Ok(icon) = image::load_from_memory_with_format(
-        include_bytes!("../../assets/photo-viewer.png"),
+        include_bytes!("../../assets/photo-desk.png"),
         image::ImageFormat::Png,
     ) {
         let icon = icon.into_rgba8();
@@ -5713,7 +5847,7 @@ pub fn run() {
     let initial_paths = if capture.is_some() { Vec::new() } else { paths };
     let files_writable = !isolated_mode;
     if let Err(e) = eframe::run_native(
-        "Photo viewer",
+        "Photo Desk",
         options,
         Box::new(move |cc| {
             let mut app = PhotoApp::new(
@@ -5748,7 +5882,7 @@ pub fn run() {
             Ok(Box::new(app))
         }),
     ) {
-        show_error(&format!("Photo viewer could not start: {e}"));
+        show_error(&format!("Photo Desk could not start: {e}"));
     }
 }
 /// A filter with every kind of chip, for the verification screenshots.
@@ -5770,7 +5904,7 @@ fn show_error(message: &str) {
         core::PCWSTR,
     };
     let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    let title: Vec<u16> = "Photo viewer".encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = "Photo Desk".encode_utf16().chain(Some(0)).collect();
     unsafe {
         MessageBoxW(
             None,
@@ -5861,6 +5995,8 @@ mod map_panel;
 mod place;
 #[path = "place_list.rs"]
 mod place_list;
+#[path = "place_nearby.rs"]
+mod place_nearby;
 #[path = "overlay.rs"]
 mod overlay;
 #[path = "scope.rs"]
@@ -5889,7 +6025,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "photo-viewer-ui-test-{}-{unique}",
+            "photo-desk-ui-test-{}-{unique}",
             std::process::id()
         ));
         let (_tx, rx) = mpsc::channel();
@@ -6224,12 +6360,19 @@ mod tests {
         settings.window_position = Some([2100., 140.]);
         settings.window_scale = 1.5;
         settings.window_size = [1400., 900.];
+        assert!(settings.editor_position.is_none() && settings.editor_size.is_none());
+        settings.editor_position = Some([-1800., 220.]);
+        settings.editor_size = Some([1000., 700.]);
+        settings.editor_scale = 1.25;
         settings.save().unwrap();
         let reopened = SettingsStore::load(&settings.path);
         assert!(reopened.window_maximized);
         assert_eq!(reopened.window_position, Some([2100., 140.]));
         assert_eq!(reopened.window_scale, 1.5);
         assert_eq!(reopened.window_size, [1400., 900.]);
+        assert_eq!(reopened.editor_position, Some([-1800., 220.]));
+        assert_eq!(reopened.editor_size, Some([1000., 700.]));
+        assert_eq!(reopened.editor_scale, 1.25);
     }
     /// Each photo is read once per session: back in a folder, photos that
     /// did not change are not read again, and the ratings their files hold

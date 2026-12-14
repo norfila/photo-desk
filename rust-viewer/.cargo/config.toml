@@ -1,4 +1,4 @@
-# Link the C runtime into the program, so "Photo viewer.exe" starts without
+# Link the C runtime into the program, so "Photo Desk.exe" starts without
 # vcruntime140.dll beside it. scripts/build-rust.ps1 passes this file to Cargo
 # explicitly, because Cargo only finds it by itself when run from this folder.
 [target.x86_64-pc-windows-msvc]

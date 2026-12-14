@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="2.0.0.0" processorArchitecture="*" name="PhotoViewer.Rust" type="win32"/>
-  <description>Photo viewer</description>
+  <assemblyIdentity version="2.0.0.0" processorArchitecture="*" name="Norfila.PhotoDesk" type="win32"/>
+  <description>Photo Desk</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
     <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
   </requestedPrivileges></security></trustInfo>

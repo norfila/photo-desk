@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn subfolders_are_listed_in_order_and_say_whether_they_have_their_own() {
-        let root = std::env::temp_dir().join(format!("photo-viewer-tree-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("photo-desk-tree-{}", std::process::id()));
         for folder in ["2024/10 Harz", "2024/2 Rügen", "2023", "empty"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }

@@ -61,6 +61,24 @@ pub(super) struct PlaceUi {
     pub dragged: Option<Vec<PathBuf>>,
     /// The location editor, while it is open (see `place_list.rs`).
     pub editor: Option<place_list::Editor>,
+    /// The editor's own map: where it looks is its own, apart from the
+    /// Map view's. Swapped in for `PhotoApp::map` while the editor is drawn.
+    pub map: map::MapUi,
+    /// The editor is being drawn or asked right now (`as_editor`).
+    pub drawing: bool,
+    /// No second window can be had (tests and verification runs draw one
+    /// screen): the editor takes the main window's place under the top bar.
+    pub embedded: bool,
+    /// The editor's window is to come to the front.
+    pub front: bool,
+    /// Where the editor's window was put when it opened (screen, points)
+    /// and how large: where it was the last time, from the settings.
+    pub opened_at: Option<Pos2>,
+    pub opened_size: Option<Vec2>,
+    /// The appearance (dark or not) its title bar was last coloured for.
+    pub tinted: Option<bool>,
+    /// Positions proposed from nearby photos (see `place_nearby.rs`).
+    pub nearby: place_nearby::Nearby,
 }
 
 /// What goes on once the waiting changes are applied or discarded.
@@ -80,6 +98,8 @@ pub(super) enum Ask {
     Copy,
     Paste,
     Remove,
+    /// Positions proposed from nearby photos.
+    Propose,
 }
 
 /// The position several photos have between them.
@@ -138,6 +158,10 @@ impl PhotoApp {
         } else {
             self.keyword_targets()
         }
+    }
+    /// A position can be given to these photos.
+    pub(super) fn place_editable(&self, targets: &[PathBuf]) -> bool {
+        self.place_blocked(targets) == Blocked::No
     }
     fn place_blocked(&self, targets: &[PathBuf]) -> Blocked {
         if targets.is_empty() {
@@ -257,6 +281,7 @@ impl PhotoApp {
             }
         }
         self.place.failed.clear();
+        self.place.nearby.clear();
         self.positions_rev += 1;
         self.positions_changed();
         self.notice(tn("position.applied", waiting.len()));
@@ -264,6 +289,14 @@ impl PhotoApp {
     }
     pub(super) fn discard_positions(&mut self) {
         self.place.pending.clear();
+        self.place.nearby.clear();
+        self.place.filled_for = None;
+        self.positions_rev += 1;
+    }
+    /// What waits was changed by other means than `place` (proposals taken
+    /// or left out): the map, the list and the fields follow.
+    pub(super) fn waiting_changed(&mut self) {
+        self.place.failed.clear();
         self.place.filled_for = None;
         self.positions_rev += 1;
     }
@@ -302,8 +335,11 @@ impl PhotoApp {
     /// on one of the next frames.
     pub(super) fn paste_coordinates(&mut self, targets: Vec<PathBuf>) {
         self.place.paste_to = Some((targets, Instant::now()));
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        self.ctx.request_repaint();
+        // Asked of the main window, also from the location editor's own:
+        // only the main window is handed the clipboard's answer, and
+        // `poll_paste` waits for it there.
+        self.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
     /// Text from the clipboard for the photos a paste was asked for.
     pub(super) fn coordinates_pasted(&mut self, text: &str, targets: &[PathBuf]) {
@@ -351,7 +387,8 @@ impl PhotoApp {
             self.ctx.request_repaint_after(Duration::from_millis(60));
         }
     }
-    /// Copy, Paste and Remove coordinates in a photo's right-click menu.
+    /// Copy, Paste and Remove coordinates in a photo's right-click menu, and
+    /// positions proposed from nearby photos.
     /// `clicked` is the photo under the pointer; `targets` go along.
     pub(super) fn coordinates_menu(&self, ui: &mut egui::Ui, clicked: &Path, targets: &[PathBuf]) -> Option<Ask> {
         let mut ask = None;
@@ -373,6 +410,16 @@ impl PhotoApp {
                 ask = Some(Ask::Remove);
             }
         });
+        ui.separator();
+        let limit = lang::count(self.settings.preferences.nearby_minutes as usize);
+        // Photos that all have a position leave nothing to propose.
+        let open = targets.iter().any(|path| self.position_of(path).is_none());
+        ui.add_enabled_ui(writable && open, |ui| {
+            let hint = tf("nearby.propose_hint", &[("minutes", &limit)]);
+            if self.menu_line(ui, Mark::Icon(IslandIcon::MapPin), t("nearby.propose_menu"), None, true, Some(&hint)) {
+                ask = Some(Ask::Propose);
+            }
+        });
         ask
     }
     /// Do what a menu entry asked for. Copy takes the shown photo's
@@ -390,6 +437,7 @@ impl PhotoApp {
             Ask::Remove => {
                 self.place(targets, None);
             }
+            Ask::Propose => self.ask_nearby(targets.to_vec()),
         }
     }
 
@@ -614,13 +662,17 @@ impl PhotoApp {
             ui.spacing_mut().item_spacing = egui::vec2(4., 4.);
             let one = matches!(shown, Shown::One(_));
             let any = shown != Shown::None;
-            let mut buttons = vec![
-                ("position-copy", t("position.copy_short"), t("position.copy"), one, Pressed::Menu(Ask::Copy)),
-                ("position-paste", t("position.paste_short"), t("position.paste"), editable, Pressed::Menu(Ask::Paste)),
-                ("position-remove", t("position.remove_short"), t("position.remove"), editable && any, Pressed::Menu(Ask::Remove)),
-            ];
+            // The editor has these in the bar above its map.
+            let mut buttons = Vec::new();
             if !editing {
-                buttons.push(("position-edit", t("position.edit_on_map"), t("position.edit_on_map_hint"), !targets.is_empty(), Pressed::Map));
+                let unplaced = targets.iter().any(|path| self.position_of(path).is_none());
+                buttons = vec![
+                    ("position-copy", t("position.copy_short"), t("position.copy"), one, Pressed::Menu(Ask::Copy)),
+                    ("position-paste", t("position.paste_short"), t("position.paste"), editable, Pressed::Menu(Ask::Paste)),
+                    ("position-remove", t("position.remove_short"), t("position.remove"), editable && any, Pressed::Menu(Ask::Remove)),
+                    ("position-propose", t("nearby.propose_short"), t("nearby.propose_one_hint"), editable && unplaced, Pressed::Menu(Ask::Propose)),
+                    ("position-edit", t("position.edit_on_map"), t("position.edit_on_map_hint"), !targets.is_empty(), Pressed::Map),
+                ];
             }
             for (key, label, hint, enabled, action) in buttons {
                 let response = ui.add_enabled_ui(enabled, |ui| island_text(ui, key, label, 50., false)).inner;

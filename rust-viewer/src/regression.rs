@@ -16,7 +16,7 @@ impl Fixtures {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "photo-viewer-rust-regression-{}-{epoch}-{serial}",
+            "photo-desk-rust-regression-{}-{epoch}-{serial}",
             std::process::id()
         ));
         std::fs::create_dir_all(&root).unwrap();

@@ -191,6 +191,7 @@ impl PhotoApp {
             rating: self.reviews.rating(path),
             flag: self.reviews.flag(path),
             metadata: self.metadata.get(path),
+            proposable: self.could_propose(path).is_some(),
         }
     }
     /// Change the filter and apply it exactly as it now is.
@@ -813,6 +814,10 @@ impl PhotoApp {
                     outcome = Outcome::Done;
                 }
             }
+            (Kind::Location, crate::filters::PROPOSABLE) => {
+                let minutes = self.settings.preferences.nearby_minutes.to_string();
+                ui.label(RichText::new(tf("nearby.rule_hint", &[("minutes", &minutes)])).size(theme::SMALL).color(pal().muted));
+            }
             (Kind::Location, _) => {}
             (Kind::Choice, _) => self.choice_values(ui, &mut rule),
             (_, "set" | "empty") => {}
@@ -1266,9 +1271,9 @@ impl PhotoApp {
     /// Write the presets (or all settings) to a file the user chooses.
     pub(super) fn export_file(&mut self, settings: bool) {
         let (title, name, value) = if settings {
-            (t("settings.export_title"), "photo-viewer-settings.json", self.settings.export_value())
+            (t("settings.export_title"), "photo-desk-settings.json", self.settings.export_value())
         } else {
-            (t("preset.export_title"), "photo-viewer-presets.json", self.settings.presets.export_value())
+            (t("preset.export_title"), "photo-desk-presets.json", self.settings.presets.export_value())
         };
         let path = match platform::save_json_path(title, name) {
             Ok(Some(path)) => path,

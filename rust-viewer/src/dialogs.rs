@@ -108,7 +108,7 @@ impl Dialogs {
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(concat!("Photo viewer ", env!("CARGO_PKG_VERSION")))
+                            RichText::new(concat!("Photo Desk ", env!("CARGO_PKG_VERSION")))
                                 .small()
                                 .color(pal().muted),
                         );
@@ -198,6 +198,10 @@ impl Dialogs {
             }
             Section::Files => {
                 switch_row(ui, t("preferences.write_xmp"), Some(t("preferences.write_xmp_hint")), &mut draft.write_xmp);
+                setting_row(ui, t("preferences.nearby"), Some(t("preferences.nearby_hint")), CONTROL, |ui| {
+                    ui.label(t("preferences.minutes"));
+                    ui.add(DragValue::new(&mut draft.nearby_minutes).range(1..=crate::persistence::NEARBY_MINUTES_MOST));
+                });
                 switch_row(ui, t("preferences.raw_develop"), Some(t("preferences.raw_develop_hint")), &mut draft.raw_develop);
                 let size = match self.store_bytes {
                     Some(bytes) => tf("preferences.store_size", &[("size", &lang::size(bytes)), ("limit", &lang::size(self.store_limit))]),

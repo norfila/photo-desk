@@ -1261,6 +1261,28 @@ pub(crate) fn refresh_file_fields(path: &Path, stat: &std::fs::Metadata, metadat
     metadata_extra::add_file_fields(stat, metadata);
 }
 
+/// A codec DLL for a program built in the source checkout, which has no
+/// `codecs` folder beside it: `rust-viewer/assets/codecs` in a folder above the
+/// program (`build\rust\release`, `rust-viewer\target\release`, or the
+/// decode probe's `target`). Looked up when the program runs, so no folder of
+/// the computer it was built on is compiled into it; only tests, which are
+/// never shipped, use the source folder they were built from.
+fn codec_in_source(name: &str) -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/codecs").join(name);
+        if source.is_file() {
+            return Some(source);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .skip(1)
+        .take(5)
+        .flat_map(|dir| [dir.join("rust-viewer/assets/codecs").join(name), dir.join("assets/codecs").join(name)])
+        .find(|path| path.is_file())
+}
+
 #[path = "decode/heif.rs"]
 mod heif;
 #[path = "decode/metadata_extra.rs"]
@@ -1277,7 +1299,7 @@ mod tests {
     /// larger than any fixed amount read from the start.
     #[test]
     fn a_jpeg_size_is_read_from_its_frame_header() {
-        let folder = std::env::temp_dir().join(format!("photo-viewer-jpeg-size-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("photo-desk-jpeg-size-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let plain = folder.join("plain.jpg");
         image::RgbImage::from_pixel(37, 21, image::Rgb([90, 120, 150])).save(&plain).unwrap();

@@ -1,6 +1,6 @@
-# Photo viewer — deutsche Oberflächentexte.
+# Photo Desk — deutsche Oberflächentexte.
 #
-# Diese Datei liegt im Ordner "lang" neben "Photo viewer.exe" und wird in den
+# Diese Datei liegt im Ordner "lang" neben "Photo Desk.exe" und wird in den
 # Einstellungen unter "Sprache" ausgewählt. Texte, die hier fehlen, erscheinen
 # auf Englisch. Die Begriffe folgen der deutschen Oberfläche von Lightroom
 # Classic (Markiert, Unmarkiert, Abgelehnt, Lupenansicht, Rasteransicht).
@@ -295,9 +295,9 @@ store_emptied = "Das aus Ihren Fotos Gespeicherte ist gelöscht: {size} frei."
 no_images = "Es wurden keine lesbaren Bilder übergeben"
 no_supported = "In diesem Ordner wurden keine unterstützten Bilder gefunden"
 exported = "Bewertungen und Markierungen exportiert"
-licenses = "Der Ordner mit den Lizenzen liegt in der portablen Version neben Photo viewer.exe"
+licenses = "Der Ordner mit den Lizenzen liegt in der portablen Version neben Photo Desk.exe"
 preferences_failed = "Einstellungen konnten nicht gespeichert werden: {error}"
-rating_not_in_file = "Die Bewertung von {file} bleibt in Photo viewer, konnte aber nicht in der Datei gespeichert werden: {error}"
+rating_not_in_file = "Die Bewertung von {file} bleibt in Photo Desk, konnte aber nicht in der Datei gespeichert werden: {error}"
 import_failed = "Bewertungen aus den Fotodateien konnten nicht gespeichert werden: {error}"
 folder_failed = "Ordner konnte nicht gelesen werden: {error}"
 detail_failed = "Schärferes Bild nicht verfügbar: {error}"
@@ -337,7 +337,7 @@ default_apps = "Windows konnte die Einstellungen für Standard-Apps nicht öffne
 decode = "Dieses Bild konnte nicht dekodiert werden: {error}. Windows-Decoder: {native}"
 decode_heif = "Dieses HEIF/AVIF-Bild konnte nicht dekodiert werden: {error}. Windows-Decoder: {native}"
 read_file = "{path} konnte nicht gelesen werden: {error}"
-raw_missing = "Der mitgelieferte RAW-Decoder fehlt (codecs/raw_r.dll). Bitte den vollständigen Photo-viewer-Ordner wiederherstellen."
+raw_missing = "Der mitgelieferte RAW-Decoder fehlt (codecs/raw_r.dll). Bitte den vollständigen Photo-Desk-Ordner wiederherstellen."
 
 [field]
 rating = "Bewertung"
@@ -390,6 +390,7 @@ after = "nach"
 between = "zwischen"
 last_days = "in den letzten"
 within = "in"
+proposable = "lässt sich vorschlagen"
 
 [flag]
 pick = "Markiert"
@@ -492,7 +493,7 @@ number = "Zahl vergleichen"
 date = "Tage wählen"
 rating = "Sterne wählen"
 choice = "wählen"
-location = "mit Position oder ein Gebiet der Karte"
+location = "mit Position, mit möglichem Vorschlag oder ein Gebiet der Karte"
 
 [preset]
 title = "Vorgaben"
@@ -534,7 +535,7 @@ name = "Eine Vorgabe braucht einen Namen"
 taken = "Eine Vorgabe mit diesem Namen gibt es schon"
 full = "Es gibt bereits 64 Vorgaben. Bitte erst eine entfernen."
 missing = "Diese Vorgabe gibt es nicht mehr"
-file = "Diese Datei enthält keine Photo-viewer-Vorgaben"
+file = "Diese Datei enthält keine Photo-Desk-Vorgaben"
 
 [settings]
 transfer = "Einstellungen auf einen anderen Computer übertragen"
@@ -547,7 +548,7 @@ exported = "Einstellungen exportiert"
 imported = "Einstellungen importiert"
 
 [settings.error]
-file = "Diese Datei enthält keine Photo-viewer-Einstellungen"
+file = "Diese Datei enthält keine Photo-Desk-Einstellungen"
 
 [preferences]
 title = "Einstellungen"
@@ -576,12 +577,15 @@ background = "Fotohintergrund"
 background_dark = "Immer dunkel"
 slideshow = "Diashow-Intervall"
 seconds = "Sekunden"
+nearby = "Positionen von benachbarten Fotos: Zeitgrenze"
+nearby_hint = "Ein Foto ohne Position kann die Position eines Fotos bekommen, das dieselbe Kamera höchstens so viele Minuten früher oder später aufgenommen hat. Gilt für „Von benachbarten Fotos vorschlagen“ im Ortseditor."
+minutes = "Minuten"
 language = "Sprache"
 date_format = "Datumsformat"
 number_format = "Zahlenformat"
 as_language = "Wie die Sprache: {example}"
 write_xmp = "Bewertungen, Markierungen, Stichwörter und Positionen in den Fotodateien speichern"
-write_xmp_hint = "Wie Lightroom Classic: in JPEG-, PNG-, TIFF- und DNG-Dateien und in einer .xmp-Filialdatei neben RAW- und HEIC-Dateien. Bilddaten werden nie verändert. Aus: Bewertungen und Markierungen bleiben nur in Photo viewer; Stichwörter und Positionen können nicht geändert werden."
+write_xmp_hint = "Wie Lightroom Classic: in JPEG-, PNG-, TIFF- und DNG-Dateien und in einer .xmp-Filialdatei neben RAW- und HEIC-Dateien. Bilddaten werden nie verändert. Aus: Bewertungen und Markierungen bleiben nur in Photo Desk; Stichwörter und Positionen können nicht geändert werden."
 raw_develop = "RAW-Sensordaten entwickeln, wenn über die Kameravorschau hinaus gezoomt wird"
 raw_develop_hint = "Aus: RAW-Dateien zeigen immer das JPEG der Kamera, der Look ändert sich also nie. An: mehr Details, wenn die Kameravorschau klein ist, aber mit einem anderen, flacheren Look."
 store = "Aus Ihren Fotos gespeichert"
@@ -593,7 +597,7 @@ shortcuts_title = "Tastenkürzel"
 shortcuts_hint = "Die Vorgaben folgen Lightroom Classic."
 change = "Ändern…"
 windows = "Aus Windows öffnen"
-windows_hint = "Photo viewer registrieren und dann in den Windows-Standard-Apps auswählen."
+windows_hint = "Photo Desk registrieren und dann in den Windows-Standard-Apps auswählen."
 windows_setup = "Öffnen per Doppelklick einrichten…"
 save = "Einstellungen speichern"
 licenses = "Lizenzen"
@@ -1021,6 +1025,9 @@ remove_short = "Entfernen"
 edit_on_map = "Ort bearbeiten…"
 edit_on_map_hint = "Den Ortseditor öffnen: die Karte mit einer Liste dieser Fotos"
 editor_title = "Ort"
+window_title = "Orte bearbeiten"
+in_editor = "Positionen werden gerade im Fenster des Ortseditors bearbeitet."
+show_editor = "Editor zeigen"
 close = "Schließen"
 close_hint = "Den Ortseditor verlassen"
 list_name = "Dateiname"
@@ -1073,6 +1080,51 @@ other = "{count} geänderte Positionen sind noch nicht übernommen. „Übernehm
 [position.refused]
 exif_gps = "Die EXIF-Daten konnten nicht zuverlässig gelesen werden."
 exif_full = "In den EXIF-Daten ist kein Platz mehr für eine Position."
+
+[nearby]
+# Neben Kopieren, Einfügen und Entfernen unter den Koordinaten: für das gewählte Foto.
+propose_short = "Vorschlagen"
+propose_one_hint = "Für dieses Foto eine Position vorschlagen, von einem Foto, das dieselbe Kamera kurz davor oder danach aufgenommen hat. Sie sehen sie mit dem Foto, von dem sie stammt; geschrieben wird erst mit „Übernehmen“."
+# {minutes}: die Zeitgrenze aus den Einstellungen
+propose_all_hint = "Jedes Foto dieser Liste ohne Position bekommt die Position eines Fotos, das dieselbe Kamera bis zu {minutes} Min. früher oder später aufgenommen hat. Sie sehen jede mit dem Foto, von dem sie stammt, und können sie auslassen; geschrieben wird erst mit „Übernehmen“. Nur für ein Foto: es auswählen und neben seinen Koordinaten Vorschlagen wählen."
+propose_menu = "Von benachbarten Fotos vorschlagen…"
+propose_hint = "Fotos ohne Position bekommen die Position eines Fotos, das dieselbe Kamera bis zu {minutes} Min. früher oder später aufgenommen hat. Sie sehen jeden Vorschlag mit dem Foto, von dem er stammt, und geschrieben wird erst mit „Übernehmen“. Die Zeitgrenze steht in den Einstellungen unter „Dateien“."
+reading = "Die Angaben der Fotos werden noch gelesen. Die Vorschläge folgen, sobald das fertig ist."
+no_photo = "Hier ist kein Foto ohne Position"
+title = "Vorgeschlagene Position"
+left_title = "Vorschlag ausgelassen"
+between_note = "Zwischen diesen beiden Fotos, nach der Aufnahmezeit"
+taken = "aufgenommen {when}"
+later_min = "{count} Min. später"
+earlier_min = "{count} Min. früher"
+later_s = "{count} s später"
+earlier_s = "{count} s früher"
+same_time = "zur selben Zeit"
+leave = "Auslassen"
+leave_hint = "Diesem Foto die vorgeschlagene Position nicht geben"
+take = "Nehmen"
+take_hint = "Diesem Foto die vorgeschlagene Position doch geben"
+rule_hint = "Fotos ohne Position, die eine von einem Foto bekommen können, das dieselbe Kamera bis zu {minutes} min früher oder später aufgenommen hat."
+could_from = "Keine Position. Eine lässt sich von {file} vorschlagen, aufgenommen {when}. Zum Ansehen klicken."
+could_between = "Keine Position. Eine lässt sich zwischen {first} und {second} vorschlagen. Zum Ansehen klicken."
+status_from = "Von {file}, {when}"
+status_between = "Zwischen {first} und {second}"
+status_left = "Vorschlag ausgelassen"
+status_none = "Nichts innerhalb von {minutes} Min."
+
+# Der Knopf unter der Liste des Ortseditors, nach „{count} ohne Position“.
+# {count}: die Fotos der Liste ohne Position.
+[nearby.propose_all]
+one = "Dafür vorschlagen"
+other = "Für alle {count} vorschlagen"
+
+[nearby.proposed]
+one = "{count} Position vorgeschlagen"
+other = "{count} Positionen vorgeschlagen"
+
+[nearby.unmatched]
+one = "{count} Foto hat kein Foto mit Position innerhalb von {minutes} Min."
+other = "{count} Fotos haben kein Foto mit Position innerhalb von {minutes} Min."
 
 [overlay]
 title = "Info-Einblendung"
@@ -1147,12 +1199,12 @@ prepare_full = "Der Speicher ist voll (1 GB): Es werden keine weiteren Fotos vor
 prepare_hint = "Die Ordner im Baum werden im Hintergrund vorbereitet, damit sie sofort öffnen: zuerst die Details der Fotos, dann ihre Miniaturen. Das pausiert, solange Fotos laden, die Sie ansehen, und geht nach einem Neustart weiter."
 
 [about]
-menu = "Über Photo viewer"
-title = "Über Photo viewer"
-name = "Photo viewer"
+menu = "Über Photo Desk"
+title = "Über Photo Desk"
+name = "Photo Desk"
 version = "Version {version}"
 what = "Eine Aufnahmeserie schnell durchsehen und aussortieren wie in Lightroom Classic. Bewertungen, Markierungen, Stichwörter und Positionen können wie in Lightroom in den Fotos gespeichert werden; die Bilddaten werden nie verändert."
-data = "Photo viewer speichert seine Einstellungen, eine Kopie Ihrer Bewertungen und Markierungen und das aus Ihren Fotos Gelesene in diesem Ordner:"
+data = "Photo Desk speichert seine Einstellungen, eine Kopie Ihrer Bewertungen und Markierungen und das aus Ihren Fotos Gelesene in diesem Ordner:"
 store = "Das aus den Fotos Gelesene und ihre Miniaturen liegen im Ordner „store“, höchstens 1 GB. Er kann gefahrlos gelöscht werden; beides wird dann neu erstellt."
 open_data = "Diesen Ordner öffnen"
 close = "Schließen"

@@ -932,7 +932,7 @@ mod tests {
     fn photos(shots: &[Shot]) -> Vec<Photo<'_>> {
         shots
             .iter()
-            .map(|s| Photo { path: Path::new(&s.path), rating: s.rating, flag: "none", metadata: Some(&s.metadata) })
+            .map(|s| Photo { path: Path::new(&s.path), rating: s.rating, flag: "none", metadata: Some(&s.metadata), proposable: false })
             .collect()
     }
     fn bars(data: ChartData) -> Vec<(String, f64, Vec<Rule>)> {

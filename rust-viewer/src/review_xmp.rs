@@ -48,7 +48,7 @@ pub enum Storage {
     Embedded,
     /// In `<name>.xmp` beside the image, as Lightroom does for RAW and HEIF.
     Sidecar,
-    /// Kept only in Photo viewer's own library.
+    /// Kept only in Photo Desk's own library.
     LibraryOnly,
 }
 
@@ -501,7 +501,7 @@ fn new_packet(rating: u8, pick: &str, good: Option<&str>, wrapper: bool) -> Stri
         attributes.push_str(&format!("\n    xmpDM:good=\"{good}\""));
     }
     let body = format!(
-        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Photo viewer\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  <rdf:Description rdf:about=\"\"\n    xmlns:xmp=\"{XMP_NS}\"\n    xmlns:xmpDM=\"{DM_NS}\"{attributes}/>\n </rdf:RDF>\n</x:xmpmeta>\n"
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Photo Desk\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  <rdf:Description rdf:about=\"\"\n    xmlns:xmp=\"{XMP_NS}\"\n    xmlns:xmpDM=\"{DM_NS}\"{attributes}/>\n </rdf:RDF>\n</x:xmpmeta>\n"
     );
     if wrapper {
         // Padding lets other editors update the packet in place later.
@@ -1384,7 +1384,7 @@ mod tests {
 
     pub(super) fn temporary(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "photo-viewer-xmp-{}-{}",
+            "photo-desk-xmp-{}-{}",
             std::process::id(),
             UNIQUE.fetch_add(1, Ordering::Relaxed)
         ));
@@ -2161,17 +2161,17 @@ mod tests {
 
     /// Real photos, kept out of the repository: the copies in
     /// `tests/local-fixtures/keywords`, and every folder named in
-    /// PHOTO_VIEWER_KEYWORD_FOLDERS (with its subfolders). Without either
+    /// PHOTO_DESK_KEYWORD_FOLDERS (with its subfolders). Without either
     /// this test does nothing. The photos are only read; edits happen in
-    /// memory. PHOTO_VIEWER_KEYWORD_COPIES names a folder that receives a
+    /// memory. PHOTO_DESK_KEYWORD_COPIES names a folder that receives a
     /// tagged copy of each, for a look with other programs.
     #[test]
     fn real_photos_keep_everything_but_their_keywords() {
         let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/local-fixtures/keywords")];
-        if let Some(more) = std::env::var_os("PHOTO_VIEWER_KEYWORD_FOLDERS") {
+        if let Some(more) = std::env::var_os("PHOTO_DESK_KEYWORD_FOLDERS") {
             folders.extend(std::env::split_paths(&more));
         }
-        let keep = std::env::var_os("PHOTO_VIEWER_KEYWORD_COPIES").map(PathBuf::from);
+        let keep = std::env::var_os("PHOTO_DESK_KEYWORD_COPIES").map(PathBuf::from);
         let (mut tagged, mut untagged) = (0, 0);
         let (mut refused, mut failed): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         while let Some(folder) = folders.pop() {

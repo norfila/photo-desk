@@ -234,11 +234,11 @@ mod tests {
     }
 
     /// For a check on real photos: the folder named by
-    /// `PHOTO_VIEWER_QUICK_FOLDER`. Prints counts and sizes only.
+    /// `PHOTO_DESK_QUICK_FOLDER`. Prints counts and sizes only.
     #[test]
     #[ignore]
     fn embedded_pictures_of_a_folder() {
-        let Some(folder) = std::env::var_os("PHOTO_VIEWER_QUICK_FOLDER") else { return };
+        let Some(folder) = std::env::var_os("PHOTO_DESK_QUICK_FOLDER") else { return };
         let mut sizes = std::collections::BTreeMap::new();
         let (mut tried, mut none, mut slowest) = (0, 0, 0f64);
         for entry in std::fs::read_dir(folder).unwrap().flatten() {

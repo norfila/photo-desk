@@ -1,5 +1,5 @@
 [package]
-name = "photo-viewer"
+name = "photo-desk"
 version = "2.0.0"
 edition = "2024"
 license = "MIT"
@@ -7,7 +7,7 @@ publish = false
 build = "build.rs"
 
 [[bin]]
-name = "photo-viewer"
+name = "photo-desk"
 path = "src/main.rs"
 
 [dependencies]

@@ -454,12 +454,12 @@ fn check_real_photo(original: &[u8]) -> Result<Checked, String> {
 
 /// Real photos, kept out of the repository: the copies in
 /// `tests/local-fixtures/keywords`, and every folder named in
-/// PHOTO_VIEWER_KEYWORD_FOLDERS (with its subfolders). Without either this
+/// PHOTO_DESK_KEYWORD_FOLDERS (with its subfolders). Without either this
 /// test does nothing. The photos are only read; edits happen in memory.
 #[test]
 fn real_photos_keep_everything_but_their_position() {
     let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/local-fixtures/keywords")];
-    if let Some(more) = std::env::var_os("PHOTO_VIEWER_KEYWORD_FOLDERS") {
+    if let Some(more) = std::env::var_os("PHOTO_DESK_KEYWORD_FOLDERS") {
         folders.extend(std::env::split_paths(&more));
     }
     let (mut placed, mut unplaced, mut bare) = (0, 0, 0);
@@ -501,15 +501,15 @@ fn real_photos_keep_everything_but_their_position() {
 }
 
 /// For checking the result with other programs: the JPEG copies in the
-/// folder PHOTO_VIEWER_PLACE_COPIES names are given a position, or lose
-/// theirs when PHOTO_VIEWER_PLACE_REMOVE is set. Without the first this
+/// folder PHOTO_DESK_PLACE_COPIES names are given a position, or lose
+/// theirs when PHOTO_DESK_PLACE_REMOVE is set. Without the first this
 /// test does nothing.
 #[test]
 fn copies_named_for_it_are_placed_for_other_programs_to_check() {
-    let Some(folder) = std::env::var_os("PHOTO_VIEWER_PLACE_COPIES") else {
+    let Some(folder) = std::env::var_os("PHOTO_DESK_PLACE_COPIES") else {
         return;
     };
-    let change = match std::env::var_os("PHOTO_VIEWER_PLACE_REMOVE") {
+    let change = match std::env::var_os("PHOTO_DESK_PLACE_REMOVE") {
         Some(_) => unplace(),
         None => place(at(52.5165, 13.3777).with_altitude(Some(63.25))),
     };

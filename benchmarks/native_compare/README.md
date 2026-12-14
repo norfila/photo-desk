@@ -1,7 +1,7 @@
 # Python, C++, and Rust image-loading probes
 
 These small Windows programs compare process startup and full
-image decoding. They are separate from Photo viewer and do not change it.
+image decoding. They are separate from Photo Desk and do not change it.
 
 All call the same Windows Imaging Component (WIC) methods: COM factory,
 `CreateDecoderFromFilename`, first frame, BGRA32 format conversion, and
@@ -32,7 +32,7 @@ initialization is under `artifacts/native-comparison-matched`.
 This probes language/runtime overhead around a shared native decoder. It does
 not benchmark a complete GUI, window paint, display scaling, EXIF/ICC handling,
 RAW development, or alternative Rust/C++ decoder libraries. Results cannot be
-compared directly to Photo viewer's smaller progressive previews.
+compared directly to Photo Desk's smaller progressive previews.
 
 ## Builds
 

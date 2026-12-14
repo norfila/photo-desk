@@ -1,7 +1,7 @@
 //! Native JSON preferences.
 
 use crate::lang::t;
-use crate::library::{absolute_path, atomic_write, backup_corrupt, local_data_dir};
+use crate::library::{absolute_path, app_data_dir, atomic_write, backup_corrupt};
 use crate::presets::{FilterPreset, Presets};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,6 +29,9 @@ pub struct ViewPreferences {
     /// Light or dark: `system` (as Windows), `light` or `dark`.
     pub appearance: String,
     pub slideshow_seconds: u32,
+    /// Positions proposed from nearby photos: how many minutes apart, at
+    /// most, the photo with the position may have been taken.
+    pub nearby_minutes: u32,
     pub photo_sizing: String,
     /// Save ratings and flags as XMP in the photo, or a sidecar for RAW/HEIF.
     pub write_xmp: bool,
@@ -116,6 +119,8 @@ impl Overlay {
         overlay
     }
 }
+/// The longest time limit for positions from nearby photos, in minutes.
+pub const NEARBY_MINUTES_MOST: u32 = 120;
 /// The photo backgrounds that can be chosen: as the appearance, or always
 /// dark (for judging colour, also in the light appearance).
 pub const PHOTO_BACKGROUNDS: [&str; 2] = ["auto", "dark"];
@@ -130,6 +135,7 @@ impl Default for ViewPreferences {
             background: "auto".into(),
             appearance: "system".into(),
             slideshow_seconds: 4,
+            nearby_minutes: 10,
             photo_sizing: "fill".into(),
             write_xmp: true,
             raw_develop: false,
@@ -263,6 +269,9 @@ impl ViewPreferences {
         if let Some(value) = object.get("slideshow_seconds").and_then(Value::as_i64) {
             preferences.slideshow_seconds = value.clamp(1, 60) as u32;
         }
+        if let Some(value) = object.get("nearby_minutes").and_then(Value::as_i64) {
+            preferences.nearby_minutes = value.clamp(1, i64::from(NEARBY_MINUTES_MOST)) as u32;
+        }
         preferences.normalize();
         preferences
     }
@@ -274,6 +283,7 @@ impl ViewPreferences {
             self.photo_sizing = "fill".into();
         }
         self.slideshow_seconds = self.slideshow_seconds.clamp(1, 60);
+        self.nearby_minutes = self.nearby_minutes.clamp(1, NEARBY_MINUTES_MOST);
         if !self.filmstrip_height.is_finite() {
             self.filmstrip_height = 150.;
         }
@@ -402,6 +412,11 @@ struct SettingsDocument<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     window_position: Option<[f32; 2]>,
     window_scale: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    editor_position: Option<[f32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    editor_size: Option<[f32; 2]>,
+    editor_scale: f32,
 }
 
 pub struct SettingsStore {
@@ -418,6 +433,11 @@ pub struct SettingsStore {
     /// Restored window position in physical pixels, and the scale it was taken at.
     pub window_position: Option<[f32; 2]>,
     pub window_scale: f32,
+    /// The location editor's window, the same way: its position in physical
+    /// pixels with the scale it was taken at, and its inner size in points.
+    pub editor_position: Option<[f32; 2]>,
+    pub editor_size: Option<[f32; 2]>,
+    pub editor_scale: f32,
     pub load_warning: Option<String>,
     pub backup_path: Option<PathBuf>,
     needs_backup: bool,
@@ -426,7 +446,7 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     pub fn default_path() -> PathBuf {
-        local_data_dir().join("Photo viewer").join("settings.json")
+        app_data_dir().join("settings.json")
     }
     pub fn load_default() -> Self {
         Self::load(Self::default_path())
@@ -444,6 +464,9 @@ impl SettingsStore {
             window_maximized: false,
             window_position: None,
             window_scale: 1.0,
+            editor_position: None,
+            editor_size: None,
+            editor_scale: 1.0,
             load_warning: None,
             backup_path: None,
             needs_backup: false,
@@ -512,6 +535,17 @@ impl SettingsStore {
                     .as_f64()
                     .filter(|s| s.is_finite() && (0.5..=4.0).contains(s))
                     .unwrap_or(1.0) as f32;
+                let pair = |key: &str| {
+                    let pair = value[key].as_array().filter(|pair| pair.len() == 2)?;
+                    let (first, second) = (pair[0].as_f64()?, pair[1].as_f64()?);
+                    (first.is_finite() && second.is_finite()).then_some([first, second])
+                };
+                store.editor_position = pair("editor_position").filter(|[x, y]| x.abs() < 100_000. && y.abs() < 100_000.).map(|[x, y]| [x as f32, y as f32]);
+                store.editor_size = pair("editor_size").map(|[width, height]| [width.clamp(640.0, 7680.0) as f32, height.clamp(480.0, 4320.0) as f32]);
+                store.editor_scale = value["editor_scale"]
+                    .as_f64()
+                    .filter(|s| s.is_finite() && (0.5..=4.0).contains(s))
+                    .unwrap_or(1.0) as f32;
             }
             _ => {
                 store.needs_backup = true;
@@ -544,6 +578,9 @@ impl SettingsStore {
             window_maximized: self.window_maximized,
             window_position: self.window_position,
             window_scale: self.window_scale,
+            editor_position: self.editor_position,
+            editor_size: self.editor_size,
+            editor_scale: self.editor_scale,
         };
         let bytes = serde_json::to_vec_pretty(&document).map_err(io::Error::other)?;
         atomic_write(&self.path, &bytes)
@@ -603,7 +640,7 @@ mod tests {
     fn path() -> PathBuf {
         std::env::temp_dir()
             .join(format!(
-                "photo-viewer-settings-{}-{}",
+                "photo-desk-settings-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

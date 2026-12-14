@@ -81,11 +81,7 @@ impl Api {
                 candidates.push(dir.join("raw_r.dll"));
             }
         }
-        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/codecs/raw_r.dll"));
-        candidates.push(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../rust-viewer/assets/codecs/raw_r.dll"),
-        );
+        candidates.extend(super::codec_in_source("raw_r.dll"));
         let path = candidates.into_iter().find(|path|path.is_file()).ok_or_else(|| crate::lang::t("error.raw_missing").to_string())?.canonicalize().map_err(|e|e.to_string())?;
         unsafe {
             #[cfg(windows)]

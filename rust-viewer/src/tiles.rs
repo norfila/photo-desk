@@ -18,7 +18,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-const USER_AGENT: &str = "PhotoViewer/2.0 (Windows photo viewer; tiles cached locally)";
+const USER_AGENT: &str = "PhotoDesk/2.0 (Windows photo viewer; tiles cached locally)";
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 const WORKERS: usize = 2;
 
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_cached_tile_is_used_without_downloading() {
-        let root = std::env::temp_dir().join(format!("photo-viewer-tiles-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("photo-desk-tiles-{}", std::process::id()));
         let key = TileKey { source: TileSource::Streets, level: 1, x: 0, y: 1 };
         let file = key.file(&root);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();

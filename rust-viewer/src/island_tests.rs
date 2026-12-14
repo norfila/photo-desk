@@ -10,7 +10,7 @@ fn viewer() -> PhotoApp {
         .unwrap()
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "photo-viewer-island-test-{}-{unique}",
+        "photo-desk-island-test-{}-{unique}",
         std::process::id()
     ));
     let (_tx, rx) = mpsc::channel();
@@ -521,7 +521,7 @@ fn folder_view_has_one_compact_top_bar_and_a_filter_bar_below_it() {
     frame(&mut app, 1280., 0., vec![]);
     let output = frame(&mut app, 1280., 0.1, vec![]);
     for retired in [
-        "Photo viewer",
+        "Photo Desk",
         "Open images",
         "Open folder",
         "Filters…",
@@ -700,7 +700,7 @@ fn the_menus_hold_the_commands_and_the_pointer_moves_between_them() {
     assert!(app.help, "the shortcut window opened");
     app.help = false;
     let open = click(&mut app, 1280., help.center(), 1.14);
-    let entry = in_menu(&open, "About Photo viewer", "Help");
+    let entry = in_menu(&open, "About Photo Desk", "Help");
     click(&mut app, 1280., entry.center(), 1.18);
     let about = frame(&mut app, 1280., 1.22, vec![]);
     assert!(app.about);
@@ -814,6 +814,12 @@ fn right_click(app: &mut PhotoApp, position: Pos2, time: f64) -> FullOutput {
         );
     }
     frame(app, 1280., time + 0.03, vec![])
+}
+
+/// All the shown photos selected, as Ctrl+A does.
+fn select_all(app: &mut PhotoApp) {
+    let shown = app.visible.clone();
+    app.selection.select_all(&shown);
 }
 
 /// The next frame that shows `text`, if any appears within a few frames.
@@ -1328,7 +1334,7 @@ fn settings_and_presets_travel_to_another_computer_as_a_file() {
     assert!(other.settings.presets.entry("user:Sony").is_some());
     assert_eq!(other.message, "1 preset imported");
     other.import_bytes(b"not json", false);
-    assert_eq!(other.message, "That file has no Photo viewer presets");
+    assert_eq!(other.message, "That file has no Photo Desk presets");
 }
 
 #[test]
@@ -2286,6 +2292,172 @@ fn gps_badges_mark_the_photos_with_a_position() {
 }
 
 
+/// The squares of the thumbnails' position symbols, filled or hollow, in
+/// the order they are drawn.
+fn badge_squares(output: &FullOutput) -> Vec<Rect> {
+    fn visit(shape: &egui::Shape, found: &mut Vec<Rect>) {
+        match shape {
+            egui::Shape::Rect(square) if square.rect.size() == Vec2::splat(GPS_BADGE_SIZE) => found.push(square.rect),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| visit(shape, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    output.shapes.iter().for_each(|shape| visit(&shape.shape, &mut found));
+    found
+}
+
+/// With the GPS badges on, a photo without a position that could get one
+/// proposed has a hollow pin in the same corner; a click on it opens the
+/// location editor with that photo alone and its proposal.
+#[test]
+fn a_hollow_pin_marks_the_photos_a_position_can_be_proposed_for() {
+    let mut app = morning_folder();
+    let from = |app: &PhotoApp, photo: &str| app.could_propose(Path::new(photo)).map(|from| names(&from.iter().map(|origin| origin.photo.clone()).collect::<Vec<_>>()));
+    frame(&mut app, 1280., 0., vec![]);
+    assert!(badge_squares(&frame(&mut app, 1280., 0.05, vec![])).is_empty(), "off until the badges are switched on");
+    assert_eq!(from(&app, "a.jpg"), None, "and nothing is worked out");
+    app.run_command(Command::GpsMarkers);
+    frame(&mut app, 1280., 0.1, vec![]);
+    let shown = frame(&mut app, 1280., 0.15, vec![]);
+    // c, e and g have a position; a, b and d could get one; f is too far.
+    assert_eq!(from(&app, "a.jpg"), Some(vec!["c.jpg".to_owned()]));
+    assert_eq!(from(&app, "b.jpg"), Some(vec!["c.jpg".to_owned()]));
+    assert_eq!(from(&app, "d.jpg"), Some(vec!["c.jpg".to_owned(), "e.jpg".to_owned()]));
+    for photo in ["c.jpg", "e.jpg", "f.jpg", "g.jpg"] {
+        assert_eq!(from(&app, photo), None, "{photo}");
+    }
+    let squares = badge_squares(&shown);
+    assert_eq!(squares.len(), 6, "three filled and three hollow pins");
+    assert!(waiting(&app).is_empty(), "nothing is proposed by showing them");
+
+    // The time limit decides: with three minutes only b is near enough.
+    app.settings.preferences.nearby_minutes = 3;
+    assert_eq!(badge_squares(&{
+        frame(&mut app, 1280., 0.2, vec![]);
+        frame(&mut app, 1280., 0.25, vec![])
+    })
+    .len(), 4);
+    assert_eq!(from(&app, "a.jpg"), None);
+    app.settings.preferences.nearby_minutes = 10;
+    frame(&mut app, 1280., 0.3, vec![]);
+
+    // With Ctrl held, a click on a hollow pin selects like anywhere else.
+    click_with(&mut app, squares[1].center(), Modifiers::CTRL, 0.32);
+    assert!(!app.location_editing());
+    assert!(waiting(&app).is_empty());
+    assert!(selected(&app).contains(&"b.jpg".to_owned()));
+    app.selection.clear();
+
+    // A click on a's hollow pin (the first symbol) shows its proposal.
+    click(&mut app, 1280., squares[0].center(), 0.4);
+    assert!(app.location_editing());
+    assert_eq!(app.location_rows_listed(), ["a.jpg"]);
+    assert_eq!(waiting(&app), ["a.jpg"]);
+    let proposed = frame_showing(&mut app, "From c, 5 min later", 0.6);
+    assert!(find_text(&proposed, "taken 5 min later").is_some());
+}
+
+/// The filter's "GPS position can be proposed" shows the photos without a
+/// position that could get one, also with the thumbnails' symbols off, and
+/// follows the time limit and what is applied.
+#[test]
+fn the_filter_shows_the_photos_a_position_can_be_proposed_for() {
+    let mut app = morning_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    assert!(!app.settings.preferences.gps_markers);
+    let current = app.current.clone();
+    app.edit_filter(|filter| filter.rules.push(Rule::new("location", crate::filters::PROPOSABLE, vec![])));
+    assert_eq!(names(&app.visible), ["a.jpg", "b.jpg", "d.jpg"], "at once, not a frame later");
+    assert_eq!(app.current, current, "a.jpg stays the photo shown");
+    frame(&mut app, 1280., 0.1, vec![]);
+    assert_eq!(names(&app.visible), ["a.jpg", "b.jpg", "d.jpg"]);
+
+    // A shorter time limit leaves fewer: only b is within three minutes.
+    app.settings.preferences.nearby_minutes = 3;
+    frame(&mut app, 1280., 0.2, vec![]);
+    assert_eq!(names(&app.visible), ["b.jpg"]);
+    app.settings.preferences.nearby_minutes = 10;
+    frame(&mut app, 1280., 0.3, vec![]);
+    assert_eq!(names(&app.visible), ["a.jpg", "b.jpg", "d.jpg"]);
+
+    // A proposal that waits keeps its photo in the filter; applied, the
+    // photo has a position and leaves.
+    let b = app.visible[1].clone();
+    app.ask_nearby(vec![b]);
+    frame(&mut app, 1280., 0.32, vec![]);
+    assert_eq!(waiting(&app), ["b.jpg"]);
+    assert_eq!(names(&app.visible), ["a.jpg", "b.jpg", "d.jpg"]);
+    assert!(app.apply_positions());
+    frame(&mut app, 1280., 0.36, vec![]);
+    assert_eq!(names(&app.visible), ["a.jpg", "d.jpg"]);
+
+    // Without the rule nothing is worked out any more.
+    app.edit_filter(|filter| filter.rules.clear());
+    frame(&mut app, 1280., 0.4, vec![]);
+    assert_eq!(app.visible.len(), 7);
+    assert_eq!(app.could_count(), 0);
+}
+
+/// More photos join the open editor, and proposals are judged from the
+/// keyboard and on their rows.
+#[test]
+fn the_open_editor_takes_more_photos_and_proposals_are_judged_from_the_keyboard() {
+    let mut app = morning_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    let all = app.visible.clone();
+    let view = app.folder_view;
+    app.open_location_editor(vec![all[0].clone()]);
+    frame(&mut app, 1280., 0.1, vec![]);
+    assert_eq!(app.location_rows_listed(), ["a.jpg"]);
+    assert_eq!(app.folder_view, view, "the main window stays in its view");
+
+    // Asked for again, other photos join the list, which keeps the
+    // folder's order; nothing is listed twice.
+    app.open_location_editor(vec![all[3].clone(), all[1].clone(), all[0].clone()]);
+    assert_eq!(app.location_rows_listed(), ["a.jpg", "b.jpg", "d.jpg"]);
+
+    // All three get a proposal.
+    let shown = frame_showing(&mut app, "Propose for all 3", 0.2);
+    click(&mut app, 1280., find_text(&shown, "Propose for all 3").unwrap().center(), 0.3);
+    assert_eq!(waiting(&app), ["a.jpg", "b.jpg", "d.jpg"]);
+
+    // Backspace leaves the picked row's proposal out and goes on to the
+    // next row that has one; Enter takes it after all.
+    app.location_pick(all[0].clone());
+    press(&mut app, egui::Key::Backspace, Modifiers::NONE, 0.5);
+    assert_eq!(waiting(&app), ["b.jpg", "d.jpg"]);
+    assert_eq!(app.location_active(), Some(&all[1]));
+    press(&mut app, egui::Key::Backspace, Modifiers::NONE, 0.6);
+    assert_eq!(waiting(&app), ["d.jpg"]);
+    assert_eq!(app.location_active(), Some(&all[3]));
+    app.location_pick(all[0].clone());
+    press(&mut app, egui::Key::Enter, Modifiers::NONE, 0.7);
+    assert_eq!(waiting(&app), ["a.jpg", "d.jpg"]);
+    assert_eq!(app.location_active(), Some(&all[1]));
+
+    // The button at the end of a row does the same for that row: b's
+    // proposal, left out, shows the check mark that takes it.
+    let shown = frame(&mut app, 1280., 0.8, vec![]);
+    let check = crate::icons::CHECK.to_string();
+    let takes = find_texts(&shown, &check);
+    assert_eq!(takes.len(), 1, "one proposal is left out");
+    click(&mut app, 1280., takes[0].center(), 0.9);
+    assert_eq!(waiting(&app), ["a.jpg", "b.jpg", "d.jpg"]);
+}
+
+/// The date a photo was taken is shown with the time of day.
+#[test]
+fn the_editor_shows_when_a_photo_was_taken_with_the_time() {
+    use super::place_list::taken_label;
+    let date = crate::lang::date("2026-11-06");
+    assert_eq!(taken_label("2026:11:06 13:23:05"), format!("{date}  13:23"));
+    assert_eq!(taken_label("2026-11-06T07:05:59"), format!("{date}  07:05"));
+    // A date alone stays a date.
+    assert_eq!(taken_label("2026:11:06"), date);
+    assert_eq!(taken_label("2026:11:06 ab:cd:ef"), date);
+}
+
 /// A double-click on a thumbnail still opens the photo view.
 #[test]
 fn a_double_click_on_a_thumbnail_opens_the_photo_view() {
@@ -2487,9 +2659,14 @@ fn a_keyword_leaves_out_a_selected_photo_whose_format_cannot_hold_it() {
 }
 
 /// Where a photo's marker is on the map.
+/// The map on screen: the location editor's own while it is open (it
+/// takes the main window's place in these tests), else the Map view's.
+fn shown_map(app: &PhotoApp) -> &map::MapUi {
+    if app.place.editor.is_some() { &app.place.map } else { &app.map }
+}
 fn marker(app: &PhotoApp, name: &str) -> Pos2 {
     let position = app.position_of(Path::new(name)).expect("the photo has a position");
-    app.map.view.to_screen(crate::world::project(position.latitude(), position.longitude()), app.canvas_rect)
+    shown_map(app).view.to_screen(crate::world::project(position.latitude(), position.longitude()), app.canvas_rect)
 }
 
 /// The same folder in the photo view, with its filmstrip.
@@ -2547,6 +2724,7 @@ fn a_photo_dragged_from_the_list_onto_the_map_waits_for_apply() {
     let mut app = on_the_map();
     let photo = PathBuf::from("c.jpg");
     assert_eq!(app.position_of(&photo), None);
+    select_all(&mut app);
     press(&mut app, egui::Key::G, Modifiers::CTRL, 0.25);
     assert!(app.location_editing());
     let listed = frame(&mut app, 1280., 0.3, vec![]);
@@ -2558,7 +2736,9 @@ fn a_photo_dragged_from_the_list_onto_the_map_waits_for_apply() {
     assert_eq!(app.stored_position(&photo), None, "nothing is in the index, or the file, yet");
     assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")), "dragging does not select");
     assert!(find_text(&dropped, "1 position not applied yet").is_some());
-    assert!(find_text(&dropped, "3 photos on the map").is_some());
+    // The bar above the map counts the photos; the map does not say it again.
+    assert!(find_text(&dropped, "3 photos").is_some());
+    assert!(find_text(&dropped, "3 photos on the map").is_none());
 
     // Discard: as it was.
     click(&mut app, 1280., find_text(&dropped, "Discard").expect("Discard beside the count").center(), 0.8);
@@ -2596,11 +2776,11 @@ fn a_click_on_the_map_opens_a_place_beside_it() {
         assert!(find_text(&first, text).is_some(), "{text} in the panel");
     }
     assert!(app.filmstrip_rect.is_none(), "the panel takes the filmstrip's place");
-    let view = app.map.view;
+    let view = shown_map(&app).view;
     let a = marker(&app, "a.jpg");
     click(&mut app, 1280., a, 0.4);
     let open = frame(&mut app, 1280., 0.5, vec![]);
-    assert_eq!(app.map.view, view, "the map stays");
+    assert_eq!(shown_map(&app).view, view, "the map stays");
     assert_eq!(opened(&app), ["a.jpg"]);
     assert_eq!(app.current.as_deref(), Some(Path::new("a.jpg")));
     // b.jpg was taken first: a.jpg's is the second of two places.
@@ -2671,11 +2851,11 @@ fn a_group_opens_with_all_its_photos() {
     assert!(app.map.pointed.is_none(), "nothing in the panel is pointed at");
 
     // A double-click on the group comes closer, until they part.
-    let level = app.map.view.level();
+    let level = shown_map(&app).view.level();
     click(&mut app, 1280., group, 1.);
     click(&mut app, 1280., group, 1.04);
     frame(&mut app, 1280., 1.3, vec![]);
-    assert!(app.map.view.level() > level + 4., "closer: {} from {level}", app.map.view.level());
+    assert!(shown_map(&app).view.level() > level + 4., "closer: {} from {level}", shown_map(&app).view.level());
     assert!(marker(&app, "a.jpg").distance(marker(&app, "b.jpg")) > 40., "the two part");
 
     // A double-click on a thumbnail: the photo alone; Esc returns to the map.
@@ -2768,10 +2948,10 @@ fn a_marker_dragged_in_the_editor_moves_its_photo() {
     app.metadata.get_mut(&photo).unwrap().insert("altitude".into(), "35.0 m".into());
     let before = app.stored_position(&photo).unwrap();
     assert_eq!(before.altitude(), Some(35.));
-    let view = app.map.view;
+    let view = shown_map(&app).view;
     let from = marker(&app, "a.jpg");
     drag(&mut app, from, from + egui::vec2(-140., 70.), 0.3);
-    assert_ne!(app.map.view, view, "on the map, the map moves");
+    assert_ne!(shown_map(&app).view, view, "on the map, the map moves");
     assert!(waiting(&app).is_empty(), "and no photo");
 
     press(&mut app, egui::Key::G, Modifiers::CTRL, 0.6);
@@ -2779,11 +2959,11 @@ fn a_marker_dragged_in_the_editor_moves_its_photo() {
     frame(&mut app, 1280., 0.7, vec![]);
     frame(&mut app, 1280., 0.8, vec![]);
     let other = app.position_of(Path::new("b.jpg"));
-    let view = app.map.view;
+    let view = shown_map(&app).view;
     let from = marker(&app, "a.jpg");
     let to = from + egui::vec2(-140., 70.);
     let moved = drag(&mut app, from, to, 0.9);
-    assert_eq!(app.map.view, view, "the map stays; the photo moves");
+    assert_eq!(shown_map(&app).view, view, "the map stays; the photo moves");
     assert_eq!(waiting(&app), ["a.jpg"]);
     let after = app.position_of(&photo).unwrap();
     assert!(marker(&app, "a.jpg").distance(to) < 1.5);
@@ -2795,7 +2975,7 @@ fn a_marker_dragged_in_the_editor_moves_its_photo() {
     // Dragging the map beside the markers still moves the map.
     let empty = app.canvas_rect.center() + egui::vec2(0., 150.);
     drag(&mut app, empty, empty + egui::vec2(60., 0.), 1.5);
-    assert_ne!(app.map.view, view);
+    assert_ne!(shown_map(&app).view, view);
     assert_eq!(waiting(&app), ["a.jpg"]);
 }
 
@@ -2811,13 +2991,13 @@ fn the_editor_shows_the_other_photos_to_find_ones_way() {
     frame(&mut app, 1280., 0.5, vec![]);
     frame(&mut app, 1280., 0.6, vec![]);
     // The view went to the two others, not to the whole world.
-    assert!(app.map.view.level() > 10., "level {}", app.map.view.level());
+    assert!(shown_map(&app).view.level() > 10., "level {}", shown_map(&app).view.level());
     assert!(app.canvas_rect.contains(marker(&app, "a.jpg")) && app.canvas_rect.contains(marker(&app, "b.jpg")));
     // A drag on one of them moves the map, not the photo.
-    let view = app.map.view;
+    let view = shown_map(&app).view;
     let from = marker(&app, "a.jpg");
     drag(&mut app, from, from + egui::vec2(-100., 40.), 0.7);
-    assert_ne!(app.map.view, view);
+    assert_ne!(shown_map(&app).view, view);
     assert!(waiting(&app).is_empty());
 }
 
@@ -2948,9 +3128,17 @@ fn the_location_editor_lists_photos_goes_to_their_place_and_waits_for_apply() {
     app.settings.preferences.map_layer = "builtin".into();
     let name = |name: &str| PathBuf::from(name);
     frame(&mut app, 1280., 0., vec![]);
+    // One marked photo is listed alone.
+    press(&mut app, egui::Key::G, Modifiers::CTRL, 0.05);
+    assert!(app.location_editing());
+    assert_eq!(app.location_rows_listed(), ["a.jpg"]);
+    assert_eq!(app.location_active(), Some(&name("a.jpg")));
+    app.close_location_editor();
+    assert!(!app.location_editing());
+    // All the photos selected: all of them are listed, the shown one picked.
+    select_all(&mut app);
     press(&mut app, egui::Key::G, Modifiers::CTRL, 0.1);
     assert!(app.location_editing());
-    // One photo comes with all the shown ones; it is the picked row.
     assert_eq!(app.location_rows_listed(), ["a.jpg", "b.jpg", "c.jpg"]);
     assert_eq!(app.location_active(), Some(&name("a.jpg")));
     let shown = frame_showing(&mut app, "No position", 0.3);
@@ -2966,7 +3154,7 @@ fn the_location_editor_lists_photos_goes_to_their_place_and_waits_for_apply() {
     assert_eq!(app.location_active(), Some(&name("b.jpg")));
     assert_eq!(app.current, Some(name("a.jpg")));
     let there = crate::world::project(64.15, -21.94);
-    assert!((app.map.view.center[0] - there[0]).abs() < 1e-6 && (app.map.view.center[1] - there[1]).abs() < 1e-6, "{:?}", app.map.view.center);
+    assert!((shown_map(&app).view.center[0] - there[0]).abs() < 1e-6 && (shown_map(&app).view.center[1] - there[1]).abs() < 1e-6, "{:?}", shown_map(&app).view.center);
 
     // Up and Down walk the list; Ctrl+click picks rows together.
     press(&mut app, egui::Key::ArrowDown, Modifiers::NONE, 0.8);
@@ -2995,12 +3183,15 @@ fn the_location_editor_lists_photos_goes_to_their_place_and_waits_for_apply() {
 
     // Several selected photos are the list, and only they are on the map.
     let shown = app.visible.clone();
+    // A plain click ends the selection of all the photos from before.
+    app.selection.clear();
     app.select(shown[0].clone());
     app.selection.click(&shown, Some(&shown[0]), &shown[2], Click { ctrl: true, shift: false });
     press(&mut app, egui::Key::G, Modifiers::CTRL, 2.2);
     assert_eq!(app.location_rows_listed(), ["a.jpg", "c.jpg"]);
-    let listed = frame_showing(&mut app, "1 of 2 photos on the map", 2.4);
-    assert!(find_text(&listed, "1 of 2 photos on the map").is_some());
+    let listed = frame_showing(&mut app, "1 without a position", 2.4);
+    assert!(find_text(&listed, "2 photos").is_some());
+    assert!(find_text(&listed, "1 of 2 photos on the map").is_none());
     // Close, with nothing waiting, leaves at once.
     click(&mut app, 1280., find_text(&listed, "Close").unwrap().center(), 2.6);
     frame(&mut app, 1280., 2.8, vec![]);
@@ -3116,6 +3307,209 @@ fn placed_photos_leave_the_photos_without_a_position() {
     assert_eq!(app.folder_view, FolderView::Map, "back on the map it was opened from");
     assert!(find_text(&all, "3 photos on the map").is_some());
     assert!(find_text(&all, "Place…").is_none(), "no photo is left to place");
+}
+
+/// A morning with one camera, whose first photos after switching on have no
+/// position: a and b before c, which has one; d between c and e; f hours
+/// later, with nothing near. g is another camera's photo, nearest of all in
+/// time to a and b, with a position far away.
+fn morning_folder() -> PhotoApp {
+    let mut app = folder_view();
+    let sony = ("SONY ILCE-7M4", "4711");
+    let photos = [
+        ("a.jpg", sony, "09:00:00", None),
+        ("b.jpg", sony, "09:03:00", None),
+        ("c.jpg", sony, "09:05:00", Some(("64.146600° N", "21.942600° W"))),
+        ("d.jpg", sony, "09:09:00", None),
+        ("e.jpg", sony, "09:13:00", Some(("64.300000° N", "21.500000° W"))),
+        ("f.jpg", sony, "11:00:00", None),
+        ("g.jpg", ("NIKON D850", ""), "09:01:00", Some(("48.137000° N", "11.575000° E"))),
+    ];
+    app.paths = photos.iter().map(|photo| PathBuf::from(photo.0)).collect();
+    app.visible = app.paths.clone();
+    app.current = Some(app.paths[0].clone());
+    for (name, (camera, serial), time, position) in photos {
+        let mut data = Metadata::from([("camera".to_owned(), camera.to_owned()), ("captured_at".to_owned(), format!("2026:06:14 {time}"))]);
+        if !serial.is_empty() {
+            data.insert("camera_serial".into(), serial.into());
+        }
+        if let Some((latitude, longitude)) = position {
+            data.insert("latitude".into(), latitude.into());
+            data.insert("longitude".into(), longitude.into());
+        }
+        app.metadata.insert(PathBuf::from(name), data);
+    }
+    app.metadata.get_mut(Path::new("c.jpg")).unwrap().insert("city".into(), "Reykjavík".into());
+    app.settings.preferences.write_xmp = true;
+    app.settings.preferences.map_layer = "builtin".into();
+    app
+}
+
+/// "Propose from nearby photos" in the location editor: a photo without a
+/// position gets the one of a photo the same camera took within the time
+/// limit, or the place between two such photos. Each proposal shows the
+/// photo it comes from, can be left out and taken again, and nothing is
+/// written before Apply.
+#[test]
+fn positions_are_proposed_from_nearby_photos_and_judged_one_by_one() {
+    let mut app = morning_folder();
+    let name = |name: &str| PathBuf::from(name);
+    let at = |latitude: f64, longitude: f64| crate::gps::Position::new(latitude, longitude);
+    frame(&mut app, 1280., 0., vec![]);
+    select_all(&mut app);
+    press(&mut app, egui::Key::G, Modifiers::CTRL, 0.1);
+    assert!(app.location_editing());
+    // The button under the list is for all its photos without a position,
+    // and says so.
+    let listed = frame_showing(&mut app, "Propose for all 4", 0.3);
+    assert!(find_text(&listed, "4 without a position").is_some());
+    click(&mut app, 1280., find_text(&listed, "Propose for all 4").expect("the button under the list").center(), 0.4);
+
+    // Three of the four get a proposal; they wait like any changed position.
+    assert_eq!(waiting(&app), ["a.jpg", "b.jpg", "d.jpg"]);
+    let from = |photos: &[&str]| photos.iter().map(|photo| (*photo).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        app.proposals_waiting(),
+        [("a.jpg".to_owned(), from(&["c.jpg"]), false), ("b.jpg".to_owned(), from(&["c.jpg"]), false), ("d.jpg".to_owned(), from(&["c.jpg", "e.jpg"]), false)]
+    );
+    // From the same camera's photo, not from the other camera's nearer one.
+    assert_eq!(app.position_of(&name("a.jpg")), at(64.1466, -21.9426));
+    assert_eq!(app.position_of(&name("b.jpg")), at(64.1466, -21.9426));
+    // Half way between c and e, in time and so in place.
+    assert_eq!(app.position_of(&name("d.jpg")), at(64.2233, -21.7213));
+    assert_eq!(app.position_of(&name("f.jpg")), None);
+    assert!(app.stored_position(&name("a.jpg")).is_none(), "nothing is in the photos yet");
+
+    // The list says where each comes from; beside the map, the picked
+    // photo's proposal with the photo it comes from.
+    let shown = frame_showing(&mut app, "Proposed position", 0.6);
+    for text in ["From c, 5 min later", "From c, 2 min later", "Between c and e", "Nothing within 10 min", "3 positions not applied yet"] {
+        assert!(find_text(&shown, text).is_some(), "{text} in the list");
+    }
+    assert_eq!(app.location_active(), Some(&name("a.jpg")));
+    for text in ["Proposed position", "taken 5 min later", "Reykjavík", "Leave out"] {
+        assert!(find_text(&shown, text).is_some(), "{text} beside the map");
+    }
+    assert!(find_texts(&shown, "c.jpg").len() >= 2, "the source is named beside the map and in the list");
+    // The map is at the proposal.
+    let there = crate::world::project(64.1466, -21.9426);
+    assert!((shown_map(&app).view.center[0] - there[0]).abs() < 1e-6 && (shown_map(&app).view.center[1] - there[1]).abs() < 1e-6, "{:?}", shown_map(&app).view.center);
+
+    // The smallest window has no room for all of the bar under the list:
+    // the button stays with the count it is about, clear of Discard.
+    frame(&mut app, 960., 0.65, vec![]);
+    let narrow = frame(&mut app, 960., 0.7, vec![]);
+    let offer = find_text(&narrow, "Propose for it").expect("the button stays, now for f alone");
+    let discard = find_text(&narrow, "Discard").expect("Discard stays");
+    assert!(offer.right() + 8. < discard.left(), "{offer:?} {discard:?}");
+    assert!(find_text(&narrow, "1 without a position").is_some());
+    frame(&mut app, 1280., 0.75, vec![]);
+
+    // One is left out: nothing waits for it, and it can be taken again.
+    click(&mut app, 1280., list_row(&shown, "b.jpg"), 0.8);
+    let picked = frame_showing(&mut app, "taken 2 min later", 1.);
+    click(&mut app, 1280., find_text(&picked, "Leave out").expect("Leave out beside the map").center(), 1.1);
+    assert_eq!(waiting(&app), ["a.jpg", "d.jpg"]);
+    assert_eq!(app.position_of(&name("b.jpg")), None);
+    let left = frame_showing(&mut app, "Take", 1.3);
+    assert_eq!(find_texts(&left, "Proposal left out").len(), 2, "in the list and beside the map");
+    assert!(find_text(&left, "2 positions not applied yet").is_some());
+    click(&mut app, 1280., find_text(&left, "Take").expect("Take beside the map").center(), 1.4);
+    assert_eq!(waiting(&app), ["a.jpg", "b.jpg", "d.jpg"]);
+    let taken = frame_showing(&mut app, "Leave out", 1.6);
+    click(&mut app, 1280., find_text(&taken, "Leave out").unwrap().center(), 1.7);
+    assert_eq!(waiting(&app), ["a.jpg", "d.jpg"]);
+
+    // The photo between two: the map shows both, each on its own spot.
+    let listed = frame(&mut app, 1280., 1.9, vec![]);
+    click(&mut app, 1280., list_row(&listed, "d.jpg"), 2.);
+    let between = frame_showing(&mut app, "Between these two photos, by the time taken", 2.2);
+    for text in ["taken 4 min earlier", "taken 4 min later"] {
+        assert!(find_text(&between, text).is_some(), "{text}");
+    }
+    let (first, second) = (marker(&app, "c.jpg"), marker(&app, "e.jpg"));
+    assert!(app.canvas_rect.contains(first) && app.canvas_rect.contains(second), "{first:?} {second:?}");
+    assert!(first.distance(second) >= PhotoApp::pair_apart(), "{first:?} {second:?}");
+
+    // Apply gives the two that were taken their positions; the one left
+    // out and the one with nothing near stay without.
+    click(&mut app, 1280., find_text(&between, "Apply").expect("Apply under the list").center(), 2.4);
+    for step in 0..3 {
+        frame(&mut app, 1280., 2.6 + step as f64 * 0.05, vec![]);
+    }
+    assert!(waiting(&app).is_empty() && app.proposals_waiting().is_empty());
+    assert_eq!(app.stored_position(&name("a.jpg")), at(64.1466, -21.9426));
+    assert_eq!(app.stored_position(&name("d.jpg")), at(64.2233, -21.7213));
+    assert_eq!(app.stored_position(&name("b.jpg")), None);
+    assert_eq!(app.stored_position(&name("f.jpg")), None);
+    let applied = frame(&mut app, 1280., 3., vec![]);
+    assert!(find_text(&applied, "Proposal left out").is_none() && find_text(&applied, "Nothing within 10 min").is_none(), "the review is over");
+}
+
+/// The menu entry opens the location editor and proposes there; the time
+/// limit comes from the preferences; a folder still being read is waited
+/// for; positions that wait already are left alone; Discard drops it all.
+#[test]
+fn proposals_follow_the_time_limit_and_wait_for_the_folder_to_be_read() {
+    let mut app = morning_folder();
+    let name = |name: &str| PathBuf::from(name);
+    frame(&mut app, 1280., 0., vec![]);
+    // The entry is for the chosen photo alone: the editor opens with that
+    // photo as its list, as Edit location does, and b gets a proposal from
+    // c, which the list does not show.
+    app.settings.preferences.nearby_minutes = 3;
+    app.coordinates_asked(place::Ask::Propose, &[name("b.jpg")]);
+    assert!(app.location_editing(), "the entry opens the location editor");
+    assert_eq!(app.location_rows_listed(), ["b.jpg"], "with the chosen photo alone");
+    assert_eq!(waiting(&app), ["b.jpg"]);
+    assert_eq!(app.location_active(), Some(&name("b.jpg")));
+    let alone = frame_showing(&mut app, "From c, 2 min later", 0.1);
+    assert!(find_text(&alone, "taken 2 min later").is_some(), "the photo it comes from, beside the map");
+    // With all the photos listed (as after selecting them all), the others
+    // have not been asked about.
+    app.edit_locations_of(app.paths.clone());
+    let one = frame_showing(&mut app, "From c, 2 min later", 0.15);
+    assert_eq!(app.location_rows_listed().len(), 7);
+    assert!(find_text(&one, "Nothing within 3 min").is_none(), "the other photos were not asked about");
+    // Propose beside the coordinates does the same for the picked row: a
+    // has nothing within three minutes, and is told so.
+    click(&mut app, 1280., list_row(&one, "a.jpg"), 0.2);
+    let picked = frame_showing(&mut app, "Propose", 0.3);
+    click(&mut app, 1280., find_text(&picked, "Propose").expect("Propose beside the coordinates").center(), 0.32);
+    assert_eq!(waiting(&app), ["b.jpg"]);
+    let told = frame_showing(&mut app, "Nothing within 3 min", 0.36);
+    assert_eq!(find_texts(&told, "Nothing within 3 min").len(), 1, "a alone");
+    // The button under the list is for all of them: d and f have nothing
+    // within three minutes either.
+    app.propose_nearby(app.paths.clone());
+    assert_eq!(waiting(&app), ["b.jpg"]);
+    let shown = frame_showing(&mut app, "Nothing within 3 min", 0.38);
+    assert_eq!(find_texts(&shown, "Nothing within 3 min").len(), 3, "a, d and f");
+
+    // A position typed by hand is not replaced, and is no source either.
+    app.place(&[name("a.jpg")], crate::gps::Position::new(10., 20.));
+    app.settings.preferences.nearby_minutes = 10;
+    // While the folder's details are being read, the proposals wait.
+    (app.meta_total, app.meta_done) = (7, 2);
+    app.propose_nearby(app.paths.clone());
+    assert_eq!(waiting(&app), ["a.jpg", "b.jpg"]);
+    frame(&mut app, 1280., 0.4, vec![]);
+    assert_eq!(waiting(&app), ["a.jpg", "b.jpg"]);
+    (app.meta_total, app.meta_done) = (7, 7);
+    frame(&mut app, 1280., 0.5, vec![]);
+    assert_eq!(waiting(&app), ["a.jpg", "b.jpg", "d.jpg"]);
+    assert_eq!(app.position_of(&name("a.jpg")), crate::gps::Position::new(10., 20.));
+    let proposed: Vec<String> = app.proposals_waiting().into_iter().map(|(photo, _, _)| photo).collect();
+    assert_eq!(proposed, ["b.jpg", "d.jpg"]);
+
+    // Discard: nothing waits, and nothing is remembered of the proposals.
+    app.leave_proposal(&name("d.jpg"));
+    app.discard_positions();
+    assert!(waiting(&app).is_empty() && app.proposals_waiting().is_empty());
+    // With writing to the photo files switched off, nothing is proposed.
+    app.settings.preferences.write_xmp = false;
+    app.propose_nearby(app.paths.clone());
+    assert!(waiting(&app).is_empty());
 }
 
 /// One frame in which the window is, or is not, asked to close; what the
@@ -3645,7 +4039,7 @@ fn an_order_by_capture_date_waits_for_the_folder_to_be_read() {
 /// modified dates are read in the background when they are asked for.
 #[test]
 fn a_folder_opens_in_the_order_in_use_and_sorts_by_date_modified() {
-    let folder = std::env::temp_dir().join(format!("photo-viewer-sort-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("photo-desk-sort-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     for (name, age) in [("one.jpg", 300), ("two.jpg", 100), ("three.jpg", 200)] {
@@ -3682,7 +4076,7 @@ fn a_folder_opens_in_the_order_in_use_and_sorts_by_date_modified() {
 /// A folder tree on disk: `2023` (no photos), `2024/2 Rügen` (two photos)
 /// and `2024/10 Harz` (one).
 fn photo_folders(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("photo-viewer-{name}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("photo-desk-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     for (folder, photos) in [("2023", 0), ("2024/2 Rügen", 2), ("2024/10 Harz", 1)] {
         std::fs::create_dir_all(root.join(folder)).unwrap();

@@ -392,6 +392,7 @@ mod tests {
             include_str!("charts.rs"),
             include_str!("map.rs"),
             include_str!("map_panel.rs"),
+            include_str!("place_nearby.rs"),
             include_str!("transfer.rs"),
             include_str!("selection.rs"),
         ];

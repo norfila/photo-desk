@@ -17,7 +17,7 @@ If WScript.Arguments.Count > 0 Then
 End If
 
 If buildRequested Then
-    logFile = files.BuildPath(shell.ExpandEnvironmentStrings("%TEMP%"), "Photo-viewer-Rust-build.log")
+    logFile = files.BuildPath(shell.ExpandEnvironmentStrings("%TEMP%"), "Photo-Desk-Rust-build.log")
     powershell = files.BuildPath(shell.ExpandEnvironmentStrings("%SystemRoot%"), "System32\WindowsPowerShell\v1.0\powershell.exe")
     buildCommand = QuoteArgument(powershell) & " -NoProfile -ExecutionPolicy Bypass -File " & _
         QuoteArgument(files.BuildPath(root, "scripts\build-rust.ps1"))
@@ -26,26 +26,23 @@ If buildRequested Then
         " > " & QuoteArgument(logFile) & " 2>&1" & Chr(34)
     result = shell.Run(command, 0, True)
     If result <> 0 Then
-        MsgBox "Photo viewer could not finish its Rust build." & vbCrLf & _
+        MsgBox "Photo Desk could not finish its Rust build." & vbCrLf & _
             "The offline build needs an installed Rust toolchain and cached dependencies." & _
-            vbCrLf & "Build details: " & logFile, vbExclamation, "Photo viewer"
+            vbCrLf & "Build details: " & logFile, vbExclamation, "Photo Desk"
         WScript.Quit 1
     End If
 End If
 
-executable = files.BuildPath(root, "dist\Photo viewer\Photo viewer.exe")
+executable = files.BuildPath(root, "dist\Photo Desk\Photo Desk.exe")
 If Not files.FileExists(executable) Then
-    executable = files.BuildPath(root, "dist\Photo viewer Rust\Photo viewer.exe")
+    executable = files.BuildPath(root, "build\rust\release\photo-desk.exe")
 End If
 If Not files.FileExists(executable) Then
-    executable = files.BuildPath(root, "build\rust\release\photo-viewer.exe")
-End If
-If Not files.FileExists(executable) Then
-    MsgBox "The Rust Photo viewer has not been built yet." & vbCrLf & vbCrLf & _
+    MsgBox "Photo Desk has not been built yet." & vbCrLf & vbCrLf & _
         "Build it with:" & vbCrLf & _
         "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1" & _
-        vbCrLf & vbCrLf & "Or extract the complete Photo-viewer-Windows.zip portable release.", _
-        vbInformation, "Photo viewer"
+        vbCrLf & vbCrLf & "Or extract the complete photo-desk-<version>-windows-x64.zip portable release.", _
+        vbInformation, "Photo Desk"
     WScript.Quit 1
 End If
 

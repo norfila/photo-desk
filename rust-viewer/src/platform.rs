@@ -113,7 +113,19 @@ pub fn wheel_scroll_lines() -> f32 {
 /// does this. `None` while there is no window yet (ask again), `Some(false)`
 /// if Windows refuses (Windows 10).
 pub fn tint_title_bar(background: [u8; 3], text: [u8; 3]) -> Option<bool> {
-    let window = own_window()?;
+    Some(tint(own_window()?, background, text))
+}
+/// The same for the other windows of the app (the location editor's).
+/// `None` while there is none.
+pub fn tint_other_title_bars(background: [u8; 3], text: [u8; 3]) -> Option<bool> {
+    let main = own_window()?;
+    let others: Vec<HWND> = toolkit_windows().into_iter().filter(|window| *window != main).collect();
+    if others.is_empty() {
+        return None;
+    }
+    Some(others.into_iter().fold(true, |all, window| tint(window, background, text) && all))
+}
+fn tint(window: HWND, background: [u8; 3], text: [u8; 3]) -> bool {
     let set = |attribute, [r, g, b]: [u8; 3]| {
         // A COLORREF: 0x00BBGGRR.
         let color = u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
@@ -127,36 +139,60 @@ pub fn tint_title_bar(background: [u8; 3], text: [u8; 3]) -> Option<bool> {
             .is_ok()
         }
     };
-    Some(set(DWMWA_CAPTION_COLOR, background) && set(DWMWA_TEXT_COLOR, text))
+    set(DWMWA_CAPTION_COLOR, background) && set(DWMWA_TEXT_COLOR, text)
 }
-/// The top-level window the calling thread created through the window toolkit.
+/// The main window: the first top-level window the calling thread created
+/// through the window toolkit. It is found once, at the start, while it is
+/// the only one, and kept: the location editor's window comes later, and
+/// which of the two is in front changes.
 pub(crate) fn own_window() -> Option<HWND> {
+    thread_local! {
+        static MAIN: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    }
+    let kept = MAIN.get();
+    let windows = toolkit_windows();
+    if kept != 0 && windows.iter().any(|window| window.0 as isize == kept) {
+        return Some(HWND(kept as *mut core::ffi::c_void));
+    }
+    let found = windows.first().copied()?;
+    MAIN.set(found.0 as isize);
+    Some(found)
+}
+/// The top-level windows the calling thread created through the window
+/// toolkit, the one in front first.
+fn toolkit_windows() -> Vec<HWND> {
     unsafe extern "system" fn visit(window: HWND, found: LPARAM) -> BOOL {
         let mut class = [0u16; 32];
         let length = unsafe { GetClassNameW(window, &mut class) }.max(0) as usize;
         // winit registers its top-level windows under this class name.
         if String::from_utf16_lossy(&class[..length]) == "Window Class" {
-            unsafe { *(found.0 as *mut HWND) = window };
-            return false.into();
+            unsafe { (*(found.0 as *mut Vec<HWND>)).push(window) };
         }
         true.into()
     }
-    let mut found = HWND::default();
+    let mut found: Vec<HWND> = Vec::new();
     unsafe {
         let _ = EnumThreadWindows(
             GetCurrentThreadId(),
             Some(visit),
-            LPARAM(&mut found as *mut HWND as isize),
+            LPARAM(&mut found as *mut Vec<HWND> as isize),
         );
     }
-    (!found.0.is_null()).then_some(found)
+    found
 }
 
 const MAX_PACKET: usize = 4 * 1024 * 1024;
 const MAX_PATHS: usize = 4096;
+// Registry names from before the app was called Photo Desk. They stay, so a
+// new registration replaces the old entries instead of adding a second set;
+// the names people see come from the values written under them.
 const PROG_ID: &str = "PhotoViewer.Image";
 const NEW_WINDOW_VERB: &str = "PhotoViewer.NewWindow";
 const CAPABILITIES: &str = r"Software\Photo viewer\Capabilities";
+const REGISTERED_NAME: &str = "Photo viewer";
+/// The program's file name before the rename. A registration that still
+/// points to it is repaired to the running program.
+const OLD_EXECUTABLE: &str = "photo viewer.exe";
 const EXTENSIONS: &[&str] = &[
     "3fr", "arw", "avif", "bay", "bmp", "cap", "cr2", "cr3", "crw", "dcr", "dcs", "dds", "dib",
     "dng", "drf", "eip", "erf", "fff", "gif", "gpr", "heic", "heif", "hif", "ico", "iiq", "j2k",
@@ -695,7 +731,7 @@ pub fn start_instance(tx: Sender<Vec<PathBuf>>) -> io::Result<()> {
         if already_running {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "Photo viewer is already running",
+                "Photo Desk is already running",
             ));
         }
         let handle = CreateNamedPipeW(
@@ -766,7 +802,7 @@ fn registration_values(executable: &Path) -> Vec<(String, String, u32, Vec<u8>)>
         values.push((path, name.into(), REG_SZ.0, text(value)))
     };
     for path in [CAPABILITIES.to_string(), format!(r"{prog}\Application")] {
-        add(path.clone(), "ApplicationName", "Photo viewer");
+        add(path.clone(), "ApplicationName", "Photo Desk");
         add(
             path.clone(),
             "ApplicationDescription",
@@ -774,11 +810,11 @@ fn registration_values(executable: &Path) -> Vec<(String, String, u32, Vec<u8>)>
         );
         add(path, "ApplicationIcon", &icon);
     }
-    add(prog.clone(), "", "Photo viewer image");
-    add(prog.clone(), "FriendlyTypeName", "Photo viewer image");
+    add(prog.clone(), "", "Photo Desk image");
+    add(prog.clone(), "FriendlyTypeName", "Photo Desk image");
     add(format!(r"{prog}\DefaultIcon"), "", &icon);
     add(format!(r"{prog}\shell"), "", "open");
-    add(format!(r"{prog}\shell\open"), "", "Open with Photo viewer");
+    add(format!(r"{prog}\shell\open"), "", "Open with Photo Desk");
     add(
         format!(r"{prog}\shell\open\command"),
         "",
@@ -793,14 +829,14 @@ fn registration_values(executable: &Path) -> Vec<(String, String, u32, Vec<u8>)>
     }
     add(
         r"Software\RegisteredApplications".into(),
-        "Photo viewer",
+        REGISTERED_NAME,
         CAPABILITIES,
     );
-    // Right-click → "Open in new Photo viewer window" for every supported type,
+    // Right-click → "Open in new Photo Desk window" for every supported type,
     // whichever app opens it on double-click (classic menu on Windows 11).
     for extension in EXTENSIONS {
         let verb = format!(r"Software\Classes\SystemFileAssociations\.{extension}\shell\{NEW_WINDOW_VERB}");
-        add(verb.clone(), "", "Open in new Photo viewer window");
+        add(verb.clone(), "", "Open in new Photo Desk window");
         add(verb.clone(), "Icon", &icon);
         add(
             format!(r"{verb}\command"),
@@ -903,9 +939,10 @@ fn command_target(command: &str) -> &str {
     }
 }
 
-/// True when Explorer's open command no longer reaches a native Photo viewer:
+/// True when Explorer's open command no longer reaches a native Photo Desk:
 /// a script or batch launcher (console programs that
-/// flash a terminal window), or an executable that was moved or deleted.
+/// flash a terminal window), an executable that was moved or deleted, or one
+/// still under the name the app had before ("Photo viewer.exe").
 fn registration_is_stale(command: &str, exists: impl Fn(&Path) -> bool) -> bool {
     let target = command_target(command);
     let name = Path::new(target)
@@ -927,7 +964,7 @@ fn registration_is_stale(command: &str, exists: impl Fn(&Path) -> bool) -> bool 
         || [".cmd", ".bat", ".vbs", ".ps1", ".py", ".pyw"]
             .iter()
             .any(|suffix| name.ends_with(suffix));
-    launcher || target.is_empty() || !exists(Path::new(target))
+    launcher || name == OLD_EXECUTABLE || target.is_empty() || !exists(Path::new(target))
 }
 
 /// Repair an existing Explorer registration that still opens photos through a
@@ -1012,23 +1049,26 @@ mod tests {
     #[test]
     fn stale_registration_detects_console_launchers_and_missing_executables() {
         let present = |path: &Path| {
-            path == Path::new(r"C:\Photo viewer\Photo viewer.exe")
-                || path == Path::new(r"D:\Tools\Photo viewer.exe")
+            path == Path::new(r"C:\Photo Desk\Photo Desk.exe")
+                || path == Path::new(r"D:\Tools\Photo Desk.exe")
+                || path == Path::new(r"C:\Photo viewer\Photo viewer.exe")
         };
         assert!(!registration_is_stale(
-            r#""C:\Photo viewer\Photo viewer.exe" "%1""#,
+            r#""C:\Photo Desk\Photo Desk.exe" "%1""#,
             present
         ));
         assert!(!registration_is_stale(
-            r#""D:\Tools\Photo viewer.exe" "%1""#,
+            r#""D:\Tools\Photo Desk.exe" "%1""#,
             present
         ));
         for stale in [
             r#""C:\Viewer\.venv\Scripts\python.exe" "C:\Viewer\main.py" "%1""#,
             r#""C:\Viewer\.venv\Scripts\pythonw.exe" "C:\Viewer\main.py" "%1""#,
             r#""C:\Viewer\run.cmd" "%1""#,
-            r#"wscript.exe "C:\Viewer\Photo viewer.vbs" "%1""#,
-            r#""D:\Moved away\Photo viewer.exe" "%1""#,
+            r#"wscript.exe "C:\Viewer\Photo Desk.vbs" "%1""#,
+            r#""D:\Moved away\Photo Desk.exe" "%1""#,
+            // The program under its old name, even where it is still there.
+            r#""C:\Photo viewer\Photo viewer.exe" "%1""#,
             "",
         ] {
             assert!(registration_is_stale(stale, present), "{stale}");
@@ -1039,7 +1079,7 @@ mod tests {
 
     #[test]
     fn every_type_gets_an_open_in_new_window_entry() {
-        let values = registration_values(Path::new(r"C:\Photo viewer\Photo viewer.exe"));
+        let values = registration_values(Path::new(r"C:\Photo Desk\Photo Desk.exe"));
         let text = |bytes: &[u8]| {
             let units: Vec<u16> = bytes
                 .chunks_exact(2)
@@ -1059,14 +1099,14 @@ mod tests {
                 .unwrap_or_else(|| panic!("{extension} has no new-window entry"));
             assert_eq!(
                 text(&command.3),
-                "\"C:\\Photo viewer\\Photo viewer.exe\" --new-window \"%1\""
+                "\"C:\\Photo Desk\\Photo Desk.exe\" --new-window \"%1\""
             );
         }
     }
 
     #[test]
     fn registration_keeps_user_choices_and_quotes_the_gui_executable() {
-        let values = registration_values(Path::new(r"C:\Photo viewer\Photo viewer.exe"));
+        let values = registration_values(Path::new(r"C:\Photo Desk\Photo Desk.exe"));
         assert!(
             !values
                 .iter()
@@ -1088,7 +1128,7 @@ mod tests {
             .collect();
         assert_eq!(
             String::from_utf16_lossy(&encoded[..encoded.len() - 1]),
-            "\"C:\\Photo viewer\\Photo viewer.exe\" \"%1\""
+            "\"C:\\Photo Desk\\Photo Desk.exe\" \"%1\""
         );
     }
 }

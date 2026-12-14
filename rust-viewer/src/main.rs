@@ -17,6 +17,7 @@ mod library;
 mod loading;
 mod measurement;
 mod metadata;
+mod nearby;
 mod persistence;
 mod platform;
 mod prepare;

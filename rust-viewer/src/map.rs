@@ -24,7 +24,10 @@ const GROUP_REACH: f64 = 40.;
 /// A marker that shows its photo: the side of its square. Markers become
 /// dots when more than `DOTS_ABOVE` are in view, and pictures again below
 /// `PICTURES_BELOW`; the gap keeps them from flipping to and fro.
-const PHOTO_MARKER: f32 = 36.;
+pub(super) const PHOTO_MARKER: f32 = 36.;
+/// Left free around two photos a proposed position lies between, so the
+/// map's buttons and its status line do not cover them.
+const PAIR_MARGIN: egui::Vec2 = egui::vec2(180., 180.);
 const DOTS_ABOVE: usize = 70;
 const PICTURES_BELOW: usize = 50;
 /// How long the markers slide when the groups change with the zoom level.
@@ -332,7 +335,7 @@ fn route_shapes(line: &[u32], points: &[Pos2], reach: impl Fn(u32, Vec2) -> f32)
 }
 /// An arrowhead with its tip at `tip`, pointing towards `direction` (of
 /// length 1): the tip and the two corners behind it.
-fn arrowhead(tip: Pos2, direction: Vec2) -> [Pos2; 3] {
+pub(super) fn arrowhead(tip: Pos2, direction: Vec2) -> [Pos2; 3] {
     let back = tip - direction * ARROW_LENGTH;
     let side = egui::vec2(-direction.y, direction.x) * (ARROW_WIDTH / 2.);
     [tip, back + side, back - side]
@@ -513,7 +516,7 @@ impl PhotoApp {
     /// photo, or of the open place. `opacity` below 1 while it fades in or
     /// out with a change of zoom level.
     #[allow(clippy::too_many_arguments)]
-    fn paint_photo_marker(&mut self, painter: &egui::Painter, at: Pos2, photo: &Path, count: usize, frame: Color32, ring: Option<Color32>, opacity: f32) {
+    pub(super) fn paint_photo_marker(&mut self, painter: &egui::Painter, at: Pos2, photo: &Path, count: usize, frame: Color32, ring: Option<Color32>, opacity: f32) {
         let fade = |color: Color32| color.gamma_multiply(opacity);
         let rect = Rect::from_center_size(at, Vec2::splat(PHOTO_MARKER));
         if let Some(ring) = ring {
@@ -722,7 +725,11 @@ impl PhotoApp {
             // its file is read. Asked for close up, it comes nearer.
             let known = current.as_ref().is_some_and(|path| self.row_state(path) != place_list::RowState::Reading);
             let go = self.place.editor.as_mut().filter(|_| known).and_then(|editor| editor.go.take());
+            // A proposed position that was left out is not the photo's
+            // place, but it is where the map goes for it.
+            let proposal = current.as_ref().and_then(|path| self.proposal_points(path));
             let at = placed.located.iter().find(|photo| Some(&photo.path) == current.as_ref()).map(|photo| photo.at);
+            let at = at.or(proposal.as_ref().map(|(at, _)| *at));
             if let (Some(close_up), Some(at)) = (go, at) {
                 // Streets tell a place from close by; the built-in map
                 // of countries only from further away.
@@ -733,6 +740,21 @@ impl PhotoApp {
                 }
                 self.map.view.center = at;
                 self.map.view.clamp(area);
+                // A position proposed between two photos: both of them in
+                // view, each on a spot of its own where the map can show
+                // them apart.
+                if let Some((_, ends)) = proposal.filter(|(_, ends)| ends.len() == 2) {
+                    let (first, second) = (self.map.view.to_screen(ends[0], area), self.map.view.to_screen(ends[1], area));
+                    let room = area.shrink(60.);
+                    if !room.contains(first) || !room.contains(second) || first.distance(second) < Self::pair_apart() {
+                        // Clear of the map's buttons and its status line.
+                        let clear = Rect::from_center_size(area.center(), (area.size() - PAIR_MARGIN).max(egui::vec2(120., 80.)));
+                        let (min, max) = bounds(ends.iter().copied());
+                        self.map.view.fit(min, max, clear, near + 3.);
+                        self.map.view.clamp(area);
+                        self.map.level_jump = true;
+                    }
+                }
                 self.map.user_moved = true;
             }
             self.map.followed = None;
@@ -787,9 +809,12 @@ impl PhotoApp {
             }
         }
         // Photos dragged from the editor's list land where the button is let go.
-        let carried = self.place.dragged.clone().or(self.map.dragging.clone());
+        // They are dragged in the editor's window: the Map view of the main
+        // window has no part in it.
+        let dragged = self.place.dragged.clone().filter(|_| self.location_editing());
+        let carried = dragged.clone().or(self.map.dragging.clone());
         let over = ctx.input(|i| i.pointer.latest_pos());
-        if let (Some(photos), Some(over)) = (&self.place.dragged, over) {
+        if let (Some(photos), Some(over)) = (&dragged, over) {
             if area.contains(over) && ctx.input(|i| i.pointer.any_released()) {
                 let photos = photos.clone();
                 self.place.dragged = None;
@@ -999,6 +1024,13 @@ impl PhotoApp {
             let spot = to_screen(placed.located[photo].at);
             if group.count > 1 && spot.distance(to_screen(group.at)) > 3. {
                 painter.circle(spot, 4., fill, Stroke::new(1.5_f32, theme::MARKER_OUTLINE));
+            }
+        }
+        // The picked row's proposal: the photo its position comes from
+        // beside it, or the two it lies between.
+        if editing && carried.is_none() {
+            if let Some(path) = current.clone() {
+                self.paint_proposal(&painter, area, &path);
             }
         }
         if let (Some(photos), Some(over)) = (&carried, over) {
@@ -1278,7 +1310,9 @@ impl PhotoApp {
     fn map_status(&mut self, ctx: &Context, area: Rect, placed: &Placed, editing: bool) -> bool {
         let listed = self.place.editor.as_ref().filter(|_| editing).map_or(self.visible.len(), |editor| editor.photos.len());
         let located = placed.located.len();
-        if listed == 0 {
+        // The editor's bar above the map says how many photos it has and
+        // how many of them have no position.
+        if listed == 0 || editing {
             return false;
         }
         let mut place = false;
@@ -1365,7 +1399,7 @@ impl PhotoApp {
         let map = &mut self.map;
         if map.tiles.is_none() {
             let repaint = ctx.clone();
-            let cache = library::local_data_dir().join("Photo viewer").join("map-tiles");
+            let cache = library::app_data_dir().join("map-tiles");
             map.tiles = Some(TileLoader::new(cache, move || repaint.request_repaint()));
         }
         map.tile_frame += 1;

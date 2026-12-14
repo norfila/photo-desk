@@ -1,4 +1,4 @@
-# Photo viewer
+# Photo Desk
 
 A native Windows photo viewer written in Rust, for browsing a shoot quickly and
 culling it the way Lightroom Classic does. Ratings and flags are saved with the
@@ -31,8 +31,11 @@ The screenshots show made-up example pictures.
 - Filters on any metadata field, with a search bar, value pickers and saved presets
 - Compare view with linked zoom, statistics charts, and a map (offline by default)
   that shows where photos were taken
-- A location editor like digiKam's: a list of photos under the map, positions placed
-  by dragging and written into the photo files only when you press Apply
+- A location editor like digiKam's, in a window of its own: a list of photos under
+  the map, positions placed
+  by dragging and written into the photo files only when you press Apply; photos
+  taken before the camera had found its position can take it from the photos taken
+  minutes later, each proposal shown with the photo it comes from
 - Full metadata panel with histogram or color wheel, an info overlay on **I** as in
   Lightroom, English and German interface, editable shortcuts
 
@@ -44,10 +47,11 @@ codec.
 
 ## Install
 
-There is no published download yet. Build the portable app from source (below);
-the build stages it in `dist\Photo viewer`. Open **Photo viewer.exe** there, and keep
-the executable, the `codecs` and `licenses` folders and the runtime DLLs together
-when you move it.
+Download `photo-desk-<version>-windows-x64.zip` from the
+[latest release](https://github.com/norfila/photo-desk/releases/latest), extract it
+completely and open **Photo Desk\Photo Desk.exe**. Keep the executable, the `codecs`
+and `licenses` folders and the runtime DLLs together when you move it. You can also
+build it from source (below).
 
 Runs on 64-bit Windows 10 and 11. The build is unsigned, so Windows may warn the
 first time, and it has no automatic updater. To open photos by double-click in
@@ -65,7 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1 -Test
 
 The build is offline by default and uses the local Cargo cache; add `-Online` for the
 first dependency download on a new machine. It stages the portable folder in
-`dist\Photo viewer` and, with `-Package`, creates `dist\Photo-viewer-Windows.zip`.
+`dist\Photo Desk` and, with `-Package`, creates `dist\photo-desk-<version>-windows-x64.zip`.
 `build.cmd` builds and packages from a development terminal.
 
 The native codec DLLs (LibRaw, libheif) and their license texts come from
@@ -75,13 +79,16 @@ build details, including a plain `cargo build`, are in the
 
 ## Settings and data
 
-- Preferences and filter presets: `%LOCALAPPDATA%\Photo viewer\settings.json`
-- Review index for fast filtering: `%LOCALAPPDATA%\Photo viewer\reviews.json`
+- Preferences and filter presets: `%LOCALAPPDATA%\Photo Desk\settings.json`
+- Review index for fast filtering: `%LOCALAPPDATA%\Photo Desk\reviews.json`
 - What was read from the photos (details, keywords, the ratings and flags in the files) and their
   thumbnails, per photo folder, so a folder seen before is ready at once:
-  `%LOCALAPPDATA%\Photo viewer\store`, at most 1 GB. It is safe to delete; both are then made again.
-- Keyword lists for the tree and the type-ahead: `%LOCALAPPDATA%\Photo viewer\keywords.json`
-- Map tiles, when street or satellite view is on: `%LOCALAPPDATA%\Photo viewer\map-tiles`
+  `%LOCALAPPDATA%\Photo Desk\store`, at most 1 GB. It is safe to delete; both are then made again.
+- Keyword lists for the tree and the type-ahead: `%LOCALAPPDATA%\Photo Desk\keywords.json`
+- Map tiles, when street or satellite view is on: `%LOCALAPPDATA%\Photo Desk\map-tiles`
+
+Photo Desk was called Photo viewer before version 2.0.0. At its first start it takes
+over the folder `%LOCALAPPDATA%\Photo viewer` with everything in it.
 
 ## Project structure
 
@@ -96,7 +103,7 @@ Bundled libraries, map data and their licenses are listed in
 
 ## License
 
-Photo viewer's own code is licensed under the [MIT License](LICENSE).
+Photo Desk's own code is licensed under the [MIT License](LICENSE).
 The libraries bundled with the built app keep their own licenses. The HEIC
 support includes x265, which is under GPLv2; see the third-party notices for
 its source code.

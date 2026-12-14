@@ -4,8 +4,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-if (-not $Executable) { $Executable = Join-Path $projectRoot 'dist\Photo viewer\Photo viewer.exe' }
-if (-not $ShortcutPath) { $ShortcutPath = Join-Path $projectRoot 'Photo viewer.lnk' }
+if (-not $Executable) { $Executable = Join-Path $projectRoot 'dist\Photo Desk\Photo Desk.exe' }
+if (-not $ShortcutPath) { $ShortcutPath = Join-Path $projectRoot 'Photo Desk.lnk' }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $ShortcutPath = [IO.Path]::GetFullPath($ShortcutPath)
 
@@ -22,6 +22,6 @@ $link.Arguments = ''
 $link.WorkingDirectory = Split-Path -Parent $Executable
 $link.IconLocation = $Executable + ',0'
 $link.WindowStyle = 1
-$link.Description = 'Photo viewer, native Rust image viewer'
+$link.Description = 'Photo Desk, native Rust image viewer'
 $link.Save()
 Write-Output "Native application shortcut: $ShortcutPath"

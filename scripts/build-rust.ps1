@@ -14,7 +14,7 @@ $taskTools = Join-Path $projectRoot '.benchmark-toolchains'
 $cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
 $rustHost = (& (Get-Command rustc.exe -ErrorAction Stop).Source -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
 if ($rustHost -notlike '*-pc-windows-msvc') {
-    throw "Photo viewer needs the Microsoft (MSVC) Rust toolchain; the active one is '$rustHost'. Run: rustup default stable-x86_64-pc-windows-msvc"
+    throw "Photo Desk needs the Microsoft (MSVC) Rust toolchain; the active one is '$rustHost'. Run: rustup default stable-x86_64-pc-windows-msvc"
 }
 # Packages come from the project's own cache when it is there, so an offline
 # build does not depend on what happens to be in the user's Cargo cache.
@@ -23,12 +23,19 @@ if (Test-Path -LiteralPath $localCargoHome) { $env:CARGO_HOME = $localCargoHome 
 $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $taskTools 'zig-cache'
 $env:ZIG_LOCAL_CACHE_DIR = Join-Path $taskTools 'zig-local-cache'
 if (Test-Path -LiteralPath (Join-Path $taskTools 'zig-x86_64-windows-0.17.1\zig.exe')) {
-    $env:PHOTO_VIEWER_ZIG = Join-Path $taskTools 'zig-x86_64-windows-0.17.1\zig.exe'
+    $env:PHOTO_DESK_ZIG = Join-Path $taskTools 'zig-x86_64-windows-0.17.1\zig.exe'
 }
 $manifest = Join-Path $rustProject 'Cargo.toml'
 $target = Join-Path $projectRoot 'build\rust'
 # Cargo reads rust-viewer\.cargo\config.toml by itself only when run from that folder.
 $cargoArgs = @('--manifest-path', $manifest, '--target-dir', $target, '--locked', '--config', (Join-Path $rustProject '.cargo\config.toml'))
+# The compiler writes source paths into the program (for error messages). Write
+# short neutral names instead of this computer's folders, which include the
+# Windows user name. The last matching prefix wins, so the cache comes after the
+# project that may hold it. Cargo adds these to the flags in config.toml.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$remap = @("$projectRoot=photo-desk", "$cargoHome=cargo") | ForEach-Object { "'--remap-path-prefix=$_'" }
+$cargoArgs += @('--config', ("target.$rustHost.rustflags=[" + ($remap -join ', ') + ']'))
 if ($Online) { $env:CARGO_NET_OFFLINE = 'false' }
 else { $env:CARGO_NET_OFFLINE = 'true'; $cargoArgs += '--offline' }
 
@@ -44,16 +51,16 @@ if ($Test) {
     & $cargo test --release @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed.' }
 }
-$executable = Join-Path $target 'release\photo-viewer.exe'
+$executable = Join-Path $target 'release\photo-desk.exe'
 if (-not (Test-Path -LiteralPath $executable)) { throw "No release executable found: $executable" }
 $executableBytes = [IO.File]::ReadAllBytes($executable)
 $peOffset = [BitConverter]::ToInt32($executableBytes, 0x3c)
 $subsystem = [BitConverter]::ToUInt16($executableBytes, $peOffset + 4 + 20 + 68)
-if ($subsystem -ne 2) { throw 'Refusing to package a console executable: Photo viewer must use the Windows GUI subsystem.' }
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $projectRoot 'dist\Photo viewer' }
+if ($subsystem -ne 2) { throw 'Refusing to package a console executable: Photo Desk must use the Windows GUI subsystem.' }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $projectRoot 'dist\Photo Desk' }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $output -Force | Out-Null
-Copy-Item -LiteralPath $executable -Destination (Join-Path $output 'Photo viewer.exe') -Force
+Copy-Item -LiteralPath $executable -Destination (Join-Path $output 'Photo Desk.exe') -Force
 $codecs = Join-Path $output 'codecs'
 New-Item -ItemType Directory -Path $codecs -Force | Out-Null
 Get-ChildItem -LiteralPath $codecAssets -Filter '*.dll' | Copy-Item -Destination $codecs -Force
@@ -68,7 +75,7 @@ $languages = Join-Path $output 'lang'
 New-Item -ItemType Directory -Path $languages -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $rustProject 'lang') -Filter '*.toml' | Copy-Item -Destination $languages -Force
 Copy-Item -LiteralPath (Join-Path $rustProject 'THIRD_PARTY_NOTICES.md') -Destination $output -Force
-# Photo viewer's own licence.
+# Photo Desk's own licence.
 Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination (Join-Path $output 'LICENSE.txt') -Force
 $licenses = Join-Path $output 'licenses'
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
@@ -82,7 +89,7 @@ Copy-Item -LiteralPath (Join-Path $rustProject 'assets\icons\LICENSE') -Destinat
 $metadata = (& $cargo metadata --format-version 1 --locked --offline --filter-platform $rustHost --manifest-path $manifest | ConvertFrom-Json)
 if ($LASTEXITCODE -ne 0) { throw 'Could not collect Cargo dependency licenses.' }
 foreach ($crate in $metadata.packages) {
-    if ($crate.name -eq 'photo-viewer') { continue }
+    if ($crate.name -eq 'photo-desk') { continue }
     $crateRoot = Split-Path -Parent $crate.manifest_path
     $crateLicenses = @(Get-ChildItem -LiteralPath $crateRoot -File | Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)' })
     if ($crateLicenses.Count) {
@@ -94,7 +101,9 @@ foreach ($crate in $metadata.packages) {
 $metadata.packages | Select-Object name, version, license, repository |
     ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $licenses 'cargo-dependencies.json') -Encoding utf8
 if ($Package) {
-    $archive = Join-Path (Split-Path -Parent $output) 'Photo-viewer-Windows.zip'
+    # Named with the version from Cargo.toml, e.g. photo-desk-2.0.0-windows-x64.zip.
+    $version = (Select-String -LiteralPath $manifest -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+    $archive = Join-Path (Split-Path -Parent $output) "photo-desk-$version-windows-x64.zip"
     # Cargo archives use reproducible Unix-epoch timestamps; ZIP starts in 1980.
     # Normalize only the staged copies, preserving upstream source metadata.
     $zipMinimum = [datetime]'1980-01-02T00:00:00Z'
@@ -106,8 +115,8 @@ if ($Package) {
     Compress-Archive -LiteralPath $output -DestinationPath $archive -Force -CompressionLevel Optimal
     Write-Output "Portable archive: $archive"
 }
-$built = Get-Item -LiteralPath (Join-Path $output 'Photo viewer.exe')
-if ($output -eq [IO.Path]::GetFullPath((Join-Path $projectRoot 'dist\Photo viewer'))) {
+$built = Get-Item -LiteralPath (Join-Path $output 'Photo Desk.exe')
+if ($output -eq [IO.Path]::GetFullPath((Join-Path $projectRoot 'dist\Photo Desk'))) {
     & (Join-Path $PSScriptRoot 'create-shortcut.ps1') -Executable $built.FullName
 }
-Write-Output ("Photo viewer: {0} ({1:N1} MB)" -f $built.FullName, ($built.Length / 1MB))
+Write-Output ("Photo Desk: {0} ({1:N1} MB)" -f $built.FullName, ($built.Length / 1MB))

@@ -321,7 +321,7 @@ mod tests {
     use std::os::windows::fs::OpenOptionsExt;
 
     fn store(name: &str) -> PathBuf {
-        let store = std::env::temp_dir().join(format!("photo-viewer-keeper-{name}-{}", std::process::id()));
+        let store = std::env::temp_dir().join(format!("photo-desk-keeper-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&store);
         fs::create_dir_all(&store).unwrap();
         store
@@ -550,7 +550,7 @@ mod tests {
     #[test]
     fn folders_compare_as_record_store_names_their_directories() {
         let store = Path::new("C:\\store");
-        for folder in ["D:\\Photos\\Camera", "d:/photos/CAMERA/", "E:\\", "\\\\server\\share\\Pictures"] {
+        for folder in ["D:\\Photos\\Camera", "d:/photos/CAMERA/", "D:\\", "\\\\server\\share\\Pictures"] {
             let folder = Path::new(folder);
             let named = store.join(format!("{:016x}", record_store::hash(&key(folder))));
             assert_eq!(named, record_store::folder_dir(store, folder), "{folder:?}");
@@ -559,7 +559,7 @@ mod tests {
         assert!(inside(&key(Path::new("d:/photos/")), &photos), "itself");
         assert!(inside(&key(Path::new("D:\\Photos\\2024\\Rome")), &photos));
         assert!(!inside(&key(Path::new("D:\\Photos 2")), &photos));
-        assert!(!inside(&key(Path::new("E:\\")), &photos));
-        assert!(inside(&photos, &key(Path::new("E:\\"))), "a drive holds every folder on it");
+        assert!(!inside(&key(Path::new("D:\\")), &photos));
+        assert!(inside(&photos, &key(Path::new("D:\\"))), "a drive holds every folder on it");
     }
 }

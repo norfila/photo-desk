@@ -323,8 +323,13 @@ fn parse_xmp(bytes:&[u8],metadata:&mut Metadata){
     let mut reader=quick_xml::Reader::from_reader(bytes);reader.config_mut().trim_text(false);let mut stack:Vec<Element>=Vec::new();let mut fields=0usize;
     loop{
         match reader.read_event(){
-            Ok(Event::Start(event))|Ok(Event::Empty(event))=>{
-                let empty=event.is_empty();let mut name=String::from_utf8_lossy(event.name().as_ref()).into_owned();
+            // An element closed in its own tag (`<exif:Flash …/>`) gets no
+            // End event: it leaves the stack here. Adobe's sidecars have
+            // several, and everything after one would be read under its name.
+            Ok(event@(Event::Start(_)|Event::Empty(_)))=>{
+                let empty=matches!(event,Event::Empty(_));
+                let (Event::Start(event)|Event::Empty(event))=event else {continue};
+                let mut name=String::from_utf8_lossy(event.name().as_ref()).into_owned();
                 if name=="rdf:li"{if let Some(parent)=stack.last_mut(){parent.items+=1;name=format!("rdf:li[{}]",parent.items);}}
                 stack.push(Element{name,text:String::new(),items:0});
                 let path=xml_path(&stack);
@@ -366,6 +371,19 @@ mod tests {
         let mut metadata=Metadata::new();parse_xmp(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Rating="4"><dc:subject><rdf:Bag><rdf:li>portrait</rdf:li><rdf:li>travel &amp; people</rdf:li></rdf:Bag></dc:subject><dc:title><rdf:Alt><rdf:li xml:lang="en-US">Afternoon</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"#,&mut metadata);
         assert_eq!(metadata.get("XMP/xmp:Rating").map(String::as_str),Some("4"));assert_eq!(metadata.get("XMP/dc:subject/rdf:li[2]").map(String::as_str),Some("travel & people"));assert_eq!(metadata.get("XMP/dc:title/rdf:li[1]/@xml:lang").map(String::as_str),Some("en-US"));
     }
+    #[test]fn fields_after_an_element_closed_in_its_own_tag_keep_their_names(){
+        // As Lightroom writes a sidecar, with the position this program adds
+        // in a description of its own at the end.
+        let mut metadata=Metadata::new();parse_xmp(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#" xmp:Rating="4"><exif:Flash exif:Fired="False" exif:RedEyeMode="False"/><xmpMM:History><rdf:Seq><rdf:li stEvt:action="saved" stEvt:changed="/metadata"/></rdf:Seq></xmpMM:History><dc:subject><rdf:Bag><rdf:li>beach</rdf:li></rdf:Bag></dc:subject></rdf:Description><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="4,17.422464S" exif:GPSLongitude="55,42.119286E"/></rdf:RDF></x:xmpmeta>"#,&mut metadata);
+        assert_eq!(metadata.get("XMP/exif:Flash/@exif:RedEyeMode").map(String::as_str),Some("False"));
+        assert_eq!(metadata.get("XMP/xmpMM:History/rdf:li[1]/@stEvt:action").map(String::as_str),Some("saved"));
+        assert_eq!(metadata.get("XMP/dc:subject/rdf:li[1]").map(String::as_str),Some("beach"));
+        assert_eq!(metadata.get("XMP/exif:GPSLatitude").map(String::as_str),Some("4,17.422464S"));
+        assert_eq!(metadata.get("XMP/exif:GPSLongitude").map(String::as_str),Some("55,42.119286E"));
+        summarize_embedded(&mut metadata);
+        assert_eq!(metadata.get("latitude").map(String::as_str),Some("4.290374° S"));
+        assert_eq!(metadata.get("keywords").map(String::as_str),Some("beach"));
+    }
     #[test]fn byte_counts_are_grouped(){assert_eq!(grouped(0),"0");assert_eq!(grouped(999),"999");assert_eq!(grouped(1_000),"1,000");assert_eq!(grouped(12_345_678),"12,345,678");}
     #[test]fn embedded_xmp_and_iptc_fill_only_empty_summary_rows(){
         let mut metadata=Metadata::from([
@@ -397,7 +415,7 @@ mod tests {
         let rows=|latitude:&str,longitude:&str|crate::gps::Position::from_xmp(latitude,longitude,None,None).map(|p|p.summary());
         assert_eq!(rows("48,51.502N","21,56,33.36W"),Some(vec![("latitude","48.858367° N".to_owned()),("longitude","21.942600° W".to_owned())]));
         assert_eq!(rows("48,51.502E","21,56,33.36W"),None);
-        let dir=std::env::temp_dir().join(format!("photo-viewer-sidecar-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();
+        let dir=std::env::temp_dir().join(format!("photo-desk-sidecar-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();
         let sidecar=dir.join("DSC_1.xmp");
         std::fs::write(&sidecar,br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="64,8.796N" exif:GPSLongitude="21,56.556W"/></rdf:RDF></x:xmpmeta>"#).unwrap();
         let mut metadata=Metadata::new();scan_sidecar(&sidecar,&mut metadata);summarize_embedded(&mut metadata);

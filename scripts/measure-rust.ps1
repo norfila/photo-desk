@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-if (-not $Executable) { $Executable = Join-Path $projectRoot 'dist\Photo viewer Rust\Photo viewer.exe' }
+if (-not $Executable) { $Executable = Join-Path $projectRoot 'dist\Photo Desk\Photo Desk.exe' }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 if (-not $Images.Count) {
     $Images = @(

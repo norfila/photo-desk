@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn a_grid_run_goes_through_its_phases_and_writes_its_record() {
-        let output = std::env::temp_dir().join(format!("photo-viewer-grid-timing-{}.json", std::process::id()));
+        let output = std::env::temp_dir().join(format!("photo-desk-grid-timing-{}.json", std::process::id()));
         let mut run = GridTiming::new(output.clone());
         assert_eq!(run.frame(0, 0, 0, 1.), GridAction::Wait);
         assert_eq!(run.frame(50, 0, 0, 1.), GridAction::Wait, "listed");

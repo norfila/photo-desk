@@ -227,6 +227,8 @@ pub fn metadata_value<'a>(metadata: &'a Metadata, field: &str) -> Option<Cow<'a,
     }
 }
 
+/// The GPS position's comparison "can be proposed".
+pub const PROPOSABLE: &str = "proposable";
 /// The comparisons a field offers, in menu order.
 pub fn operators(field: &str) -> &'static [&'static str] {
     match field_kind(field) {
@@ -236,7 +238,7 @@ pub fn operators(field: &str) -> &'static [&'static str] {
         Kind::Date => &["on", "before", "after", "between", "last_days", "set", "empty"],
         Kind::Rating => &["eq", "ge", "le", "gt", "lt", "ne"],
         Kind::Choice => &["is", "is_not"],
-        Kind::Location => &["within", "set", "empty"],
+        Kind::Location => &["within", "set", "empty", PROPOSABLE],
     }
 }
 /// How a comparison is written: a symbol for numbers, words otherwise.
@@ -260,13 +262,14 @@ pub fn op_label(op: &str) -> &'static str {
         "between" => t("op.between"),
         "last_days" => t("op.last_days"),
         "within" => t("op.within"),
+        PROPOSABLE => t("op.proposable"),
         _ => "?",
     }
 }
 /// How many value boxes an operator takes.
 pub fn operand_count(op: &str) -> usize {
     match op {
-        "set" | "empty" => 0,
+        "set" | "empty" | PROPOSABLE => 0,
         "between" => 2,
         "within" => 4,
         _ => 1,
@@ -284,6 +287,10 @@ pub struct Photo<'a> {
     pub rating: u8,
     pub flag: &'a str,
     pub metadata: Option<&'a Metadata>,
+    /// It has no position, and one can be proposed from a photo the same
+    /// camera took shortly before or after. Only the folder as a whole can
+    /// tell, so whoever builds the photo says it.
+    pub proposable: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -380,6 +387,7 @@ impl Rule {
                 return match self.op.as_str() {
                     "set" => at.is_some(),
                     "empty" => at.is_none(),
+                    PROPOSABLE => photo.proposable,
                     _ => match (Area::from_values(&self.values), at) {
                         (Some(area), Some(at)) => area.contains(at),
                         (Some(_), None) => false,
@@ -464,7 +472,7 @@ impl Rule {
         let field = if self.field == "rating" { "★".to_owned() } else { field_label(&self.field) };
         let op = op_label(&self.op).to_owned();
         let value = match self.op.as_str() {
-            "set" | "empty" => String::new(),
+            "set" | "empty" | PROPOSABLE => String::new(),
             _ if !self.is_complete() => "…".into(),
             "between" => {
                 let bound = |index: usize| {
@@ -503,7 +511,7 @@ impl Rule {
             ("rating", "eq") if self.values().next() == Some("0") => t("rating.unrated").into(),
             ("flag" | "type", "is") => parts.value,
             ("flag" | "type", "is_not") => tf("rule.not", &[("values", &parts.value)]),
-            (_, "set" | "empty") => format!("{} {}", parts.field, parts.op),
+            (_, "set" | "empty" | PROPOSABLE) => format!("{} {}", parts.field, parts.op),
             // "ISO 100–800", "Capture date: today".
             (_, "between") => format!("{} {}", parts.field, parts.value),
             (_, "last_days") => format!("{}: {}", parts.field, parts.value),
@@ -635,6 +643,10 @@ impl PhotoFilter {
     /// The filter currently hides photos (or would, if any did not match).
     pub fn active(&self) -> bool {
         self.enabled && self.rules.iter().any(Rule::applies)
+    }
+    /// A rule asks which photos could get a position proposed.
+    pub fn asks_proposable(&self) -> bool {
+        self.enabled && self.rules.iter().any(|rule| rule.applies() && rule.field == "location" && rule.op == PROPOSABLE)
     }
     pub fn needs_metadata(&self) -> bool {
         self.enabled && self.rules.iter().any(|r| r.applies() && !is_builtin(&r.field))
@@ -983,7 +995,7 @@ pub fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
     let yoe = year - era * 400;
@@ -1347,7 +1359,7 @@ mod tests {
         pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
     }
     fn photo<'a>(path: &'a str, rating: u8, flag: &'a str, metadata: Option<&'a Metadata>) -> Photo<'a> {
-        Photo { path: Path::new(path), rating, flag, metadata }
+        Photo { path: Path::new(path), rating, flag, metadata, proposable: false }
     }
     fn rule(field: &str, op: &str, values: &[&str]) -> Rule {
         Rule::new(field, op, values.iter().map(|v| (*v).into()).collect())
@@ -1680,7 +1692,7 @@ mod tests {
         let reykjavik = metadata("64.146600° N", "21.942600° W");
         let paris = metadata("48.858370° N", "2.294481° E");
         let nowhere = Metadata::new();
-        let photo = |m: &'static Metadata| Photo { path: Path::new("a.jpg"), rating: 0, flag: "none", metadata: Some(m) };
+        let photo = |m: &'static Metadata| Photo { path: Path::new("a.jpg"), rating: 0, flag: "none", metadata: Some(m), proposable: false };
         let (reykjavik, paris, nowhere): (&'static Metadata, &'static Metadata, &'static Metadata) =
             (Box::leak(Box::new(reykjavik)), Box::leak(Box::new(paris)), Box::leak(Box::new(nowhere)));
         let iceland = Area { south: 63., west: -25., north: 67., east: -13. };
@@ -1692,6 +1704,12 @@ mod tests {
         assert!(with_position.matches(&photo(paris), "2026-01-01"));
         assert!(!with_position.matches(&photo(nowhere), "2026-01-01"));
         assert_eq!(Rule::new("location", "within", vec![]).is_complete(), false);
+        // "Can be proposed" is told to the rule, which cannot see the folder.
+        let proposable = Rule::new("location", PROPOSABLE, vec![]);
+        assert!(proposable.is_complete() && operators("location").contains(&PROPOSABLE));
+        assert!(!proposable.matches(&photo(nowhere), "2026-01-01"));
+        assert!(proposable.matches(&Photo { proposable: true, ..photo(nowhere) }, "2026-01-01"));
+        assert_eq!(proposable.describe(), "GPS position can be proposed");
         // Across the date line: west greater than east.
         let pacific = Area { south: -30., west: 170., north: 0., east: -170. };
         assert!(pacific.contains((-17.7, 178.)) && pacific.contains((-17.7, -175.)) && !pacific.contains((-17.7, 0.)));

@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=../assets/photo-viewer.ico");
+    println!("cargo:rerun-if-changed=../assets/photo-desk.ico");
     println!("cargo:rerun-if-changed=assets/viewer.manifest");
-    println!("cargo:rerun-if-env-changed=PHOTO_VIEWER_ZIG");
+    println!("cargo:rerun-if-env-changed=PHOTO_DESK_ZIG");
     copy_languages();
     if !env::var("TARGET").unwrap_or_default().contains("windows") {
         return;
@@ -14,7 +14,7 @@ fn main() {
     let project = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let icon = project
-        .join("../assets/photo-viewer.ico")
+        .join("../assets/photo-desk.ico")
         .canonicalize()
         .expect("viewer icon");
     let manifest = project
@@ -47,11 +47,11 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "Photo viewer\0"
+      VALUE "FileDescription", "Photo Desk\0"
       VALUE "FileVersion", "{}\0"
-      VALUE "InternalName", "photo-viewer\0"
-      VALUE "OriginalFilename", "Photo viewer.exe\0"
-      VALUE "ProductName", "Photo viewer\0"
+      VALUE "InternalName", "photo-desk\0"
+      VALUE "OriginalFilename", "Photo Desk.exe\0"
+      VALUE "ProductName", "Photo Desk\0"
       VALUE "ProductVersion", "{}\0"
     END
   END
@@ -74,7 +74,7 @@ END
     let msvc = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default() == "msvc";
     let resource = out.join(if msvc { "viewer.res" } else { "viewer.o" });
     let local_zig = project.join("../.benchmark-toolchains/zig-x86_64-windows-0.17.1/zig.exe");
-    let zig = env::var_os("PHOTO_VIEWER_ZIG")
+    let zig = env::var_os("PHOTO_DESK_ZIG")
         .map(PathBuf::from)
         .or_else(|| local_zig.exists().then_some(local_zig));
     let status = if let Some(zig) = &zig {

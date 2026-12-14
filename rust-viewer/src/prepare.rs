@@ -944,7 +944,7 @@ mod tests {
     /// A fresh folder for one test, named as the program names it: in full
     /// and in the case it has on disk.
     fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("photo-viewer-prepare-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("photo-desk-prepare-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         library::absolute_path(&folder).unwrap()
@@ -1320,13 +1320,13 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    /// A real folder (`PHOTO_VIEWER_PREPARE_ROOT`) prepared into a store of
+    /// A real folder (`PHOTO_DESK_PREPARE_ROOT`) prepared into a store of
     /// its own, as the program would, and then again: how long it takes and
     /// what it keeps. The photos are only read.
     #[test]
     #[ignore = "reads a folder of real photos"]
     fn a_real_folder_is_prepared() {
-        let Some(root) = std::env::var_os("PHOTO_VIEWER_PREPARE_ROOT").map(PathBuf::from) else {
+        let Some(root) = std::env::var_os("PHOTO_DESK_PREPARE_ROOT").map(PathBuf::from) else {
             return;
         };
         let home = folder("real");
@@ -1366,7 +1366,7 @@ mod tests {
         let _ = fs::remove_dir_all(home);
     }
 
-    /// Where the time goes, on real photos (`PHOTO_VIEWER_SPEED_DIR`, a
+    /// Where the time goes, on real photos (`PHOTO_DESK_SPEED_DIR`, a
     /// folder of large JPEGs the system has not read lately), each variant
     /// on 40 photos of its own: reading at normal priority, in background
     /// mode and with a low priority hint; decoding read photos on one
@@ -1381,7 +1381,7 @@ mod tests {
             FILE_IO_PRIORITY_HINT_INFO, FileIoPriorityHintInfo, IoPriorityHintLow, SetFileInformationByHandle,
         };
         use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END};
-        let Some(dir) = std::env::var_os("PHOTO_VIEWER_SPEED_DIR").map(PathBuf::from) else {
+        let Some(dir) = std::env::var_os("PHOTO_DESK_SPEED_DIR").map(PathBuf::from) else {
             return;
         };
         let mut photos: Vec<PathBuf> = fs::read_dir(&dir)
@@ -1392,7 +1392,7 @@ mod tests {
             .collect();
         photos.sort();
         // Which five sets of 40: a second run takes others, not read yet.
-        let base: usize = std::env::var("PHOTO_VIEWER_SPEED_SET").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
+        let base: usize = std::env::var("PHOTO_DESK_SPEED_SET").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
         let set = |index: usize| photos[(base + index) * 60..(base + index) * 60 + 40].to_vec();
         let report = |what: &str, paths: &[PathBuf], took: Duration| {
             let mb = paths.iter().map(|path| size(path)).sum::<u64>() as f64 / 1e6;
@@ -1484,7 +1484,7 @@ mod tests {
     #[ignore = "reads a folder of real photos"]
     fn where_the_details_time_goes() {
         use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END};
-        let Some(dir) = std::env::var_os("PHOTO_VIEWER_SPEED_DIR").map(PathBuf::from) else {
+        let Some(dir) = std::env::var_os("PHOTO_DESK_SPEED_DIR").map(PathBuf::from) else {
             return;
         };
         let mut photos: Vec<PathBuf> = fs::read_dir(&dir)
@@ -1527,7 +1527,7 @@ mod tests {
     }
 
     /// How much reading ahead slows the program's own loading from the same
-    /// disk (`PHOTO_VIEWER_SPEED_DIR`, at least 900 photos the system has not
+    /// disk (`PHOTO_DESK_SPEED_DIR`, at least 900 photos the system has not
     /// read whole lately): 25 thumbnails made the program's way (Windows'
     /// decoder reading the file, normal priority) alone, beside a reader with
     /// the low priority hint, and beside a reader in background mode (with
@@ -1540,7 +1540,7 @@ mod tests {
             GetCurrentThread, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL, SetThreadInformation, SetThreadPriority,
             THREAD_MODE_BACKGROUND_BEGIN, ThreadMemoryPriority,
         };
-        let Some(dir) = std::env::var_os("PHOTO_VIEWER_SPEED_DIR").map(PathBuf::from) else {
+        let Some(dir) = std::env::var_os("PHOTO_DESK_SPEED_DIR").map(PathBuf::from) else {
             return;
         };
         let mut photos: Vec<PathBuf> = fs::read_dir(&dir)

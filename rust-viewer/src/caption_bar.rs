@@ -92,7 +92,7 @@ impl PhotoApp {
             .exact_size(STRIP)
             .frame(egui::Frame::new().fill(pal().raised).inner_margin(panel_padding(12, 0, PanelEdge::Bottom)))
             .show(root, |ui| {
-                let name = self.current.as_deref().map_or_else(|| "Photo viewer".to_owned(), file_name);
+                let name = self.current.as_deref().map_or_else(|| "Photo Desk".to_owned(), file_name);
                 let mut job = egui::text::LayoutJob::simple_singleline(name, FontId::proportional(12.), pal().muted);
                 job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - BUTTON * 3. - 12.).max(40.));
                 let galley = ui.painter().layout_job(job);

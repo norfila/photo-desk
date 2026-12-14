@@ -51,12 +51,7 @@ impl Api {
                 paths.push(dir.join("codecs/heif.dll"));
             }
         }
-        paths.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/codecs/heif.dll"));
-        // The probe's manifest lives separately from the application.
-        paths.push(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../rust-viewer/assets/codecs/heif.dll"),
-        );
+        paths.extend(super::codec_in_source("heif.dll"));
         let path = paths
             .into_iter()
             .find(|path| path.is_file())

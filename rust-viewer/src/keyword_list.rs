@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn the_list_is_stored_and_a_damaged_file_is_set_aside() {
-        let folder = std::env::temp_dir().join(format!("photo-viewer-keywords-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("photo-desk-keywords-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         let file = folder.join("deeper").join("keywords.json");
         let mut list = KeywordList::load(file.clone());
@@ -448,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_file_with_one_list_keeps_every_keyword_in_the_first() {
-        let folder = std::env::temp_dir().join(format!("photo-viewer-keyword-lists-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("photo-desk-keyword-lists-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("keywords.json");

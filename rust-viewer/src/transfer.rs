@@ -213,7 +213,7 @@ mod tests {
 
     fn folder(name: &str) -> PathBuf {
         let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("photo-viewer-transfer-{}-{unique}-{name}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("photo-desk-transfer-{}-{unique}-{name}", std::process::id()));
         std::fs::create_dir_all(root.join("from")).unwrap();
         std::fs::create_dir_all(root.join("to")).unwrap();
         root

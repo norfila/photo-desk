@@ -62,6 +62,8 @@ pub(super) struct TileEvents {
     command: Option<Command>,
     /// A rating or flag from the menu, for every photo it was opened for.
     review: Option<Review>,
+    /// The hollow pin was clicked: propose this photo's position.
+    propose: Option<PathBuf>,
 }
 /// A rating or a flag chosen in a thumbnail's menu.
 enum Review {
@@ -136,11 +138,19 @@ impl PhotoApp {
             let pin = if waits { theme::MARKER_PENDING } else { theme::BADGE_PIN };
             paint_gps_badge(ui.painter(), badge_rect, pin);
         }
-        let response = if badge && ui.rect_contains_pointer(badge_rect) {
-            response.on_hover_text(t(if waits { "position.waits" } else { "map.has_position" }))
-        } else {
-            response
+        // No position, but one could be proposed from a photo taken shortly
+        // before or after: the same corner, a hollow pin.
+        let could = (!badge && self.settings.preferences.gps_markers).then(|| self.could_propose(path).map(Self::could_propose_hint)).flatten();
+        if could.is_some() {
+            paint_gps_badge_hollow(ui.painter(), badge_rect);
+        }
+        let on_badge = (badge || could.is_some()) && ui.rect_contains_pointer(badge_rect);
+        let response = match (&could, on_badge) {
+            (_, false) => response,
+            (Some(hint), true) => response.on_hover_text(hint),
+            (None, true) => response.on_hover_text(t(if waits { "position.waits" } else { "map.has_position" })),
         };
+        let on_pin = could.is_some() && on_badge;
         let name = elide(&file_name(path), 20);
         let text_color = if is_selected {
             pal().thumb_text_selected
@@ -216,7 +226,12 @@ impl PhotoApp {
         {
             events.focus = true
         }
-        if response.clicked() || response.double_clicked() {
+        // Only a plain click asks; with Ctrl or Shift it selects as anywhere
+        // else on the thumbnail.
+        if on_pin && response.clicked() && click == Click::default() {
+            // A click on the hollow pin shows the proposal.
+            events.propose = Some(path.to_path_buf());
+        } else if response.clicked() || response.double_clicked() {
             events.selected = Some((path.to_path_buf(), click));
             self.last_tile_click = Some(path.to_path_buf());
         }
@@ -288,6 +303,9 @@ impl PhotoApp {
         if let Some(ask) = events.coordinates {
             let targets = self.menu_targets.clone();
             self.coordinates_asked(ask, &targets);
+        }
+        if let Some(photo) = events.propose {
+            self.ask_nearby(vec![photo]);
         }
         if events.location {
             let targets = self.menu_targets.clone();

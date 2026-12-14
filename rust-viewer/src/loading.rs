@@ -691,7 +691,7 @@ mod tests {
     #[test]
     fn a_thumbnail_made_once_comes_from_disk_in_the_next_session() {
         use std::time::Duration;
-        let root = std::env::temp_dir().join(format!("photo-viewer-loader-kept-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("photo-desk-loader-kept-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("photos")).unwrap();
         let (photo, store) = (root.join("photos").join("a.jpg"), root.join("store"));

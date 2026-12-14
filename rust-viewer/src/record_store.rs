@@ -243,7 +243,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("photo-viewer-store-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("photo-desk-store-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(folder.join("photos")).unwrap();
         folder

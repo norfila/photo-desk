@@ -1,17 +1,17 @@
-# Photo viewer — Rust edition
+# Photo Desk — Rust edition
 
-Photo viewer is a native Windows image viewer written in Rust. Run **Photo viewer.exe**;
+Photo Desk is a native Windows image viewer written in Rust. Run **Photo Desk.exe**;
 no installation or terminal is needed. Keep the `codecs` and `licenses` folders
 beside the executable when moving a portable installation.
 
-In the source checkout, **Photo viewer.lnk** opens this compiled executable directly.
+In the source checkout, **Photo Desk.lnk** opens this compiled executable directly.
 The normal build refreshes that shortcut. Batch files such as `run.cmd` are legacy
 entry points and can briefly open a command shell; use the shortcut or executable.
 
 Open photos or a folder from the toolbar, drag them onto the window, or pass filenames
 on the command line. Later Explorer opens are sent directly to the running viewer.
 For a separate window, hold Ctrl while double-clicking in Explorer (until the window
-appears) or right-click and choose **Open in new Photo viewer window** (Windows 11:
+appears) or right-click and choose **Open in new Photo Desk window** (Windows 11:
 **Show more options**); `--new-window` does the same. Windows share the review
 library safely, so ratings and flags set in either window are kept.
 Ratings and flags are saved with the photos the way Lightroom Classic saves them:
@@ -62,14 +62,14 @@ powershell -ExecutionPolicy Bypass -File scripts/build-rust.ps1 -Test -Package
 
 The default build is offline and uses already downloaded Cargo dependencies. Use
 `-Online` for the initial dependency download on a new development machine. The
-release is staged in `dist/Photo viewer`, and `-Package` creates
-`dist/Photo-viewer-Windows.zip`.
+release is staged in `dist/Photo Desk`, and `-Package` creates
+`dist/photo-desk-<version>-windows-x64.zip`.
 
 The packaging script copies the native LibRaw and libheif codec DLLs and their license
 texts from `rust-viewer/assets/codecs`. LibRaw and libheif can instead be
 built independently from the upstream projects listed in THIRD_PARTY_NOTICES.md.
 
 A plain `cargo build --release --locked` also works from `rust-viewer` when `rc.exe`
-is on PATH. `PHOTO_VIEWER_ZIG` can select an explicit Zig
+is on PATH. `PHOTO_DESK_ZIG` can select an explicit Zig
 executable for resource compilation. The embedded manifest enables per-monitor DPI
 scaling and does not request administrator privileges.

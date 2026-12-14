@@ -1,17 +1,17 @@
-# Photo viewer user guide
+# Photo Desk user guide
 
-The full description of how Photo viewer works. The [README](../README.md) is the short overview.
+The full description of how Photo Desk works. The [README](../README.md) is the short overview.
 
 ## Open the viewer
 
-Extract **Photo-viewer-Windows.zip** completely, then open
-**Photo viewer\Photo viewer.exe**. Keep the executable, `codecs` folder,
+Extract the downloaded **photo-desk-<version>-windows-x64.zip** completely, then open
+**Photo Desk\Photo Desk.exe**. Keep the executable, `codecs` folder,
 runtime DLLs, and `licenses` folder together when moving the portable app.
 
-From this source checkout, double-click **Photo viewer.lnk** to open the compiled
+From this source checkout, double-click **Photo Desk.lnk** to open the compiled
 app directly. Building the canonical release refreshes this shortcut automatically.
-**Photo viewer.vbs** is also available; its launcher prefers `dist\Photo viewer\Photo viewer.exe`, then
-`dist\Photo viewer Rust\Photo viewer.exe`, then `build\rust\release\photo-viewer.exe`.
+**Photo Desk.vbs** is also available; its launcher prefers `dist\Photo Desk\Photo Desk.exe`, then
+`build\rust\release\photo-desk.exe`.
 It does not install anything automatically. The old `run.cmd` entry point forwards to that
 launcher, but Windows starts a command shell for batch files. Use the shortcut or
 executable for normal opening without that shell.
@@ -28,10 +28,10 @@ right, and most have the same icon as the matching button:
   and keywords under the thumbnails). The views, the panels and the zoom have buttons
   in the toolbar, so they are not repeated here.
 - **Photos**: **Rating**, **Flag**, **Keywords…**, **Edit location on the map…**,
-  **Position** (copy and paste coordinates), **Copy to folder…**, **Move to
-  folder…**, and **Show in Explorer**. It is the same list as the right-click menu
+  **Position** (copy and paste coordinates, and **Propose from nearby photos…**),
+  **Copy to folder…**, **Move to folder…**, and **Show in Explorer**. It is the same list as the right-click menu
   of a photo and of a thumbnail.
-- **Help**: **Keyboard shortcuts** and **About Photo viewer**: the version, the folder
+- **Help**: **Keyboard shortcuts** and **About Photo Desk**: the version, the folder
   where the settings are kept, and the third-party licenses.
 
 The preferences list their sections on the left (General, Appearance, Viewing, Info
@@ -61,8 +61,8 @@ two rotations.
 Open photos or a folder from the **File** menu, drop them onto the window, or pass paths:
 
 ```powershell
-& ".\Photo viewer.vbs" "D:\Photos\DSC_1234.NEF"
-& ".\Photo viewer.vbs" "D:\Photos\2026"
+& ".\Photo Desk.vbs" "D:\Photos\DSC_1234.NEF"
+& ".\Photo Desk.vbs" "D:\Photos\2026"
 ```
 
 Opening one image discovers the supported photographs beside it for previous/next
@@ -73,19 +73,19 @@ viewer, so double-clicking another photo replaces the one you are looking at.
 To look at a photo in a separate window instead (to compare two photos, or keep a
 folder open while checking another), hold **Ctrl** while you double-click it in
 Explorer and keep holding it until the new window appears, or right-click the photo
-and choose **Open in new Photo viewer window** (on Windows 11 it is under **Show more
+and choose **Open in new Photo Desk window** (on Windows 11 it is under **Show more
 options**). Ratings and flags set in several windows at once are all kept. The
 executable accepts `--new-window` for the same behavior.
 
 To enable double-click opening in Explorer, open **File → Preferences… → System** and
-choose **Set up double-click opening…**. Choose Photo viewer in Windows Default apps for the
+choose **Set up double-click opening…**. Choose Photo Desk in Windows Default apps for the
 image types you want. Registration applies to your account and leaves Windows'
 default-app choice under your control. Keep the portable folder at its final location
 before registering it. The executable also accepts `--setup-defaults` for this setup.
 If the registered executable was moved, or the registration opens photos through a
 script launcher (which briefly shows a terminal window), the viewer points that
 existing registration back at itself the next time it starts, and
-adds the **Open in new Photo viewer window** entry if it is missing.
+adds the **Open in new Photo Desk window** entry if it is missing.
 
 ## Viewing and reviewing photographs
 
@@ -249,11 +249,11 @@ folders in **File**. As with every way of opening a folder, the filter is cleare
 
 The photos of the folders in the tree, and of every folder inside them, are prepared
 in the background, so that they open at once: first their details (for the filter,
-sorting and the map), then their thumbnails. This starts shortly after Photo viewer
+sorting and the map), then their thumbnails. This starts shortly after Photo Desk
 does; the small ring beside **Folders** fills as it goes, and resting the pointer on it
 shows how many photos are done. It pauses while photos you look at are listed or
 loading (the ring then turns grey) and carries on where it stopped after a restart;
-photos prepared before are only checked for changes. A photo that made Photo viewer close
+photos prepared before are only checked for changes. A photo that made Photo Desk close
 while it was being prepared is left out from then on; it is still read when you open
 it. **Remove from the tree** also deletes what was kept for that folder, except what
 another folder in the tree still covers and what is on screen.
@@ -286,7 +286,7 @@ folder dialog starts where you last copied or moved photos to.
 - Moving to another drive copies and then deletes, keeping the files' modified date,
   as Explorer does. Moved photos leave the filmstrip; the next photo that stayed is
   shown. Until a move is done, its photos cannot be rated or flagged.
-- Ratings kept only in Photo viewer (for example for WebP or GIF, or with saving to
+- Ratings kept only in Photo Desk (for example for WebP or GIF, or with saving to
   files switched off) follow the photos to their new place.
 
 ### Keywords
@@ -366,6 +366,17 @@ whose photo has a GPS position, as Lightroom's thumbnail badges do. Positions ar
 in the background the first time, so the badges appear as they are found; the choice
 is remembered. The badges use the same positions as the map and the **GPS position**
 filter rule, which shows only the photos with (or without) a position.
+
+A **hollow pin** in the same corner marks a photo that has no position but could get
+one proposed: the same camera took a photo with a position shortly before or after
+(see *Positions from nearby photos*). Rest the pointer on it to read which photo that
+is; click it to open the location editor with this photo and its proposal. Nothing
+is proposed or written by the pin itself.
+
+To see only these photos, add the filter rule **GPS position can be proposed**. It
+works with the badges off too. Select all (**Ctrl+A**) and choose **Photos → Propose
+from nearby photos…** to go through them in one pass; a photo leaves the filter once
+its position is applied.
 
 ### Compare two photos
 
@@ -496,7 +507,9 @@ once Lightroom saves metadata to the file).
 - **Filter to this area** (the filter button at the top of the panel, or the map's
   right-click menu), or holding **Shift** and dragging a box, adds a
   **GPS position in …** rule to the filter. In the filter search, **GPS position**
-  also finds every photo with (or, with **is empty**, without) a position.
+  also finds every photo with (or, with **is empty**, without) a position, and with
+  **can be proposed** the photos without a position that could get one from a nearby
+  photo.
 - The line in the map's bottom-left corner counts the photos on the map. **Place…**
   there opens the location editor with the photos that have no position.
 - The last corner button chooses the map and **Route**, a line through the places in
@@ -511,13 +524,22 @@ once Lightroom saves metadata to the file).
 ### Edit locations
 
 **Ctrl+G**, **Photos → Edit location on the map…** or the same entry in a photo's right-click
-menu opens the location editor, laid out like digiKam's geolocation editor: the map,
-a list of photos below it, and the position of the photo you clicked at the right.
+menu opens the location editor in a window of its own, laid out like digiKam's
+geolocation editor: the map, a list of photos below it, and the position of the photo
+you clicked at the right.
 
-- **Which photos**: the photos you selected before (Ctrl+click or Shift+click in the
-  filmstrip or grid). With one photo selected, the list holds every photo the filter
-  shows and starts at that photo. **Place…** on the map opens it with just the photos
-  that have no position.
+- **A window of its own**: move it beside the main window or to a second screen and
+  go on looking through your photos in the main window, in any view. Its close
+  button leaves the editor; minimised, it stays open with everything that waits.
+  **Show the editor** in the main window's Location tab brings it back to the front.
+- **Which photos**: the photos you selected before, and only those. One photo is
+  listed alone; several (Ctrl+click or Shift+click in the filmstrip or grid) are
+  the list; for all photos the filter shows, select them with **Ctrl+A** first.
+  **Place…** on the map opens it with just the photos that have no position.
+- **More photos, while it is open**: select them in the main window and press
+  **Ctrl+G** again. They join the list, which stays in the folder's order.
+- The window opens where you left it, with the size you gave it, also after the
+  program was closed.
 - **The other photos** the filter shows are faint dots on the editor's map, to find
   your way; while no photo of the list has a position, the map shows where they are.
 - **The list** says for each photo whether it has a position: a pin, latitude,
@@ -527,12 +549,54 @@ a list of photos below it, and the position of the photo you clicked at the righ
   select several rows, **Ctrl+A** all of them.
 - **Give or correct a position**: drag the selected rows onto the map, drag a marker
   to the right place, right-click the map for **Place the selected photo here**, or
-  type latitude, longitude and altitude at the right. **Copy**, **Paste** and
-  **Remove** are there and in a row's right-click menu.
+  type latitude, longitude and altitude at the right.
+- **The bar above the map** holds what can be done to the picked rows: **Propose**
+  and **Propose for all …** (see below), and the icons for **Copy**, **Paste** and
+  **Remove coordinates**, which are also in a row's right-click menu.
 - **Nothing is written until Apply.** A changed row turns blue and says **Changed,
-  not applied**. **Apply** writes the positions into the photo files, **Discard**
-  puts the rows back to what the files say, and **Close** (or **Esc**) leaves the
-  editor and asks first when positions still wait.
+  not applied**. Under the list, **Apply** writes the positions into the photo files,
+  **Discard** puts the rows back to what the files say, and **Close** (or **Esc**, or
+  the window's own close button) leaves the editor and asks first when positions
+  still wait.
+
+#### Positions from nearby photos
+
+A camera needs a few minutes to find its position after it is switched on, so the
+first photos of an outing often have none while the next ones do. The program can
+propose their positions from the photos taken shortly before or after:
+
+- **For one photo** (or the ones you selected): **Photos → Position → Propose from
+  nearby photos…**, also in the right-click menus, or **Propose** in the Location tab
+  and in the bar above the editor's map. The location editor opens if it is not open,
+  with just these photos in its list; if it is open, they join its list.
+- **For all photos of the editor's list that have none**: **Propose for all 12** in
+  the bar above the editor's map.
+
+- **Where a proposal comes from**: a photo the same camera took (same camera name and
+  serial number) at most 10 minutes earlier or later, and whose position is in its
+  file. With such a photo on both sides, the proposal is the place between the two,
+  by the time taken; with one, that photo's position. Photos that have a position are
+  never changed, and a proposal is never passed on to a further photo.
+- **In the list** a proposed row is blue and its Status says, for example, **From
+  DSC01234, 3 min later** or **Between DSC01240 and DSC01243**. A photo with no such
+  photo near says **Nothing within 10 min**.
+- **Which picture was it?** Pick a row (click, or **Up** and **Down**): at the right,
+  under the photo itself, is the photo its position comes from, with its name, how
+  much earlier or later it was taken, and its city when the file names one. On the
+  map the pair shows together: the photo that gets the position in blue with a white
+  ring, the photo it comes from in the usual colour. A copied position is on exactly
+  the same spot, so the two are drawn side by side with an arrow, the earlier photo
+  on the left. A place between two photos shows both, joined by a line.
+- **Leave out** under that picture drops one proposal, **Take** brings it back. The
+  button at the end of a proposal's row does the same, and so do the keys:
+  **Backspace** leaves the picked row's proposal out, **Enter** takes it after all,
+  and both go on to the next row that has a proposal. The rest is as with every
+  position: nothing is written until **Apply**, and **Discard** drops all of them.
+- **The time limit** is under **Preferences → Files → Positions from nearby photos:
+  time limit** (1 to 120 minutes). Propose again after changing it.
+- A position that already waits (typed, dragged or pasted) is left as it is. Once
+  applied, a proposed position is a position like any other; the file does not say
+  that it was estimated.
 
 The rest of this section applies to the editor and to the ordinary map alike.
 Positions are stored in the photo files themselves, where
@@ -693,7 +757,7 @@ exclusion (such as "Camera is not …").
 
 The interface is available in English (built in) and German. Choose the language
 under **Preferences → General → Language**; it applies as soon as the preferences are saved.
-A file `lang\<code>.toml` beside `Photo viewer.exe` adds a language: copy
+A file `lang\<code>.toml` beside `Photo Desk.exe` adds a language: copy
 `lang\en.toml`, translate the texts in quotes, and keep the `{placeholders}`. A text a
 file leaves out is shown in English. Key names follow the language too (Ctrl is
 shown as Strg in German); stored shortcuts, filters, and presets use internal names
@@ -722,7 +786,7 @@ composite support are limited; PSB is not supported.
 RAW support uses bundled LibRaw and its camera compatibility database. RAW files show
 the camera's embedded JPEG preview at every stage, including fullscreen and 100%, so
 the photo keeps the camera's own color and contrast and never changes look while you
-browse or zoom. Many cameras embed a full-size preview; Photo viewer does not apply
+browse or zoom. Many cameras embed a full-size preview; Photo Desk does not apply
 Lightroom or other XMP develop settings. When a camera's preview is small, **Preferences
 → Files → Develop RAW sensor data when zooming past the camera preview** trades that
 consistency for detail: zooming beyond the preview then shows LibRaw's neutral
@@ -770,7 +834,7 @@ and HEIC/HEIF files get an `.xmp` sidecar with the same name, which Lightroom, B
 and Capture One read. Existing sidecars keep all their other content, such as Lightroom
 develop settings. Only the XMP packet changes; image data and other metadata are
 copied byte for byte, and the file is replaced atomically while keeping its creation
-date. Other formats (WebP, GIF, BMP, and so on) keep their review only in Photo viewer.
+date. Other formats (WebP, GIF, BMP, and so on) keep their review only in Photo Desk.
 Turn this off under **Preferences → Files → Save ratings, flags, keywords and positions
 in the photo files**.
 
@@ -783,7 +847,7 @@ Explorer's **Tags** write, those are kept in step; they are never added to a pho
 that lacks them. A keyword found only in the IPTC block or only in Windows' field
 counts as the photo's keyword and joins the others at the first change. Keywords already in a photo keep their place and spelling,
 new ones are added at the end, and a change that changes nothing does not touch the
-file. Unlike ratings, keywords have no second home in Photo viewer: they are in the
+file. Unlike ratings, keywords have no second home in Photo Desk: they are in the
 files or nowhere.
 
 A photo is left untouched, with a note, when changing it could lose or contradict
@@ -794,34 +858,34 @@ Windows' field, or metadata that would outgrow what a JPEG can hold. The extra X
 block that phones add for depth maps and motion photos is not in the way; it is copied
 as it is.
 
-The keyword lists are kept in `%LOCALAPPDATA%\Photo viewer\keywords.json`. They only
+The keyword lists are kept in `%LOCALAPPDATA%\Photo Desk\keywords.json`. They only
 remember names for the tree and the type-ahead; deleting the file loses no keyword in
 any photo.
 
 When a folder opens, ratings and flags already stored in its files (for example by
 Lightroom with "Automatically write changes into XMP") are read in the background and
 shown in the filmstrip, panel, and filters. Each photo is read once, and what was read
-is kept, also after Photo viewer closes: back in a folder, even after a restart, only
+is kept, also after Photo Desk closes: back in a folder, even after a restart, only
 photos that changed since (the photo or its `.xmp` sidecar) are read again. A file that records no rating or flag does
-not clear one kept by Photo viewer. Lightroom reads changed XMP after **Metadata → Read
+not clear one kept by Photo Desk. Lightroom reads changed XMP after **Metadata → Read
 Metadata from Files**.
 
-Photo viewer also keeps an index at `%LOCALAPPDATA%\Photo viewer\reviews.json` for
+Photo Desk also keeps an index at `%LOCALAPPDATA%\Photo Desk\reviews.json` for
 fast filtering. Entries use absolute image paths. Ratings given before XMP saving existed stay in this index until a photo
 is rated again. CSV export columns are `path`, `name`, `rating`, and `flag`.
 
 What was read from the photos (details, keywords, and the ratings and flags in the
-files) and their thumbnails are kept in `%LOCALAPPDATA%\Photo viewer\store`, per photo
+files) and their thumbnails are kept in `%LOCALAPPDATA%\Photo Desk\store`, per photo
 folder, so a folder seen before is ready at once. A thumbnail is used only while its
-photo is unchanged; a rating, keywords or a position that Photo viewer writes into a
+photo is unchanged; a rating, keywords or a position that Photo Desk writes into a
 photo keep its thumbnail. Deleting that folder is safe: both are then made again. It
 holds at most 1 GB, about 35 KB per photo: when it is full, what was used least
 recently goes first, folders outside the tree before those in it, and the preparing in
 the background stops (the ring beside **Folders** shows an exclamation mark). **Preferences → Files** shows its size and can empty it; the
-preparing then rests until Photo viewer starts again.
+preparing then rests until Photo Desk starts again.
 
 Native preferences and filter presets are stored in
-`%LOCALAPPDATA%\Photo viewer\settings.json`. Saves replace the JSON files atomically; damaged data is backed up
+`%LOCALAPPDATA%\Photo Desk\settings.json`. Saves replace the JSON files atomically; damaged data is backed up
 before replacement. Saving preferences never touches photo files.
 
 ## Keyboard
@@ -851,7 +915,7 @@ command. **Reset to Lightroom Classic defaults** restores everything.
 | I | Info overlay over the photo: set 1, set 2, off |
 | Ctrl+I | Photo information |
 | Ctrl+K | Keywords tab |
-| Ctrl+G | Location editor (Up / Down: the list; Esc: close) |
+| Ctrl+G | Location editor (Up / Down: the list; Backspace / Enter: leave out or take a proposal; Esc: close) |
 | Ctrl+Z | Undo the last keyword change |
 | Tab | Hide or show panels |
 | T or F10 | Always show the toolbar over the photo, or let it hide |
@@ -890,8 +954,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1 -Test
 The default build uses the local Cargo dependency cache and does not download or
 install toolchains. On a new development machine, install the toolchain yourself and
 use `-Online` for the first Cargo dependency download. The build stages the portable
-folder at `dist\Photo viewer` and optionally creates
-`dist\Photo-viewer-Windows.zip`. `setup.cmd` is a compatibility entry for an
+folder at `dist\Photo Desk` and optionally creates
+`dist\photo-desk-<version>-windows-x64.zip`. `setup.cmd` is a compatibility entry for an
 explicit, hidden offline build, with failures recorded in the temporary build log.
 `build.cmd` builds and packages Rust from a development terminal.
 
@@ -902,8 +966,8 @@ redistribution details. This is an unsigned portable build, with no automatic up
 Verify local images using isolated review/settings data and capture the actual UI:
 
 ```powershell
-& ".\dist\Photo viewer\Photo viewer.exe" --verify .\artifacts\my-check "D:\Photos\photo.jpg" "D:\Photos\photo.NEF"
-& ".\dist\Photo viewer\Photo viewer.exe" --verify-codecs .\artifacts\my-codecs "D:\Photos\photo.jpg"
+& ".\dist\Photo Desk\Photo Desk.exe" --verify .\artifacts\my-check "D:\Photos\photo.jpg" "D:\Photos\photo.NEF"
+& ".\dist\Photo Desk\Photo Desk.exe" --verify-codecs .\artifacts\my-codecs "D:\Photos\photo.jpg"
 ```
 
 `--verify` records screenshots, image availability, and viewing modes in the output

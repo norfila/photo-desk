@@ -3,7 +3,7 @@
 The viewer's interface, scheduling, filtering, and application logic are Rust code.
 The release contains native libraries and statically linked Rust dependencies.
 Applicable license texts and the exact Cargo dependency inventory are in `licenses`.
-Photo viewer's own code is under the MIT License (`LICENSE.txt`).
+Photo Desk's own code is under the MIT License (`LICENSE.txt`).
 
 The HEIF libraries come from the pillow-heif 1.8.1 binary wheel, which its
 authors distribute under GPLv2 because it includes x265. Source code:
@@ -44,7 +44,7 @@ The optional street map shows tiles from OpenStreetMap
 under the Open Database License (https://www.openstreetmap.org/copyright). The
 viewer shows this credit on the map whenever street tiles are on, and follows the
 OpenStreetMap tile usage policy: it requests only the tiles in view, at most two at
-a time, and keeps them in `%LOCALAPPDATA%\Photo viewer\map-tiles` for 30 days.
+a time, and keeps them in `%LOCALAPPDATA%\Photo Desk\map-tiles` for 30 days.
 
 The optional satellite view shows Sentinel-2 cloudless 2024 by EOX IT Services GmbH
 (https://s2maps.eu), which contains modified Copernicus Sentinel data 2024, licensed

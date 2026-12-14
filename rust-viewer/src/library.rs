@@ -267,7 +267,7 @@ fn parse_document(bytes: &[u8]) -> Option<BTreeMap<String, Review>> {
 
 impl ReviewStore {
     pub fn default_path() -> PathBuf {
-        local_data_dir().join("Photo viewer").join("reviews.json")
+        app_data_dir().join("reviews.json")
     }
     pub fn load_default() -> Self {
         Self::load(Self::default_path())
@@ -431,7 +431,7 @@ impl ReviewStore {
             self.backup_path = Some(backup);
             self.needs_backup = false;
         }
-        // Another Photo viewer window may have saved since this one loaded:
+        // Another Photo Desk window may have saved since this one loaded:
         // start from the file and apply only this window's own changes.
         if let Some(mut merged) = fs::read(&self.storage_path)
             .ok()
@@ -501,7 +501,7 @@ fn csv_escape(value: &str) -> String {
 pub fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
-pub fn local_data_dir() -> PathBuf {
+fn local_data_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("LOCALAPPDATA") {
         return PathBuf::from(path);
     }
@@ -520,6 +520,29 @@ pub fn local_data_dir() -> PathBuf {
                     .join(".local")
                     .join("share")
             })
+    }
+}
+
+/// The app's own folder in the local application data: settings, the review
+/// index, keyword lists, the photo store and map tiles.
+pub fn app_data_dir() -> PathBuf {
+    static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FOLDER.get_or_init(|| data_folder_in(&local_data_dir())).clone()
+}
+
+/// "Photo Desk" in `base`. The app was called "Photo viewer" before, and its
+/// folder had that name: when only that one is there it is renamed, once. If
+/// the rename fails (an old window still has a file open), the old folder is
+/// used as it is and the rename is tried again at the next start.
+fn data_folder_in(base: &Path) -> PathBuf {
+    let folder = base.join("Photo Desk");
+    let old = base.join("Photo viewer");
+    if folder.exists() || !old.is_dir() {
+        return folder;
+    }
+    match fs::rename(&old, &folder) {
+        Ok(()) => folder,
+        Err(_) => old,
     }
 }
 
@@ -606,9 +629,28 @@ fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     fn temporary() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("photo-viewer-library-{}", unique_suffix()));
+        let dir = std::env::temp_dir().join(format!("photo-desk-library-{}", unique_suffix()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+    #[test]
+    fn the_folder_of_the_old_name_is_taken_over_once() {
+        let base = temporary();
+        // A new installation: nothing to take over.
+        assert_eq!(data_folder_in(&base), base.join("Photo Desk"));
+        assert!(!base.join("Photo Desk").exists(), "made only when something is saved");
+        // Only the old folder: it becomes the new one, with what it holds.
+        fs::create_dir_all(base.join("Photo viewer").join("store")).unwrap();
+        fs::write(base.join("Photo viewer").join("settings.json"), b"{}").unwrap();
+        assert_eq!(data_folder_in(&base), base.join("Photo Desk"));
+        assert!(!base.join("Photo viewer").exists());
+        assert_eq!(fs::read(base.join("Photo Desk").join("settings.json")).unwrap(), b"{}");
+        assert!(base.join("Photo Desk").join("store").is_dir());
+        // Both there (an old build ran again): the new one wins, the old one is left alone.
+        fs::create_dir_all(base.join("Photo viewer")).unwrap();
+        assert_eq!(data_folder_in(&base), base.join("Photo Desk"));
+        assert!(base.join("Photo viewer").is_dir());
+        let _ = fs::remove_dir_all(&base);
     }
     #[test]
     fn discovery_is_natural_and_non_recursive_by_default() {

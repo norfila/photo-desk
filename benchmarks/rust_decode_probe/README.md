@@ -1,4 +1,4 @@
-This small development executable exercises the same Rust decoder used by Photo viewer. It does not load the GUI or start Python. `verify.py` is an optional development check that generates fixtures and compares decoded pixels against Pillow/LCMS; it is not shipped or used by the viewer.
+This small development executable exercises the same Rust decoder used by Photo Desk. It does not load the GUI or start Python. `verify.py` is an optional development check that generates fixtures and compares decoded pixels against Pillow/LCMS; it is not shipped or used by the viewer.
 
 From the workspace root, use the repository's Rust toolchain environment and run:
 
