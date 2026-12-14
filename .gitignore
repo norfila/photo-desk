@@ -7,9 +7,6 @@ dist/
 tests/local-fixtures/
 .benchmark-fixtures/
 .benchmark-toolchains/
-benchmarks/native_compare/bin/
-benchmarks/native_compare/cpp/*.exe
-benchmarks/native_compare/rust/target/
 artifacts/
 # Cargo output when built without the scripts' --target-dir.
 target/
@@ -18,7 +15,6 @@ pytest-cache-files-*/
 /Photo Desk.lnk
 # The shortcut from before the app was renamed.
 /Photo viewer.lnk
-benchmarks/native_compare/cpp/*.pdb
 # Benchmark output; contains this machine's absolute paths.
 /benchmark-results.json
 

@@ -817,8 +817,7 @@ decoder buffers require additional memory.
 
 The interface, scheduling, filtering, persistence, and rendering are Rust code.
 Windows Imaging Component, LibRaw, libheif, and Rust image decoders perform the image
-work. The language-comparison benchmarks measure small decoder programs and
-are not end-to-end timings for this viewer.
+work.
 
 A useful preview in under a second remains a target, not a guarantee for arbitrary
 files or hardware. Large PNG/TIFF, progressive JPEG, full RAW development, unusual

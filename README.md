@@ -94,7 +94,6 @@ over the folder `%LOCALAPPDATA%\Photo viewer` with everything in it.
 
 - `rust-viewer/`: the application (Rust, egui), with its texts in `lang/`
 - `scripts/`: build, packaging and map-data scripts
-- `benchmarks/`: decoder comparisons between languages
 
 ## Third-party components
 
