@@ -1,0 +1,45 @@
+# Changelog
+
+What changes from one version of Photo Desk to the next. Versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [2.0.0] - 2026-12-14
+
+The first published release: a native Windows app in Rust that replaces the
+earlier Python version, now under the name Photo Desk.
+
+### Added
+
+- Culling as in Lightroom Classic: 0–5 stars, pick and reject flags, the same
+  keys. Ratings and flags are saved as XMP in the file or in a sidecar that
+  Lightroom reads; image data is never changed.
+- Folder tree, thumbnail grid and filmstrip. Camera JPEGs show their built-in
+  preview at once, and a folder seen before opens with its thumbnails ready.
+- Camera RAW, HEIC/HEIF, JPEG 2000, PSD, PCX, QOI and every format a Windows
+  imaging codec provides.
+- Filters on any metadata field, with a search bar that suggests fields and
+  values, and saved presets.
+- Compare view with linked zoom.
+- Statistics: charts for cameras, lenses, focal length (also as 35 mm
+  equivalent), exposure and time, with your own groups and steps, and grids of
+  years, weeks and days.
+- Keywords in a tree you regroup by dragging, stored where Lightroom and
+  digiKam read them.
+- A map that works offline; street and satellite maps only after you switch
+  them on. The route between the photos shows which way it runs.
+- A location editor in a window of its own: place photos by dragging or by
+  pasting coordinates. Nothing is written to the files before you press Apply.
+- Positions from nearby photos: a photo without a position can take the one
+  of a photo from the same camera taken a few minutes earlier or later, shown
+  with the photo it comes from.
+- Information panel with histogram or color wheel, an info overlay on **I**,
+  light and dark mode, English and German, editable keyboard shortcuts.
+
+### Changed
+
+- The app was called Photo viewer. At its first start Photo Desk takes over
+  the folder `%LOCALAPPDATA%\Photo viewer` with your settings, the review
+  index and the photo store. If double-click opening in Explorer was set up
+  for the old program, it is moved to Photo Desk on that start too.
+
+[2.0.0]: https://github.com/norfila/photo-desk/releases/tag/v2.0.0
