@@ -90,6 +90,10 @@ build details, including a plain `cargo build`, are in the
 Photo Desk was called Photo viewer before version 2.0.0. At its first start it takes
 over the folder `%LOCALAPPDATA%\Photo viewer` with everything in it.
 
+Photo Desk has no accounts, analytics or update check; it goes online only for
+map tiles, when street or satellite view is switched on. Details are in the
+[privacy policy](https://norfila.com/apps/photo-desk/privacy/).
+
 ## Project structure
 
 - `rust-viewer/`: the application (Rust, egui), with its texts in `lang/`
