@@ -2,7 +2,7 @@
 //! street map, or EOX's Sentinel-2 cloudless satellite images. Following
 //! the providers' tile policies: an honest User-Agent, only the tiles in
 //! view (no bulk or ahead-of-time downloads), two connections at most, and a
-//! disk cache reused for 30 days.
+//! disk cache kept for 30 days.
 //!
 //! Downloads use Windows' own internet functions (WinINet), so the system's
 //! proxy settings apply and no extra HTTP library is needed.
@@ -164,8 +164,51 @@ fn next(shared: &Shared) -> Option<TileKey> {
     }
 }
 
+/// The disk cache of the online map, beside the app's other data.
+pub fn cache_dir() -> PathBuf {
+    crate::library::app_data_dir().join("map-tiles")
+}
+
+/// Deletes cached tiles older than `MAX_AGE`, and the folders that leaves
+/// empty: the map keeps the places looked at for 30 days, no longer. The
+/// store's upkeep calls it, so it runs only for the real app. Returns how
+/// many tiles went. A tile written meanwhile is new and stays; one read
+/// while it goes is downloaded again.
+pub fn forget_old(cache: &std::path::Path) -> usize {
+    forget_older_than(cache, MAX_AGE, SystemTime::now())
+}
+fn forget_older_than(dir: &std::path::Path, age: Duration, now: SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            removed += forget_older_than(&path, age, now);
+            // Fails, as it should, while the folder still holds a tile.
+            let _ = std::fs::remove_dir(&path);
+        } else if kind.is_file() {
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|time| now.duration_since(time).ok())
+                .is_some_and(|tile_age| tile_age >= age);
+            if old && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 /// From the disk cache while it is fresh; otherwise downloaded and cached.
-/// A stale cached tile still serves when the download fails (offline).
+/// A stale cached tile still serves when the download fails (offline),
+/// until `forget_old` deletes it.
 fn load(cache: &std::path::Path, key: TileKey) -> Result<image::RgbaImage, String> {
     let file = key.file(cache);
     let cached = std::fs::read(&file).ok();
@@ -296,6 +339,35 @@ mod tests {
         std::fs::write(&file, png).unwrap();
         let tile = load(&root, key).unwrap();
         assert_eq!(tile.get_pixel(0, 0).0, [1, 2, 3, 255]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tiles_older_than_30_days_are_forgotten_with_their_empty_folders() {
+        let root = std::env::temp_dir().join(format!("photo-desk-tiles-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tile = |level: u8, x: u32, days: u64| {
+            let file = TileKey { source: TileSource::Streets, level, x, y: 1 }.file(&root);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"tile").unwrap();
+            let written = SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(written).unwrap();
+            file
+        };
+        let old = tile(3, 1, 31);
+        let old_beside_new = tile(4, 2, 40);
+        let new = tile(4, 2 + 1, 2);
+        let recent = tile(5, 1, 29);
+
+        assert_eq!(forget_old(&root), 2);
+        assert!(!old.exists() && !old_beside_new.exists());
+        assert!(new.exists() && recent.exists());
+        // The old tile's folders went with it; folders still holding a tile stayed.
+        assert!(!root.join("3").exists());
+        assert!(root.join("4").exists() && root.join("5").exists());
+        // Nothing to do, or no cache at all, is not an error.
+        assert_eq!(forget_old(&root), 0);
+        assert_eq!(forget_old(&root.join("missing")), 0);
         let _ = std::fs::remove_dir_all(root);
     }
 }

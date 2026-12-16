@@ -3,6 +3,13 @@
 What changes from one version of Photo Desk to the next. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Online map tiles are deleted after 30 days, as the map's note says;
+  before, they stayed until the folder was deleted.
+
 ## [2.0.0] - 2026-12-14
 
 The first published release: a native Windows app in Rust that replaces the

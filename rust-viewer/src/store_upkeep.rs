@@ -73,6 +73,7 @@ impl Upkeep {
                     Chore::Trim { roots, open } => {
                         let in_tree = |folder: &Path| crate::persistence::in_roots(&roots, folder);
                         let trimmed = store_keeper::trim(&store, store_keeper::LIMIT, &in_tree, &open);
+                        crate::tiles::forget_old(&crate::tiles::cache_dir());
                         Finished::Counted { bytes: trimmed.bytes, room: !trimmed.full && trimmed.bytes < store_keeper::PREPARE_UP_TO }
                     }
                     Chore::Count => {

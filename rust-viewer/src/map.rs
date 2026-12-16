@@ -1399,7 +1399,7 @@ impl PhotoApp {
         let map = &mut self.map;
         if map.tiles.is_none() {
             let repaint = ctx.clone();
-            let cache = library::app_data_dir().join("map-tiles");
+            let cache = crate::tiles::cache_dir();
             map.tiles = Some(TileLoader::new(cache, move || repaint.request_repaint()));
         }
         map.tile_frame += 1;
