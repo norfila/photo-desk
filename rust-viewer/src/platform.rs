@@ -1009,6 +1009,9 @@ pub fn open_default_apps() -> Result<(), String> {
         let result = ShellExecuteW(
             None,
             w!("open"),
+            // `REGISTERED_NAME`, the key from before the rename. Windows shows
+            // ApplicationName ("Photo Desk"); renaming the key would cut off
+            // existing registrations and default-app choices.
             w!("ms-settings:defaultapps?registeredAppUser=Photo%20viewer"),
             None,
             None,
