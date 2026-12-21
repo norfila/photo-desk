@@ -21,7 +21,7 @@ desktop.ini
 .env.*
 !.env.example
 
-# Private working folder: backlog, plans, notes. Never published.
+# Temporary working files.
 .local/
 
 # Claude Code, local only
