@@ -28,3 +28,14 @@ pub use files::{copy_file, move_file, save, sync};
 pub use system::*;
 #[cfg(not(windows))]
 pub use unix::{counter, counter_frequency, open_alone};
+
+/// The folder with the app's other files, its texts and licences: the one the
+/// program is in, and in a Mac app the one macOS has for them.
+pub fn resources() -> Option<std::path::PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let folder = program.parent()?;
+    if cfg!(target_os = "macos") && folder.ends_with("Contents/MacOS") {
+        return Some(folder.parent()?.join("Resources"));
+    }
+    Some(folder.to_path_buf())
+}

@@ -3289,9 +3289,8 @@ impl PhotoApp {
     }
     /// The licences of the parts the app is built from, in Explorer.
     fn open_licenses(&mut self) {
-        let folder = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("licenses")))
+        let folder = platform::resources()
+            .map(|resources| resources.join("licenses"))
             .filter(|dir| dir.is_dir());
         match folder {
             Some(folder) => {
@@ -3428,7 +3427,7 @@ impl PhotoApp {
                                 let key = shortcuts::key_label;
                                 [
                                     (key(Key::Enter), "help.search_enter"),
-                                    (format!("{}+{}", t("key.alt"), key(Key::Enter)), "help.search_exclude"),
+                                    (format!("{}{}{}", t("key.alt"), shortcuts::BETWEEN_KEYS, key(Key::Enter)), "help.search_exclude"),
                                     (format!("{} / {}", key(Key::ArrowLeft), key(Key::ArrowRight)), "help.search_walk"),
                                     (format!("{} / {}", key(Key::Backspace), key(Key::Delete)), "help.search_remove"),
                                     (key(Key::Space), "help.search_pause"),

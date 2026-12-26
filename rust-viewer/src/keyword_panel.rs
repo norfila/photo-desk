@@ -999,7 +999,7 @@ impl PhotoApp {
         // box's own undo.
         if entry.has_focus()
             && self.kw.entry.is_empty()
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Z))
+            && ui.input_mut(|input| input.consume_key(crate::shortcuts::CTRL, egui::Key::Z))
         {
             ask = Some(Ask::Undo);
         }

@@ -4,7 +4,8 @@
 //!
 //! Files use a small subset of TOML: `[section]` headers, `key = "text"`
 //! lines, and `#` comments. Placeholders are written `{name}`; counted texts
-//! have a `.one` and an `.other` form.
+//! have a `.one` and an `.other` form. Where another system has another word,
+//! `key-macos` or `key-linux` says it, and replaces `key` there.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,9 +21,35 @@ fn english() -> &'static Table {
 }
 static ACTIVE: RwLock<Option<&'static Table>> = RwLock::new(None);
 
+/// The endings of keys whose text is only for one system.
+const SYSTEMS: [&str; 2] = ["-macos", "-linux"];
+const THIS_SYSTEM: Option<&str> = if cfg!(target_os = "macos") {
+    Some(SYSTEMS[0])
+} else if cfg!(target_os = "linux") {
+    Some(SYSTEMS[1])
+} else {
+    None
+};
+
+/// The texts of a language file, as this system has them.
+pub fn parse(source: &str) -> Table {
+    for_system(lines(source), THIS_SYSTEM)
+}
+fn for_system(mut table: Table, system: Option<&str>) -> Table {
+    for ending in SYSTEMS {
+        let keys: Vec<String> = table.keys().filter(|key| key.ends_with(ending)).cloned().collect();
+        for key in keys {
+            let text = table.remove(&key);
+            if let (true, Some(general), Some(text)) = (system == Some(ending), key.strip_suffix(ending), text) {
+                table.insert(general.to_owned(), text);
+            }
+        }
+    }
+    table
+}
 /// Read `key = "text"` lines. Texts live for the rest of the program, so
 /// lookups can hand out plain `&'static str`.
-pub fn parse(source: &str) -> Table {
+fn lines(source: &str) -> Table {
     let mut table = Table::new();
     let mut section = String::new();
     for line in source.lines() {
@@ -236,11 +263,10 @@ pub fn number_example(choice: &str) -> String {
     }
 }
 
-/// Where language files are looked for: `lang` beside the program.
+/// Where language files are looked for: `lang` beside the program, and on a
+/// Mac among the app's resources.
 pub fn directory() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("lang")))
+    Some(crate::platform::resources()?.join("lang"))
 }
 fn valid_code(code: &str) -> bool {
     !code.is_empty() && code.len() <= 16 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -336,6 +362,37 @@ mod tests {
         assert_eq!(date_with(chosen_date("YYYY-MM-DD").unwrap(), "2026-11-12"), "2026-11-12");
     }
 
+    #[test]
+    fn a_text_for_one_system_replaces_the_general_one_only_there() {
+        let source = "[menu]\nexplorer = \"Explorer\"\nexplorer-macos = \"Finder\"\nexplorer-linux = \"Folder\"\nkeys = \"Ctrl\"\nkeys-macos = \"⌘\"\n";
+        for (system, explorer, keys) in [(None, "Explorer", "Ctrl"), (Some("-macos"), "Finder", "⌘"), (Some("-linux"), "Folder", "Ctrl")] {
+            let table = for_system(lines(source), system);
+            assert_eq!((table["menu.explorer"], table["menu.keys"], table.len()), (explorer, keys, 2), "{system:?}");
+        }
+    }
+
+    /// No text of another system is left where it would be wrong. The two
+    /// names in the list belong to a field of a photo, which is what it is on
+    /// every system.
+    #[test]
+    fn no_system_shows_the_words_of_another() {
+        let windows_only = ["preferences.windows", "preferences.windows_hint", "preferences.windows_setup", "error.default_apps"];
+        let about_a_field = ["tiff_iptc", "exif_keywords"];
+        for source in [ENGLISH, include_str!("../lang/de.toml")] {
+            for (system, foreign) in [
+                (None, &["Finder", "macOS", "⌘", "Linux"][..]),
+                (Some("-macos"), &["Windows", "Explorer", "Ctrl", "Strg", ".dll", ".exe", "Linux", "press Enter", "then Enter", "; Enter", "PageUp", "Bild auf"]),
+                (Some("-linux"), &["Windows", "Explorer", "Finder", "macOS", "⌘", ".dll", ".exe"]),
+            ] {
+                for (key, text) in for_system(lines(source), system) {
+                    let expected = windows_only.contains(&key.as_str()) || about_a_field.iter().any(|field| key.ends_with(field));
+                    let word = foreign.iter().find(|word| text.contains(**word));
+                    assert!(expected || word.is_none(), "{system:?}: {key} says {text}");
+                }
+            }
+        }
+    }
+
     /// Every language file beside the English one uses known keys and keeps
     /// the placeholders of the text it translates.
     #[test]
@@ -350,20 +407,21 @@ mod tests {
             names
         };
         for (code, source) in [("de", include_str!("../lang/de.toml"))] {
-            let table = parse(source);
+            // As written, with the texts for every system.
+            let (table, english) = (lines(source), lines(ENGLISH));
             assert!(table.contains_key("language.name"), "{code} names itself");
             for (key, text) in &table {
-                let english = english().get(key).unwrap_or_else(|| panic!("{code}: unknown key {key}"));
+                let english = english.get(key).unwrap_or_else(|| panic!("{code}: unknown key {key}"));
                 assert_eq!(placeholders(text), placeholders(english), "{code}: {key}");
             }
             // The languages shipped with the program are complete.
-            for key in english().keys() {
+            for key in english.keys() {
                 assert!(table.contains_key(key), "{code}: {key} is not translated");
             }
             for list in ["calendar.months", "calendar.weekdays"] {
                 assert_eq!(
                     table[list].split_whitespace().count(),
-                    english()[list].split_whitespace().count(),
+                    english[list].split_whitespace().count(),
                     "{code}: {list}"
                 );
             }
@@ -385,7 +443,13 @@ mod tests {
             include_str!("metadata.rs"),
             include_str!("library.rs"),
             include_str!("platform.rs"),
+            include_str!("platform/files.rs"),
+            include_str!("platform/linux.rs"),
+            include_str!("platform/macos.rs"),
+            include_str!("platform/unix.rs"),
+            include_str!("platform/windows.rs"),
             include_str!("decode.rs"),
+            include_str!("decode/heif.rs"),
             include_str!("decode/raw.rs"),
             include_str!("compare.rs"),
             include_str!("stats.rs"),
