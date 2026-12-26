@@ -48,7 +48,8 @@ needs an AV1 codec there.
 ## Install
 
 From the [latest release](https://github.com/norfila/photo-desk/releases/latest).
-There is no automatic updater.
+There is no automatic updater. Version 2.0.0 is for Windows only; the downloads for
+macOS and Linux come with a later version.
 
 **Windows** (10 and 11, 64-bit):
 
@@ -59,7 +60,7 @@ There is no automatic updater.
 3. To open photos by double-click in Explorer, use **File → Preferences… → System →
    Set up double-click opening…**.
 
-**macOS** (13 or newer, Apple silicon and Intel), from version 2.1.0 on:
+**macOS** (13 or newer, Apple silicon and Intel):
 
 1. Open the `.dmg` and drag Photo Desk into the Applications folder.
 2. Start it. macOS blocks the first start, because the app is not registered with
@@ -73,12 +74,12 @@ The menus are in the menu bar at the top of the screen; on Windows and Linux the
 in the window. It was tried on macOS 27 with Apple silicon, but not on an Intel Mac or
 an older macOS.
 
-**Linux** (Ubuntu 24.04, Debian 13 or newer), from version 2.1.0 on:
+**Linux** (Ubuntu 24.04, Debian 13 or newer):
 
 - `-linux-x64.deb` is for most computers, `-linux-arm64.deb` for those with an ARM
   processor.
 - Install it from the folder it is in, for example:
-  `sudo apt install ./photo-desk-2.1.0-linux-x64.deb`
+  `sudo apt install ./photo-desk-<version>-linux-x64.deb`
 
 It has not been tried on a Linux desktop yet.
 
