@@ -742,7 +742,7 @@ impl PhotoApp {
             ui.set_min_width(220.);
             let targets = if editor.menu_targets.is_empty() { vec![path.to_path_buf()] } else { editor.menu_targets.clone() };
             if let Some(clicked) = targets.iter().find(|photo| photo.as_path() == path).or(targets.first()) {
-                events.ask = self.coordinates_menu(ui, clicked, &targets).or(events.ask.take());
+                events.ask = self.coordinates_menu(&mut menus::Menu::Drawn(ui), clicked, &targets).or(events.ask.take());
             }
         });
     }

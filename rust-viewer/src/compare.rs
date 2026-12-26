@@ -509,7 +509,7 @@ impl PhotoApp {
             }
             response.context_menu(|ui| {
                 ui.set_min_width(250.);
-                self.shown_photo_menu(ui)
+                self.shown_photo_menu(&mut menus::Menu::Drawn(ui))
             });
             let path = match side {
                 Side::Select => self.current.clone(),

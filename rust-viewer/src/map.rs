@@ -1233,7 +1233,7 @@ impl PhotoApp {
                     }
                     ui.separator();
                 }
-                if let Some(ask) = self.coordinates_menu(ui, clicked, &photos) {
+                if let Some(ask) = self.coordinates_menu(&mut menus::Menu::Drawn(ui), clicked, &photos) {
                     self.coordinates_asked(ask, &photos);
                 }
             } else {

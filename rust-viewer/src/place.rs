@@ -397,36 +397,28 @@ impl PhotoApp {
     /// Copy, Paste and Remove coordinates in a photo's right-click menu, and
     /// positions proposed from nearby photos.
     /// `clicked` is the photo under the pointer; `targets` go along.
-    pub(super) fn coordinates_menu(&self, ui: &mut egui::Ui, clicked: &Path, targets: &[PathBuf]) -> Option<Ask> {
+    pub(super) fn coordinates_menu(&self, menu: &mut menus::Menu, clicked: &Path, targets: &[PathBuf]) -> Option<Ask> {
         let mut ask = None;
         let has = self.position_of(clicked).is_some();
         let any = targets.iter().any(|path| self.position_of(path).is_some());
         let writable = self.place_blocked(targets) == Blocked::No;
-        ui.add_enabled_ui(has, |ui| {
-            if self.menu_line(ui, Mark::Icon(IslandIcon::Copy), t("position.copy"), None, true, None) {
-                ask = Some(Ask::Copy);
-            }
-        });
-        ui.add_enabled_ui(writable, |ui| {
-            if self.menu_line(ui, Mark::Icon(IslandIcon::Paste), t("position.paste"), None, true, None) {
-                ask = Some(Ask::Paste);
-            }
-        });
-        ui.add_enabled_ui(writable && any, |ui| {
-            if self.menu_line(ui, Mark::Icon(IslandIcon::Trash), t("position.remove"), None, true, None) {
-                ask = Some(Ask::Remove);
-            }
-        });
-        ui.separator();
+        if menu.entry(self, Mark::Icon(IslandIcon::Copy), t("position.copy"), None, has, None) {
+            ask = Some(Ask::Copy);
+        }
+        if menu.entry(self, Mark::Icon(IslandIcon::Paste), t("position.paste"), None, writable, None) {
+            ask = Some(Ask::Paste);
+        }
+        if menu.entry(self, Mark::Icon(IslandIcon::Trash), t("position.remove"), None, writable && any, None) {
+            ask = Some(Ask::Remove);
+        }
+        menu.line();
         let limit = lang::count(self.settings.preferences.nearby_minutes as usize);
         // Photos that all have a position leave nothing to propose.
         let open = targets.iter().any(|path| self.position_of(path).is_none());
-        ui.add_enabled_ui(writable && open, |ui| {
-            let hint = tf("nearby.propose_hint", &[("minutes", &limit)]);
-            if self.menu_line(ui, Mark::Icon(IslandIcon::MapPin), t("nearby.propose_menu"), None, true, Some(&hint)) {
-                ask = Some(Ask::Propose);
-            }
-        });
+        let hint = tf("nearby.propose_hint", &[("minutes", &limit)]);
+        if menu.entry(self, Mark::Icon(IslandIcon::MapPin), t("nearby.propose_menu"), None, writable && open, Some(&hint)) {
+            ask = Some(Ask::Propose);
+        }
         ask
     }
     /// Do what a menu entry asked for. Copy takes the shown photo's
