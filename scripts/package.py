@@ -16,8 +16,9 @@ what is missing. LibRaw is built first if it is not there (scripts/build-codecs.
 only. To macOS it is another app, and it keeps its settings in FOLDER/settings,
 so it touches nothing of an installed Photo Desk.
 
-Needs Rust and a C compiler (Xcode's command line tools, or build-essential). A
-Mac needs both of Rust's parts: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+Needs Rust and a C and C++ compiler: Xcode's command line tools on a Mac, on Linux
+build-essential, zlib1g-dev and curl. A Mac needs both of Rust's parts:
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 """
 import argparse
 import hashlib

@@ -17,8 +17,8 @@ the license texts beside it. Only the functions of LibRaw's C interface can be
 seen from outside, so the JPEG functions inside never meet those of another
 library in the same program.
 
-Needs a C and C++ compiler (Xcode's command line tools, or build-essential) and
-on Linux zlib1g-dev. The compilers can be named with CC and CXX.
+Needs a C and C++ compiler (Xcode's command line tools, or build-essential), curl
+for the download, and on Linux zlib1g-dev. The compilers can be named with CC and CXX.
 """
 import argparse
 import concurrent.futures

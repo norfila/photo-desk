@@ -551,8 +551,8 @@ fn local_data_dir() -> PathBuf {
 
 /// The app's own folder in the local application data: settings, the review
 /// index, keyword lists, the photo store and map tiles. The variable
-/// `PHOTO_DESK_DATA_DIR` names another one, so that a trial has settings and
-/// a window of its own.
+/// `PHOTO_DESK_DATA_DIR` names another one, so that a trial has settings of
+/// its own, and on macOS and Linux a window of its own.
 pub fn app_data_dir() -> PathBuf {
     static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     let own = || std::env::var_os("PHOTO_DESK_DATA_DIR").filter(|path| !path.is_empty()).map(PathBuf::from);

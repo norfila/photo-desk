@@ -107,6 +107,7 @@ impl Measurement {
     fn finish(&mut self, ctx: &egui::Context, error: Option<&str>) {
         let first = self.first_image.as_ref();
         let refined = self.refined.as_ref();
+        let clock = if cfg!(windows) { "Windows QPC" } else { "System clock" };
         let record = serde_json::json!({
             "ok": error.is_none() && self.frequency > 0,
             "error": error,
@@ -120,7 +121,7 @@ impl Measurement {
             "display_size": refined.or(first).map(|(_, snapshot)| snapshot.display_size),
             "format": refined.or(first).map(|(_, snapshot)| &snapshot.format),
             "decode_ms": refined.or(first).map(|(_, snapshot)| snapshot.decode_ms),
-            "method": "Windows QPC; eframe framebuffer screenshot-completion event; includes readback/event-loop delay"
+            "method": format!("{clock}; eframe framebuffer screenshot-completion event; includes readback/event-loop delay")
         });
         if let Some(parent) = self.output.parent() {
             let _ = std::fs::create_dir_all(parent);
