@@ -8,7 +8,7 @@ use crate::transfer::{self, Mode};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, UNIX_EPOCH};
 
 /// A folder of its own for one test, deleted at the end.
 struct Folder(PathBuf);
@@ -307,6 +307,26 @@ fn copying_keeps_dates_rights_and_tags_and_replaces_nothing() {
     assert_eq!((around(&moved), fs::metadata(&moved).unwrap().ino(), from.exists()), (before, number, false));
 }
 
+/// A disk may put in dates of its own when the contents arrive there.
+#[test]
+fn a_copy_has_its_dates_also_where_a_disk_puts_in_others() {
+    let folder = Folder::new("dates");
+    let (photo, to) = (folder.join("a.jpg"), folder.join("b.jpg"));
+    picture(&photo);
+    decorate(&photo);
+    let modified = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+    let mut copy = copied(&photo, &to, |file| {
+        let times = fs::FileTimes::new().set_modified(SystemTime::now());
+        #[cfg(target_os = "macos")]
+        let times = std::os::macos::fs::FileTimesExt::set_created(times, SystemTime::now());
+        file.set_times(times)
+    })
+    .unwrap();
+    assert_ne!(modified(&copy.path), past());
+    copy.become_new(&to).unwrap();
+    assert_eq!((modified(&to), around(&to)), (past(), around(&photo)));
+}
+
 #[test]
 fn a_protected_photo_is_copied_with_its_protection() {
     let folder = Folder::new("copy-protected");
@@ -426,6 +446,32 @@ fn a_child_that_may_write_little() {
     assert_eq!((names(&folder), names(&folder.join("to"))), (vec!["a.jpg".into(), "large.jpg".into(), "to".into()], vec![]));
 }
 
+/// How far the date of a copy is from its original's after each step, for the
+/// message of a test that finds another one.
+fn date_after_each_step(from: &Path, to: &Path) -> String {
+    let (photo, to) = (&from.join("steps.jpg"), &to.join("steps.jpg"));
+    picture(photo);
+    decorate(photo);
+    let steps = std::cell::RefCell::new(Vec::new());
+    let look = |data: io::Result<Metadata>| {
+        let step = ["dates given", "on the disk", "named", "looked at again"][steps.borrow().len()];
+        let off = data.unwrap().modified().unwrap().duration_since(past()).unwrap_or_else(|error| error.duration());
+        steps.borrow_mut().push(format!("{step}: {off:?}"));
+    };
+    let mut copy = copied(photo, to, |file| {
+        look(file.metadata());
+        sync(file)?;
+        look(file.metadata());
+        Ok(())
+    })
+    .unwrap();
+    let original = copy.original.take().unwrap();
+    copy.become_new(to).unwrap();
+    look(fs::metadata(to));
+    keep_dates(to, &original);
+    look(fs::metadata(to));
+    steps.take().join(", ")
+}
 /// To another disk: the original goes only when the copy is there, whole and
 /// the same.
 fn moves_to_another_disk(from: &Path, to: &Path, coarse: bool) {
@@ -438,7 +484,7 @@ fn moves_to_another_disk(from: &Path, to: &Path, coarse: bool) {
         assert_eq!(fs::read(path).unwrap(), bytes, "{what}");
         let (data, now) = (fs::metadata(path).unwrap(), around(path));
         let off = data.modified().unwrap().duration_since(past()).unwrap_or_else(|error| error.duration());
-        assert!(off < Duration::from_secs(3), "{what}: the date of the change, {off:?}");
+        assert!(off < Duration::from_secs(3), "{what}: the date of the change, {off:?}; step by step: {}", date_after_each_step(from, to));
         assert_eq!(now.attributes, before.attributes, "{what}: tags and notes");
         // A disk for every system knows no rights.
         if !coarse {
@@ -509,6 +555,7 @@ fn moves_to_another_disk(from: &Path, to: &Path, coarse: bool) {
     let (raw, sidecar) = (from.join("b.nef"), from.join("b.xmp"));
     fs::write(&raw, vec![9; 300_000]).unwrap();
     rate(&raw, 3).unwrap();
+    decorate(&sidecar);
     let report = transfer::run(Mode::Move, &[photo.clone(), raw.clone()], to);
     assert_eq!((report.done.len(), report.failed.len(), report.skipped.len()), (2, 0, 0), "{report:?}");
     assert!(!photo.exists() && !raw.exists() && !sidecar.exists());
@@ -519,10 +566,17 @@ fn moves_to_another_disk(from: &Path, to: &Path, coarse: bool) {
     fs::write(&photo, b"a new one").unwrap();
     assert_eq!(move_file(&photo, &to.join("a.jpg")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
     same(&to.join("a.jpg"), "still the first");
-    // And a rating is saved there as anywhere else.
-    rate(&to.join("a.jpg"), 2).unwrap();
-    assert_eq!(rating(&to.join("a.jpg")), Some(2));
-    assert_eq!(around(&to.join("a.jpg")).attributes, before.attributes);
+    // And a rating is saved there as anywhere else, into the photo or its
+    // sidecar: all the disk knows about the file stays, but for the date of
+    // the change.
+    for (photo, file) in [("a.jpg", "a.jpg"), ("b.nef", "b.xmp")] {
+        let (photo, file, start) = (to.join(photo), to.join(file), SystemTime::now() - Duration::from_secs(3));
+        let before = around(&file);
+        assert!(!before.attributes.is_empty() && fs::metadata(&file).unwrap().modified().unwrap() < start);
+        rate(&photo, 2).unwrap();
+        assert_eq!((rating(&photo), around(&file)), (Some(2), before));
+        assert!(fs::metadata(&file).unwrap().modified().unwrap() > start);
+    }
     let mut left = names(to);
     // Where a disk has no place for tags, a Mac keeps them in files beside
     // the photos, one for each and none too many.
@@ -651,7 +705,10 @@ mod disks {
         picture(&photo);
         set_attribute(&photo, "user.note", b"kept");
         let bytes = fs::read(&photo).unwrap();
-        fs::File::options().append(true).open(&photo).unwrap().set_modified(past()).unwrap();
+        // The contents are on a card long before.
+        let file = fs::File::options().append(true).open(&photo).unwrap();
+        file.sync_all().unwrap();
+        file.set_modified(past()).unwrap();
         move_file(&photo, &there).unwrap();
         assert_eq!(fs::read(&there).unwrap(), bytes);
         assert_eq!(attribute(&there, "user.note".as_ref()).unwrap(), b"kept");

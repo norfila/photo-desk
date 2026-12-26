@@ -15,6 +15,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 /// Writes a photo or its sidecar: the new version of one that `exists`, or a
 /// new one where there is none yet.
@@ -138,7 +139,7 @@ fn give_name(file: &Path, to: &Path, rename: impl Fn(&Path, &Path) -> io::Result
 /// A whole copy of `from` beside where it is to be, with everything that
 /// belongs to it, `on_the_disk` as asked for.
 fn copied(from: &Path, to: &Path, on_the_disk: impl Fn(&File) -> io::Result<()>) -> io::Result<Temporary> {
-    let temporary = Temporary::beside(to);
+    let mut temporary = Temporary::beside(to);
     fs::copy(from, &temporary.path)?;
     // The copy may have the original's protection already, which would keep
     // the rest away from it.
@@ -146,18 +147,7 @@ fn copied(from: &Path, to: &Path, on_the_disk: impl Fn(&File) -> io::Result<()>)
     let data = fs::metadata(from)?;
     carry_over(from, &temporary.path, false)?;
     let file = File::open(&temporary.path)?;
-    let mut times = fs::FileTimes::new();
-    if let Ok(time) = data.modified() {
-        times = times.set_modified(time);
-    }
-    if let Ok(time) = data.accessed() {
-        times = times.set_accessed(time);
-    }
-    #[cfg(target_os = "macos")]
-    if let Ok(time) = data.created() {
-        times = std::os::macos::fs::FileTimesExt::set_created(times, time);
-    }
-    file.set_times(times).or_else(not_kept_there)?;
+    give_dates(&file, &data).or_else(not_kept_there)?;
     // Rights come last, as they may keep the rest away: first what it was
     // given there, then the original's own.
     if let Some(given) = given {
@@ -165,7 +155,43 @@ fn copied(from: &Path, to: &Path, on_the_disk: impl Fn(&File) -> io::Result<()>)
     }
     carry_rights(from, &temporary.path, false).or_else(not_kept_there)?;
     on_the_disk(&file)?;
+    temporary.original = Some(data);
     Ok(temporary)
+}
+fn give_dates(copy: &File, original: &Metadata) -> io::Result<()> {
+    let mut times = fs::FileTimes::new();
+    if let Ok(time) = original.modified() {
+        times = times.set_modified(time);
+    }
+    if let Ok(time) = original.accessed() {
+        times = times.set_accessed(time);
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(time) = original.created() {
+        times = std::os::macos::fs::FileTimesExt::set_created(times, time);
+    }
+    copy.set_times(times)
+}
+/// Whether a copy has the dates of its original, as exactly as a memory card
+/// can store them.
+fn has_dates(copy: &Metadata, original: &Metadata) -> bool {
+    let near = |copy: io::Result<SystemTime>, original: io::Result<SystemTime>| match (copy, original) {
+        (Ok(copy), Ok(original)) => copy.duration_since(original).unwrap_or_else(|earlier| earlier.duration()) <= Duration::from_secs(2),
+        _ => true,
+    };
+    near(copy.modified(), original.modified()) && (cfg!(not(target_os = "macos")) || near(copy.created(), original.created()))
+}
+/// Looks at the dates of a copy that is on the disk and has its name, and
+/// gives them again if they are others. Up to macOS 15 a Mac puts in the
+/// current time while the contents are still on their way to a memory card.
+/// It is a good copy without them as well.
+fn keep_dates(copy: &Path, original: &Metadata) {
+    if fs::metadata(copy).is_ok_and(|now| !has_dates(&now, original)) {
+        let _ = File::open(copy).and_then(|file| {
+            give_dates(&file, original)?;
+            Ok(rustix::fs::fsync(&file)?)
+        });
+    }
 }
 
 /// A file with a hidden name beside the one it is to become. It is deleted,
@@ -173,6 +199,8 @@ fn copied(from: &Path, to: &Path, on_the_disk: impl Fn(&File) -> io::Result<()>)
 struct Temporary {
     path: PathBuf,
     named: bool,
+    /// What it is a copy of.
+    original: Option<Metadata>,
 }
 impl Temporary {
     fn beside(file: &Path) -> Self {
@@ -185,12 +213,15 @@ impl Temporary {
         }
         let number = UNIQUE.fetch_add(1, Ordering::Relaxed);
         let name = format!(".{}.{}-{number}.photo-viewer-tmp", &name[..length], std::process::id());
-        Self { path: file.with_file_name(name), named: false }
+        Self { path: file.with_file_name(name), named: false, original: None }
     }
     /// Takes the name `to`, unless a file has it already.
     fn become_new(&mut self, to: &Path) -> io::Result<()> {
         give_name(&self.path, to, rename_new)?;
         self.named = true;
+        if let Some(original) = &self.original {
+            keep_dates(to, original);
+        }
         Ok(())
     }
 }
