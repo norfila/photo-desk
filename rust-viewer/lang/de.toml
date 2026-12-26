@@ -383,6 +383,7 @@ heif_missing = "HEIC- und AVIF-Fotos brauchen das Paket libheif1 und seine Decod
 read_file = "{path} konnte nicht gelesen werden: {error}"
 # Nur unter macOS und Linux: Windows sagt das selbst, in der eigenen Sprache.
 write_protected = "Die Datei ist schreibgeschützt"
+replace_protected = "Die Datei ist gegen Ersetzen und Löschen geschützt"
 no_permission = "Photo Desk hat dafür keine Berechtigung"
 disk_write_protected = "Der Datenträger ist schreibgeschützt"
 disk_full = "Auf dem Datenträger ist kein Platz mehr"

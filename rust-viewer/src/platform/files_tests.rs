@@ -30,6 +30,15 @@ impl std::ops::Deref for Folder {
 }
 impl Drop for Folder {
     fn drop(&mut self) {
+        // What a test has protected goes level by level.
+        for _ in 0..3 {
+            if fs::remove_dir_all(&self.0).is_ok() || cfg!(not(target_os = "macos")) {
+                return;
+            }
+            for (program, arguments) in [("/usr/bin/chflags", ["-R", "nouchg"]), ("/bin/chmod", ["-R", "-N"]), ("/bin/chmod", ["-R", "u+rwX"])] {
+                let _ = Command::new(program).args(arguments).arg(&self.0).output();
+            }
+        }
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -84,7 +93,7 @@ fn past() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_700_000_000)
 }
 /// Everything about a file besides what is in it.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Around {
     mode: u32,
     group: u32,
@@ -255,7 +264,7 @@ fn a_protected_photo_stays_as_it_is() {
     assert_eq!(fs::metadata(&photo).unwrap().permissions().mode() & 0o777, 0o444);
     fs::set_permissions(&photo, fs::Permissions::from_mode(0o644)).unwrap();
     fs::set_permissions(&*folder, fs::Permissions::from_mode(0o555)).unwrap();
-    unchanged("in a folder nothing can be added to", "error.no_permission");
+    unchanged("in a folder nothing can be added to", "error.replace_protected");
     fs::set_permissions(&*folder, fs::Permissions::from_mode(0o755)).unwrap();
     #[cfg(target_os = "macos")]
     {
@@ -378,6 +387,14 @@ fn a_write_that_fails_in_the_middle_costs_nothing() {
     fs::create_dir_all(folder.join("to")).unwrap();
     let output = this_test("a_child_that_may_write_little", &folder).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    // Nor in folders whose new files are protected as soon as they are there.
+    if cfg!(target_os = "macos") {
+        for part in [folder.join("to"), folder.to_path_buf()] {
+            run("/bin/chmod", &["+a", "everyone deny delete,file_inherit"], &part);
+        }
+        let output = this_test("a_child_that_may_write_little", &folder).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
 }
 #[test]
 fn a_child_that_may_write_little() {
@@ -401,6 +418,9 @@ fn a_child_that_may_write_little() {
     let copied = copy_file(&folder.join("large.jpg"), &folder.join("to/large.jpg"));
     if copied.is_ok() {
         assert_eq!(fs::read(folder.join("to/large.jpg")).unwrap(), fs::read(folder.join("large.jpg")).unwrap());
+        if cfg!(target_os = "macos") {
+            run("/bin/chmod", &["-N"], &folder.join("to/large.jpg"));
+        }
         fs::remove_file(folder.join("to/large.jpg")).unwrap();
     }
     assert_eq!((names(&folder), names(&folder.join("to"))), (vec!["a.jpg".into(), "large.jpg".into(), "to".into()], vec![]));
@@ -467,6 +487,22 @@ fn moves_to_another_disk(from: &Path, to: &Path, coarse: bool) {
         run("/usr/bin/chflags", &["nouchg"], &photo);
         assert_eq!((report.done.len(), report.failed.len()), (0, 1), "{report:?}");
         assert!(photo.exists() && !to.join("a.jpg").exists());
+        // Nor one whose rights say so, which is found out before it is copied.
+        run("/bin/chmod", &["+a", "everyone deny delete,writeattr,writeextattr"], &photo);
+        let error = move_across(&photo, &to.join("a.jpg"), |_| panic!("a copy was made")).unwrap_err();
+        assert_eq!(error.to_string(), crate::lang::t("transfer.original_kept"));
+        // A copy of it takes these rights along, to a disk that knows any.
+        let kept = to.join("kept.jpg");
+        copy_file(&photo, &kept).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), bytes);
+        assert_eq!(around(&kept).attributes, before.attributes);
+        if !coarse {
+            assert_eq!(around(&kept), around(&photo));
+            run("/bin/chmod", &["-N"], &kept);
+        }
+        fs::remove_file(&kept).unwrap();
+        run("/bin/chmod", &["-a", "everyone deny delete,writeattr,writeextattr"], &photo);
+        assert_eq!(around(&photo), before);
     }
 
     // The real thing, with a sidecar.
@@ -648,6 +684,8 @@ mod disks {
             assert_eq!(report.failed[0].1, crate::lang::t("error.disk_full"));
             assert_eq!(fs::metadata(&incoming).unwrap().len(), 2_000_000);
         }
+        run("/bin/chmod", &["+a", "everyone deny delete"], &incoming);
+        assert!(copy_file(&incoming, &full.join("large.jpg")).is_err());
         assert_eq!(names(&full), names_before, "nothing half written");
     }
 }
@@ -677,4 +715,216 @@ fn to_another_disk() {
         assert_eq!((fs::read(other.join("a.jpg")).unwrap(), photo.exists()), (bytes, false));
     }
     let _ = fs::remove_dir_all(other);
+}
+
+/// Files and folders of a Mac can have a list of rights beyond the usual
+/// ones. It can forbid to delete a file, and to the system that is also what
+/// replaces it or gives it another name.
+#[cfg(target_os = "macos")]
+mod lists {
+    use super::*;
+
+    /// A photo's own rights, and those of a folder: nothing in it may be
+    /// deleted, or every new file there gets a list that says so.
+    const KEPT: &str = "everyone deny delete,writeattr,writeextattr,writesecurity,chown";
+    const ADD_ONLY: &str = "everyone deny delete_child";
+    const PASSED_ON: &str = "everyone deny delete,writeattr,writeextattr,file_inherit";
+    const RECEIVED: &str = "0: group:everyone inherited deny delete,writeattr,writeextattr\n";
+
+    fn list(rights: &str, path: &Path) {
+        run("/bin/chmod", &["+a", rights], path);
+    }
+    fn no_list(path: &Path) {
+        run("/bin/chmod", &["-N"], path);
+    }
+    fn rights(path: &Path) -> String {
+        around(path).rights
+    }
+    fn part(folder: &Folder, name: &str, rights: &str) -> PathBuf {
+        let part = folder.join(name);
+        fs::create_dir_all(&part).unwrap();
+        if !rights.is_empty() {
+            list(rights, &part);
+        }
+        part
+    }
+
+    /// The photo stays, the app hears why, and nothing is left beside it, no
+    /// matter how often it is tried.
+    #[test]
+    fn a_photo_that_may_not_be_replaced_stays_as_it_is() {
+        let folder = Folder::new("kept");
+        for (own, rule) in [("", ADD_ONLY), (KEPT, "")] {
+            let part = part(&folder, if own.is_empty() { "folder" } else { "own" }, "");
+            let photo = part.join("a.jpg");
+            picture(&photo);
+            decorate(&photo);
+            for (rights, path) in [(own, &photo), (rule, &part)] {
+                if !rights.is_empty() {
+                    list(rights, path);
+                }
+            }
+            let (bytes, before) = (fs::read(&photo).unwrap(), around(&photo));
+            let used = || fs::metadata(&part).unwrap().modified().unwrap();
+            let used_before = used();
+            for stars in [5, 3] {
+                assert_eq!(rate(&photo, stars), Err(crate::lang::t("error.replace_protected").to_owned()));
+                assert_eq!(used(), used_before, "nothing was written in vain");
+                assert_eq!((fs::read(&photo).unwrap() == bytes, around(&photo)), (true, before.clone()));
+                assert_eq!(names(&part), ["a.jpg"]);
+            }
+            no_list(&part);
+            no_list(&photo);
+            rate(&photo, 5).unwrap();
+            assert_eq!(rating(&photo), Some(5), "and now it can be saved");
+        }
+    }
+
+    /// What a folder gives to new files is not the photo's, and does not keep
+    /// the app from saving. What it forbids for the photo's notes and dates
+    /// does not either.
+    #[test]
+    fn a_photo_older_than_its_folders_rules_can_be_saved() {
+        let folder = Folder::new("older");
+        let photo = folder.join("a.jpg");
+        picture(&photo);
+        decorate(&photo);
+        list("everyone deny writeattr,writeextattr,writesecurity", &photo);
+        list(PASSED_ON, &folder);
+        let before = around(&photo);
+        for stars in [4, 1] {
+            rate(&photo, stars).unwrap();
+            assert_eq!((rating(&photo), around(&photo)), (Some(stars), before.clone()));
+        }
+        assert_eq!(names(&folder), ["a.jpg"]);
+    }
+
+    /// New files find their name there, and are protected like any other.
+    #[test]
+    fn a_protected_folder_takes_new_files() {
+        for (rule, received) in [(ADD_ONLY, ""), (PASSED_ON, RECEIVED)] {
+            let folder = Folder::new("new");
+            let part = part(&folder, "part", rule);
+            let (photo, sidecar, export) = (part.join("a.nef"), part.join("a.xmp"), part.join("list.csv"));
+            fs::write(&photo, b"raw").unwrap();
+            rate(&photo, 4).unwrap();
+            crate::library::atomic_write(&export, b"first").unwrap();
+            for made in [&sidecar, &export] {
+                assert_eq!(rights(made), received, "{made:?}");
+            }
+            // From now on they may not be replaced.
+            assert_eq!(rate(&photo, 2), Err(crate::lang::t("error.replace_protected").to_owned()));
+            assert!(crate::library::atomic_write(&export, b"second").is_err());
+            assert_eq!((rating(&photo), fs::read(&export).unwrap()), (Some(4), b"first".to_vec()));
+            assert_eq!(names(&part), ["a.nef", "a.xmp", "list.csv"]);
+        }
+    }
+
+    /// A copy has the photo's own rights, and those its new folder gives.
+    #[test]
+    fn a_photo_that_may_not_be_deleted_is_copied_with_its_rights() {
+        let folder = Folder::new("copy-kept");
+        let from = folder.join("a.jpg");
+        picture(&from);
+        decorate(&from);
+        let modified = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+        // As it is, then with a list of its own, then locked in the Finder too.
+        for (round, own) in ["", KEPT, KEPT].into_iter().enumerate() {
+            if round == 1 {
+                list(own, &from);
+            } else if round == 2 {
+                run("/usr/bin/chflags", &["uchg"], &from);
+            }
+            let before = around(&from);
+            for (name, rule, received) in [("plain", "", ""), ("add-only", ADD_ONLY, ""), ("passed-on", PASSED_ON, RECEIVED)] {
+                let part = part(&folder, &format!("{name}-{round}"), rule);
+                let to = part.join("a.jpg");
+                copy_file(&from, &to).unwrap_or_else(|error| panic!("{name}, {round}: {error}"));
+                assert_eq!(fs::read(&from).unwrap(), fs::read(&to).unwrap());
+                // The folder's part comes last, so it has another number there.
+                let received = received.replacen('0', &before.rights.lines().count().to_string(), 1);
+                let expected = Around { rights: before.rights.clone() + &received, ..before.clone() };
+                assert_eq!((around(&to), modified(&to)), (expected, past()), "{name}, {round}");
+                let locked = std::os::macos::fs::MetadataExt::st_flags(&fs::metadata(&to).unwrap()) & 2 != 0;
+                assert_eq!(locked, round == 2);
+                // A second one is refused, and leaves no trace either.
+                assert_eq!(copy_file(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(names(&part), ["a.jpg"], "{name}, {round}");
+            }
+            assert_eq!(around(&from), before, "the original stays as it is");
+        }
+    }
+
+    /// A list can even forbid to read it. Then nobody knows what would have to
+    /// be kept, so nothing is changed or made, and nothing is left.
+    #[test]
+    fn rights_that_cannot_be_read_leave_everything_as_it_is() {
+        const UNREADABLE: &str = "everyone deny delete,readsecurity";
+        let folder = Folder::new("unreadable");
+        let (photo, raw) = (folder.join("a.jpg"), folder.join("b.nef"));
+        picture(&photo);
+        fs::write(&raw, b"raw").unwrap();
+        let bytes = fs::read(&photo).unwrap();
+        let there = part(&folder, "there", &format!("{UNREADABLE},file_inherit"));
+        assert!(copy_file(&raw, &there.join("b.nef")).is_err());
+        fs::write(there.join("c.nef"), b"raw").unwrap();
+        assert!(rate(&there.join("c.nef"), 3).is_err());
+        assert_eq!(names(&there), ["c.nef"]);
+        for rights in ["everyone deny readsecurity", UNREADABLE] {
+            list(rights, &photo);
+            assert!(rate(&photo, 3).is_err());
+            assert_eq!(fs::read(&photo).unwrap(), bytes);
+            no_list(&photo);
+        }
+        assert_eq!(names(&folder), ["a.jpg", "b.nef", "there"]);
+    }
+
+    /// Neither is moved when one of the two has to stay, the photo or its
+    /// sidecar.
+    #[test]
+    fn a_photo_that_may_not_be_deleted_is_not_moved() {
+        let folder = Folder::new("move-kept");
+        let (from, to) = (part(&folder, "from", ""), part(&folder, "to", ADD_ONLY));
+        let (photo, sidecar) = (from.join("a.nef"), from.join("a.xmp"));
+        fs::write(&photo, b"raw").unwrap();
+        rate(&photo, 3).unwrap();
+        for kept in [&photo, &sidecar] {
+            list(KEPT, kept);
+            let report = transfer::run(Mode::Move, &[photo.clone()], &to);
+            assert_eq!(report.failed, [(photo.clone(), crate::lang::t("transfer.original_kept").to_owned())]);
+            assert_eq!((names(&from), names(&to)), (vec!["a.nef".into(), "a.xmp".into()], Vec::<String>::new()));
+            no_list(kept);
+        }
+        // Into such a folder a photo can go, with the rights it has.
+        list("everyone allow readattr", &photo);
+        let report = transfer::run(Mode::Move, &[photo.clone()], &to);
+        assert_eq!((report.done.len(), report.failed.len()), (1, 0), "{report:?}");
+        assert_eq!((names(&from), names(&to)), (Vec::<String>::new(), vec!["a.nef".into(), "a.xmp".into()]));
+        assert_eq!(rights(&to.join("a.nef")), "0: group:everyone allow readattr\n");
+        assert_eq!(rating(&to.join("a.nef")), Some(3));
+    }
+
+    /// The sidecar cannot be read: then the photo's copy goes again too, also
+    /// when it is as protected as the photo.
+    #[test]
+    fn a_copy_without_its_sidecar_goes_again() {
+        if rustix::process::geteuid().is_root() {
+            println!("left out: run by the administrator");
+            return;
+        }
+        let folder = Folder::new("undo");
+        let photo = folder.join("a.nef");
+        fs::write(&photo, b"raw").unwrap();
+        rate(&photo, 3).unwrap();
+        fs::set_permissions(folder.join("a.xmp"), fs::Permissions::from_mode(0o000)).unwrap();
+        list(KEPT, &photo);
+        run("/usr/bin/chflags", &["uchg"], &photo);
+        for rule in ["", ADD_ONLY, PASSED_ON] {
+            let to = part(&folder, &format!("to-{}", rule.len()), rule);
+            let report = transfer::run(Mode::Copy, &[photo.clone()], &to);
+            assert_eq!((report.done.len(), report.failed.len()), (0, 1), "{report:?}");
+            assert_eq!(names(&to), Vec::<String>::new(), "{rule}");
+        }
+        assert_eq!(names(&folder).iter().filter(|name| name.starts_with("a.")).count(), 2);
+    }
 }

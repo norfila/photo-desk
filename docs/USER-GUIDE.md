@@ -329,6 +329,8 @@ folder dialog starts where you last copied or moved photos to.
   as Explorer does. On a Mac and on Linux the copy is compared with the original first, and
   a Mac's tags and other attributes come along. Moved photos leave the filmstrip; the next photo that stayed is
   shown. Until a move is done, its photos cannot be rated or flagged.
+- A photo that is locked in the Finder, or whose permissions forbid deleting it, is not
+  moved. A copy of it is protected in the same way.
 - Ratings kept only in Photo Desk (for example for WebP or GIF, or with saving to
   files switched off) follow the photos to their new place.
 
@@ -902,6 +904,10 @@ in an IPTC block or in Windows' field, a name with a semicolon for a photo that 
 Windows' field, or metadata that would outgrow what a JPEG can hold. The extra XMP
 block that phones add for depth maps and motion photos is not in the way; it is copied
 as it is.
+
+A write-protected photo stays untouched as well. On a Mac that includes one that is locked
+in the Finder and one whose permissions forbid deleting it, because saving puts a new
+version of the photo in its place. Photo Desk says so and keeps the rating or flag itself.
 
 The keyword lists are kept in `keywords.json` in the [settings folder](#settings-folder). They only
 remember names for the tree and the type-ahead; deleting the file loses no keyword in

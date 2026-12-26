@@ -1234,6 +1234,14 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     let (from, to) = (wide(from), wide(to));
     win32(unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH) })
 }
+/// Whether a file can be moved away shows when it is tried.
+pub fn can_leave(_file: &Path) -> bool {
+    true
+}
+/// Deletes a file this app has made.
+pub fn discard(file: &Path) -> io::Result<()> {
+    std::fs::remove_file(file)
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {

@@ -6,7 +6,7 @@
 //! then deletes, keeping the file's modified date, as Explorer does.
 
 use crate::library::path_key;
-use crate::platform::{copy_file, move_file};
+use crate::platform::{can_leave, copy_file, discard, move_file};
 use crate::review_xmp::{self, Storage};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -65,6 +65,11 @@ pub fn run(mode: Mode, photos: &[PathBuf], destination: &Path) -> Report {
             && sidecar
                 .as_ref()
                 .is_some_and(|s| siblings.shares_sidecar(photo, s, &moving));
+        // Found out before the photo is gone.
+        if mode == Mode::Move && !shared && sidecar.as_ref().is_some_and(|sidecar| !can_leave(sidecar)) {
+            report.failed.push((photo.clone(), crate::lang::t("transfer.original_kept").into()));
+            continue;
+        }
         let result = transfer_one(mode, photo, &target).and_then(|()| {
             let (Some(sidecar), Some(sidecar_target)) = (&sidecar, &sidecar_target) else {
                 return Ok(());
@@ -73,7 +78,7 @@ pub fn run(mode: Mode, photos: &[PathBuf], destination: &Path) -> Report {
             transfer_one(carry, sidecar, sidecar_target).map_err(|error| {
                 // Without its sidecar the photo would lose its rating: undo.
                 let _ = match mode {
-                    Mode::Copy => std::fs::remove_file(&target),
+                    Mode::Copy => discard(&target),
                     Mode::Move => transfer_one(Mode::Move, &target, photo),
                 };
                 error
@@ -110,7 +115,7 @@ fn transfer_one(mode: Mode, from: &Path, to: &Path) -> io::Result<()> {
             Ok(()) if mode == Mode::Move && from.exists() => {
                 // Across drives Windows copies, then deletes; a file it could
                 // not delete is still there. Keep one copy only.
-                let _ = std::fs::remove_file(to);
+                let _ = discard(to);
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, crate::lang::t("transfer.original_kept")));
             }
             other => return other,

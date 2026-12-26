@@ -630,13 +630,11 @@ pub fn atomic_write(destination: &Path, bytes: &[u8]) -> io::Result<()> {
         drop(handle);
         replace_file(&temporary, destination)
     })();
-    let _ = fs::remove_file(&temporary);
+    let _ = crate::platform::discard(&temporary);
     result
 }
 #[cfg(not(windows))]
-fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::rename(source, destination)
-}
+use crate::platform::replace as replace_file;
 #[cfg(windows)]
 fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;

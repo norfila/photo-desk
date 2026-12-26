@@ -28,22 +28,32 @@ pub fn save(file: &Path, bytes: &[u8], exists: bool) -> io::Result<()> {
     let file = &fs::canonicalize(file)?;
     // Refused for a photo that is write-protected or locked and on a disk
     // that is. To replace it, the folder's consent alone would do.
-    drop(File::options().write(true).open(file).map_err(protected)?);
+    drop(File::options().write(true).open(file).map_err(|error| meaning(error, "error.write_protected"))?);
+    if !may_go(file) {
+        return Err(refused("error.replace_protected"));
+    }
     let mut temporary = Temporary::beside(file);
+    // The folder has a say in it as well.
+    let in_place = |error| meaning(error, "error.replace_protected");
     // Nobody else reads it before it has the photo's own rights.
-    write(File::options().write(true).create_new(true).mode(0o600).open(&temporary.path)?, bytes)?;
+    let new = File::options().write(true).create_new(true).mode(0o600).open(&temporary.path);
+    write(new.map_err(in_place)?, bytes)?;
+    // What the folder has given it is not the photo's.
+    unprotect(&temporary.path)?;
     carry_over(file, &temporary.path, true)?;
+    carry_rights(file, &temporary.path, true)?;
     sync(&File::open(&temporary.path)?)?;
-    fs::rename(&temporary.path, file)?;
+    fs::rename(&temporary.path, file).map_err(in_place)?;
     temporary.named = true;
     Ok(())
 }
+/// An error that says why in the app's language.
+fn refused(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, crate::lang::t(why))
+}
 /// The same error, and what it means for a photo that is there.
-fn protected(error: io::Error) -> io::Error {
-    if error.kind() != io::ErrorKind::PermissionDenied {
-        return error;
-    }
-    io::Error::new(error.kind(), crate::lang::t("error.write_protected"))
+fn meaning(error: io::Error, why: &str) -> io::Error {
+    if error.kind() == io::ErrorKind::PermissionDenied { refused(why) } else { error }
 }
 fn write(mut file: File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
@@ -61,6 +71,7 @@ pub fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
 pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     match rename_new(from, to) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => move_across(from, to, |_| {}),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && !can_leave(from) => Err(refused("transfer.original_kept")),
         result => result,
     }
 }
@@ -70,8 +81,8 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
 fn move_across(from: &Path, to: &Path, meanwhile: impl FnOnce(&Path)) -> io::Result<()> {
     let version = |path: &Path| fs::metadata(path).map(|data| (data.len(), data.modified().ok(), data.ino()));
     let before = version(from)?;
-    if !can_be_deleted(from)? {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, crate::lang::t("transfer.original_kept")));
+    if !can_leave(from) {
+        return Err(refused("transfer.original_kept"));
     }
     let mut copy = copied(from, to, sync)?;
     meanwhile(&copy.path);
@@ -86,11 +97,42 @@ fn move_across(from: &Path, to: &Path, meanwhile: impl FnOnce(&Path)) -> io::Res
     let _ = fs::remove_file(from);
     Ok(())
 }
-/// Whether the folder lets go of the file, as far as that can be asked.
-fn can_be_deleted(file: &Path) -> io::Result<bool> {
+/// Whether the file can be moved away from where it is, as far as that can
+/// be asked.
+pub fn can_leave(file: &Path) -> bool {
     use rustix::fs::{Access, access};
     let folder = file.parent().unwrap_or(Path::new("/"));
-    Ok(access(folder, Access::WRITE_OK | Access::EXEC_OK).is_ok() && !is_locked(&fs::symlink_metadata(file)?))
+    let locked = fs::symlink_metadata(file).is_ok_and(|data| is_locked(&data));
+    access(folder, Access::WRITE_OK | Access::EXEC_OK).is_ok() && !locked && may_go(file)
+}
+/// Deletes a file this app has made, whatever protects it: a copy has the
+/// protection of its original, and a new file the one of its folder.
+pub fn discard(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            give_up(file);
+            fs::remove_file(file)
+        }
+        result => result,
+    }
+}
+/// Puts a file this app has made under another name in the place of `to`.
+pub fn replace(file: &Path, to: &Path) -> io::Result<()> {
+    give_name(file, to, |file, to| fs::rename(file, to))
+}
+/// Gives a file this app has made its real name. A list of rights may forbid
+/// that, its own or the folder's: then the file gets it afterwards.
+fn give_name(file: &Path, to: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    let refused = match rename(file, to) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => error,
+        result => return result,
+    };
+    let Some(list) = free(file) else {
+        return Err(refused);
+    };
+    rename(file, to)?;
+    let _ = list.give(to);
+    Ok(())
 }
 
 /// A whole copy of `from` beside where it is to be, with everything that
@@ -100,7 +142,7 @@ fn copied(from: &Path, to: &Path, on_the_disk: impl Fn(&File) -> io::Result<()>)
     fs::copy(from, &temporary.path)?;
     // The copy may have the original's protection already, which would keep
     // the rest away from it.
-    unprotect(&temporary.path)?;
+    let given = unprotect(&temporary.path)?;
     let data = fs::metadata(from)?;
     carry_over(from, &temporary.path, false)?;
     let file = File::open(&temporary.path)?;
@@ -116,6 +158,12 @@ fn copied(from: &Path, to: &Path, on_the_disk: impl Fn(&File) -> io::Result<()>)
         times = std::os::macos::fs::FileTimesExt::set_created(times, time);
     }
     file.set_times(times).or_else(not_kept_there)?;
+    // Rights come last, as they may keep the rest away: first what it was
+    // given there, then the original's own.
+    if let Some(given) = given {
+        given.give(&temporary.path)?;
+    }
+    carry_rights(from, &temporary.path, false).or_else(not_kept_there)?;
     on_the_disk(&file)?;
     Ok(temporary)
 }
@@ -141,7 +189,7 @@ impl Temporary {
     }
     /// Takes the name `to`, unless a file has it already.
     fn become_new(&mut self, to: &Path) -> io::Result<()> {
-        rename_new(&self.path, to)?;
+        give_name(&self.path, to, rename_new)?;
         self.named = true;
         Ok(())
     }
@@ -149,7 +197,7 @@ impl Temporary {
 impl Drop for Temporary {
     fn drop(&mut self) {
         if !self.named {
-            let _ = fs::remove_file(&self.path);
+            let _ = discard(&self.path);
         }
     }
 }
@@ -164,7 +212,8 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         result => return Ok(result?),
     }
     match fs::hard_link(from, to) {
-        Ok(()) => return fs::remove_file(from),
+        // Two names for one file: if the old one stays, the new one goes.
+        Ok(()) => return fs::remove_file(from).inspect_err(|_| drop(fs::remove_file(to))),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
         Err(_) => {}
     }
@@ -212,14 +261,13 @@ fn fill(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
     Ok(length)
 }
 
-/// Gives `to` what the file system knows about `from` besides its contents
-/// and the dates of its use and change. In the same place (`here`) all of it
-/// has to work. Elsewhere, a disk that knows no rights or notes takes what
-/// it can.
+/// Gives `to` what the file system knows about `from` besides its contents,
+/// the dates of its use and change, and a list of rights. In the same place
+/// (`here`) all of it has to work. Elsewhere, a disk that knows no rights or
+/// notes takes what it can.
 fn carry_over(from: &Path, to: &Path, here: bool) -> io::Result<()> {
     let (data, now) = (fs::metadata(from)?, fs::metadata(to)?);
     let bear = |result: io::Result<()>| if here { result } else { result.or_else(not_kept_there) };
-    // Rights come last, as they may keep the rest away.
     for name in attribute_names(from)?.into_iter().filter(|name| *name != RIGHTS) {
         let value = attribute(from, &name)?;
         if attribute(to, &name).ok().as_ref() != Some(&value) {
@@ -245,7 +293,6 @@ fn carry_over(from: &Path, to: &Path, here: bool) -> io::Result<()> {
         // A disk without rights says that it is not allowed to have any.
         if here { result? }
     }
-    bear(carry_rights(from, to))?;
     carry_flags(&data, to)
 }
 /// What a disk does not keep is no reason to do without the rest.
@@ -301,16 +348,38 @@ fn written_by_the_system(name: &OsStr) -> bool {
     }
 }
 
+/// Gives `to` the list of rights `from` has beyond those of the mode. Instead
+/// of `from` (`here`) it has no other; elsewhere, what the folder gives to its
+/// files stays.
 #[cfg(not(target_os = "macos"))]
-fn carry_rights(from: &Path, to: &Path) -> io::Result<()> {
+fn carry_rights(from: &Path, to: &Path, here: bool) -> io::Result<()> {
     match attribute(from, OsStr::new(RIGHTS)) {
         Ok(list) => set_attribute(to, OsStr::new(RIGHTS), &list),
-        // It has none. The folder may have given one to the new file.
-        Err(_) => {
+        Err(_) if here => {
             let _ = rustix::fs::removexattr(to, RIGHTS);
             Ok(())
         }
+        Err(_) => Ok(()),
     }
+}
+/// No list of rights keeps a file from being deleted here.
+#[cfg(not(target_os = "macos"))]
+enum List {}
+#[cfg(not(target_os = "macos"))]
+impl List {
+    fn give(&self, _to: &Path) -> io::Result<()> {
+        match *self {}
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn free(_file: &Path) -> Option<List> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+fn give_up(_file: &Path) {}
+#[cfg(not(target_os = "macos"))]
+fn may_go(_file: &Path) -> bool {
+    true
 }
 #[cfg(not(target_os = "macos"))]
 fn carry_flags(_from: &Metadata, _to: &Path) -> io::Result<()> {
@@ -320,16 +389,19 @@ fn carry_flags(_from: &Metadata, _to: &Path) -> io::Result<()> {
 fn is_locked(_data: &Metadata) -> bool {
     false
 }
-/// Lets the copy of a write-protected photo take what belongs to it.
+/// Lets a new file take what belongs to it, though its original or its
+/// folder protects it, and returns the list of rights it had, if that is set
+/// aside.
 #[cfg(not(target_os = "macos"))]
-fn unprotect(copy: &Path) -> io::Result<()> {
-    fs::set_permissions(copy, fs::Permissions::from_mode(0o600)).or_else(|_| Ok(()))
+fn unprotect(copy: &Path) -> io::Result<Option<List>> {
+    let _ = fs::set_permissions(copy, fs::Permissions::from_mode(0o600));
+    Ok(None)
 }
 #[cfg(not(target_os = "macos"))]
 fn protect_again(_from: &Path, _to: &Path) {}
 
 #[cfg(target_os = "macos")]
-use mac::{carry_flags, carry_rights, is_locked, protect_again, unprotect};
+use mac::{carry_flags, carry_rights, free, give_up, is_locked, may_go, protect_again, unprotect};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -343,6 +415,12 @@ mod mac {
         fn acl_set_file(path: *const c_char, kind: c_int, list: *mut c_void) -> c_int;
         fn acl_init(count: c_int) -> *mut c_void;
         fn acl_free(list: *mut c_void) -> c_int;
+        fn acl_create_entry_np(list: *mut *mut c_void, entry: *mut *mut c_void, place: c_int) -> c_int;
+        fn acl_set_tag_type(entry: *mut c_void, kind: c_int) -> c_int;
+        fn acl_set_qualifier(entry: *mut c_void, who: *const [u8; 16]) -> c_int;
+        fn acl_set_permset_mask_np(entry: *mut c_void, rights: u64) -> c_int;
+        fn mbr_uid_to_uuid(user: u32, who: *mut [u8; 16]) -> c_int;
+        fn copyfile(from: *const c_char, to: *const c_char, state: *mut c_void, what: u32) -> c_int;
     }
     /// The Finder's lock and the one for adding only, the user's and the
     /// administrator's.
@@ -361,10 +439,46 @@ mod mac {
     pub fn is_locked(data: &Metadata) -> bool {
         data.st_flags() & LOCKS != 0
     }
-    /// The copy of a locked photo cannot take its name before it is unlocked.
-    pub fn unprotect(copy: &Path) -> io::Result<()> {
-        let flags = fs::symlink_metadata(copy)?.st_flags();
-        if flags & USER_LOCKS != 0 { set_flags(copy, flags & !USER_LOCKS) } else { Ok(()) }
+    /// A disk of this Mac, not one in the network.
+    fn is_here(path: &Path) -> bool {
+        const MNT_LOCAL: u32 = 0x1000;
+        rustix::fs::statfs(path).is_ok_and(|disk| disk.f_flags & MNT_LOCAL != 0)
+    }
+    /// Whether this user may delete the file or give it another name. Only a
+    /// disk of this Mac knows for sure; elsewhere it has to be tried.
+    pub fn may_go(file: &Path) -> bool {
+        use rustix::fs::{Access, AtFlags, CWD, accessat};
+        const DELETE: Access = Access::from_bits_retain(1 << 12);
+        let answer = accessat(CWD, file, DELETE, AtFlags::SYMLINK_NOFOLLOW);
+        !matches!(answer, Err(Errno::ACCESS | Errno::PERM)) || !is_here(file)
+    }
+    /// Lets a new file take what belongs to it, though its original or its
+    /// folder protects it, and returns the list of rights it had, if that is
+    /// set aside. In the network it stays with the server's.
+    pub fn unprotect(copy: &Path) -> io::Result<Option<List>> {
+        unlock(copy)?;
+        let has_one = List::of(copy).is_ok_and(|list| list.is_some());
+        Ok(if has_one && is_here(copy) { free(copy) } else { None })
+    }
+    fn unlock(file: &Path) -> io::Result<()> {
+        let flags = fs::symlink_metadata(file)?.st_flags();
+        if flags & USER_LOCKS != 0 { set_flags(file, flags & !USER_LOCKS) } else { Ok(()) }
+    }
+    /// Lets this user do everything with a file this app has made, whatever
+    /// its list of rights or the folder's says: the first entry that fits
+    /// decides, and the file's own list comes first. Returns the list it had;
+    /// one that cannot be read stays.
+    pub fn free(file: &Path) -> Option<List> {
+        let had = List::of(file).ok()?.unwrap_or_else(List::empty);
+        let list = List::of(file).ok()?.unwrap_or_else(List::empty).led_by_this_user()?;
+        list.give(file).ok().map(|()| had)
+    }
+    /// The same for a file that is to be deleted, whatever it had.
+    pub fn give_up(file: &Path) {
+        let _ = unlock(file);
+        if let Some(list) = List::empty().led_by_this_user() {
+            let _ = list.give(file);
+        }
     }
     /// The copy of a locked photo is locked too, as in the Finder.
     pub fn protect_again(from: &Path, to: &Path) {
@@ -381,7 +495,7 @@ mod mac {
     }
 
     /// The rights beyond those of the mode.
-    struct List(*mut c_void);
+    pub struct List(*mut c_void);
     impl List {
         const EXTENDED: c_int = 0x100;
         /// `None` for a file that has none, or a disk that knows none.
@@ -389,11 +503,39 @@ mod mac {
             // SAFETY: a text that lives through the call; what comes back is
             // freed below.
             let list = unsafe { acl_get_file(text(path)?.as_ptr(), Self::EXTENDED) };
-            Ok((!list.is_null()).then_some(Self(list)))
+            if !list.is_null() {
+                return Ok(Some(Self(list)));
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::PermissionDenied { Err(error) } else { Ok(None) }
         }
         fn empty() -> Self {
             // SAFETY: takes no more than a number.
             Self(unsafe { acl_init(1) })
+        }
+        pub fn give(&self, to: &Path) -> io::Result<()> {
+            // SAFETY: a text and a list that live through the call.
+            if unsafe { acl_set_file(text(to)?.as_ptr(), Self::EXTENDED, self.0) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        }
+        /// The same list behind an entry that allows this user everything a
+        /// file needs until it is complete.
+        fn led_by_this_user(mut self) -> Option<Self> {
+            const FIRST: c_int = 0;
+            const ALLOW: c_int = 1;
+            // To read and to delete it, and to read and write its dates, its
+            // notes and its rights.
+            const RIGHTS: u64 = 1 << 1 | 1 << 4 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 12;
+            let (mut entry, mut who) = (std::ptr::null_mut(), [0; 16]);
+            // SAFETY: a list of our own, which may move while it grows, an
+            // entry in it, and an array that lives through the calls.
+            let made = unsafe {
+                mbr_uid_to_uuid(rustix::process::geteuid().as_raw(), &mut who) == 0
+                    && acl_create_entry_np(&mut self.0, &mut entry, FIRST) == 0
+                    && acl_set_tag_type(entry, ALLOW) == 0
+                    && acl_set_qualifier(entry, &who) == 0
+                    && acl_set_permset_mask_np(entry, RIGHTS) == 0
+            };
+            made.then_some(self)
         }
     }
     impl Drop for List {
@@ -402,15 +544,26 @@ mod mac {
             unsafe { acl_free(self.0) };
         }
     }
-    pub fn carry_rights(from: &Path, to: &Path) -> io::Result<()> {
-        let list = match (List::of(from)?, List::of(to)?) {
-            (None, None) => return Ok(()),
-            // The folder has given some to the new file.
-            (None, Some(_)) => List::empty(),
-            (Some(list), _) => list,
-        };
-        // SAFETY: a text and a list that live through the call.
-        if unsafe { acl_set_file(text(to)?.as_ptr(), List::EXTENDED, list.0) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    /// Gives `to` the list of rights `from` has beyond those of the mode.
+    /// Instead of `from` (`here`) it has no other. Elsewhere it gets what
+    /// `from` has of its own, before what the folder gives to its files.
+    pub fn carry_rights(from: &Path, to: &Path, here: bool) -> io::Result<()> {
+        const ONLY_RIGHTS: u32 = 1;
+        if !here {
+            // Without rights to read them, or without any, there is nothing
+            // to take along.
+            if !List::of(from).is_ok_and(|list| list.is_some()) {
+                return Ok(());
+            }
+            // SAFETY: two texts that live through the call.
+            let result = unsafe { copyfile(text(from)?.as_ptr(), text(to)?.as_ptr(), std::ptr::null_mut(), ONLY_RIGHTS) };
+            return if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+        }
+        match (List::of(from)?, List::of(to)?) {
+            (Some(list), _) => list.give(to),
+            (None, Some(_)) => List::empty().give(to),
+            (None, None) => Ok(()),
+        }
     }
 }
 
