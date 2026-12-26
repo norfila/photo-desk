@@ -4857,14 +4857,23 @@ fn configure(ctx: &Context, appearance: &str) {
         });
     }
     ctx.set_theme(theme::preference(appearance));
+    ctx.set_fonts(fonts(platform::interface_font()));
+}
+
+/// The app's fonts: `interface`, the system's own, before the ones that come
+/// along.
+pub(crate) fn fonts(interface: std::io::Result<Vec<u8>>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     icons::install(&mut fonts);
-    if let Ok(bytes) = platform::interface_font() {
+    if let Ok(bytes) = interface {
         let mut font = egui::FontData::from_owned(bytes);
         if cfg!(target_os = "macos") {
             // The Mac's font has its letters in many sizes, and gives those
             // of a headline unless asked for the ones of small text.
             font.tweak.coords = egui::epaint::text::VariationCoords::new([(b"opsz", 17.)]);
+        } else if cfg!(target_os = "linux") {
+            // A font there may hold every weight from thin to heavy.
+            font.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", 400.)]);
         }
         fonts.font_data.insert("interface".into(), Arc::new(font));
         fonts
@@ -4873,7 +4882,11 @@ fn configure(ctx: &Context, appearance: &str) {
             .or_default()
             .insert(0, "interface".into());
     }
-    ctx.set_fonts(fonts);
+    // Without a font of the system, only the one of fixed width has arrows.
+    if cfg!(not(windows)) {
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
+    }
+    fonts
 }
 
 // Automated real-window capture and codec checks use isolated review/settings
@@ -5931,6 +5944,8 @@ pub fn run() {
         "Photo Desk",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "linux")]
+            platform::dialogs_belong_to(cc);
             let mut app = PhotoApp::new(
                 cc.egui_ctx.clone(),
                 settings,

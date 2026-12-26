@@ -371,6 +371,28 @@ mod tests {
         }
     }
 
+    /// A desktop may have none of the fonts the app knows. The ones that come
+    /// along then draw every letter, also of what the program writes itself.
+    #[test]
+    #[cfg(not(windows))]
+    fn a_text_on_linux_needs_no_font_of_the_system() {
+        use eframe::egui;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::app::fonts(Err(std::io::ErrorKind::NotFound.into())));
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let font = egui::FontId::proportional(12.5);
+        let missing = |text: &str| -> String {
+            ctx.fonts_mut(|fonts| text.chars().filter(|letter| !letter.is_whitespace() && !fonts.has_glyph(&font, *letter)).collect())
+        };
+        for source in [ENGLISH, include_str!("../lang/de.toml")] {
+            for (key, text) in for_system(lines(source), Some("-linux")) {
+                assert_eq!(missing(&text), "", "{key}");
+            }
+        }
+        assert_eq!(missing("→ ↔ − ≠ ≤ ≥ ★ • · … – — “ ” ’ ′ ″ × ° ©"), "");
+        assert_eq!(missing("a\u{E000}"), "\u{E000}", "the test tells a missing one");
+    }
+
     /// No text of another system is left where it would be wrong. The two
     /// names in the list belong to a field of a photo, which is what it is on
     /// every system.

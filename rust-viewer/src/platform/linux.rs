@@ -3,10 +3,14 @@
 
 use crate::lang::t;
 use crate::library::{OTHER_EXTENSIONS, RAW_EXTENSIONS};
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,
+};
+use std::ffi::c_ulong;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub use super::unix::{start_instance, try_forward};
@@ -35,26 +39,55 @@ pub fn tint_other_title_bars(_background: [u8; 3], _text: [u8; 3]) -> Option<boo
     Some(false)
 }
 
+static WINDOW: OnceLock<c_ulong> = OnceLock::new();
+/// The app's window, once it is there: its dialogs belong to it. A desktop
+/// may open others behind it.
+pub fn dialogs_belong_to(window: &impl HasWindowHandle) {
+    if let Ok(RawWindowHandle::Xlib(handle)) = window.window_handle().map(|handle| handle.as_raw()) {
+        let _ = WINDOW.set(handle.window);
+    }
+}
+fn dialog(title: &str) -> rfd::FileDialog {
+    struct Parent(c_ulong);
+    impl HasWindowHandle for Parent {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            // SAFETY: a number that names the window, which stays for as long
+            // as the program runs.
+            Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Xlib(XlibWindowHandle::new(self.0))) })
+        }
+    }
+    impl HasDisplayHandle for Parent {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            // The desktop knows the window by its number alone.
+            Err(HandleError::NotSupported)
+        }
+    }
+    let dialog = rfd::FileDialog::new().set_title(title);
+    match WINDOW.get() {
+        Some(window) => dialog.set_parent(&Parent(*window)),
+        None => dialog,
+    }
+}
+
 /// The desktop's dialog for one or more photos. Cancelling returns an empty list.
 pub fn open_files() -> Result<Vec<PathBuf>, String> {
     // Here a pattern for `.jpg` does not find a camera's `.JPG`.
     let photos: Vec<String> = RAW_EXTENSIONS.iter().chain(OTHER_EXTENSIONS).flat_map(|e| [e.to_string(), e.to_uppercase()]).collect();
-    let dialog = rfd::FileDialog::new()
-        .set_title(t("dialog.open_photos"))
+    let dialog = dialog(t("dialog.open_photos"))
         .add_filter(t("dialog.type_photos"), &photos)
         .add_filter(t("dialog.type_all"), &["*"]);
     Ok(dialog.pick_files().unwrap_or_default())
 }
 
 pub fn open_folder() -> Result<Option<PathBuf>, String> {
-    Ok(rfd::FileDialog::new().set_title(t("dialog.open_folder")).pick_folder())
+    Ok(dialog(t("dialog.open_folder")).pick_folder())
 }
 /// Where to copy or move photos. It starts where the last one went. The
 /// desktop names the button itself. `None` when cancelled.
 pub fn destination_folder(title: &str, _button: &str) -> Result<Option<PathBuf>, String> {
     static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut dialog = rfd::FileDialog::new().set_title(title);
+    let mut dialog = dialog(title);
     if let Some(folder) = last.as_ref().filter(|folder| folder.is_dir()) {
         dialog = dialog.set_directory(folder);
     }
@@ -73,13 +106,13 @@ pub fn save_json_path(title: &str, file_name: &str) -> Result<Option<PathBuf>, S
     save_path(title, file_name, "JSON", "json")
 }
 fn save_path(title: &str, file_name: &str, kind: &str, extension: &str) -> Result<Option<PathBuf>, String> {
-    let dialog = rfd::FileDialog::new().set_title(title).set_file_name(file_name).add_filter(kind, &[extension]);
+    let dialog = dialog(title).set_file_name(file_name).add_filter(kind, &[extension]);
     // The name is taken as it was typed; it gets its ending here.
     Ok(dialog.save_file().map(|path| if path.extension().is_none() { path.with_extension(extension) } else { path }))
 }
 /// A settings or presets file to read. `None` when cancelled.
 pub fn open_json_path(title: &str) -> Result<Option<PathBuf>, String> {
-    Ok(rfd::FileDialog::new().set_title(title).add_filter("JSON", &["json"]).pick_file())
+    Ok(dialog(title).add_filter("JSON", &["json"]).pick_file())
 }
 
 /// A message on its own, for when there is no window to show it in: in the
@@ -148,9 +181,17 @@ fn file_address(path: &Path) -> String {
     address
 }
 
-/// None of its own: the app uses the font that comes with egui.
+/// The font of the desktop's own windows, from where Ubuntu and Debian keep
+/// it, or one of the two that most desktops have.
 pub fn interface_font() -> io::Result<Vec<u8>> {
-    Err(io::ErrorKind::NotFound.into())
+    let known = [
+        "truetype/ubuntu/UbuntuSans[wdth,wght].ttf",
+        "opentype/cantarell/Cantarell-VF.otf",
+        "truetype/noto/NotoSans-Regular.ttf",
+        "truetype/dejavu/DejaVuSans.ttf",
+    ];
+    let font = known.iter().find_map(|font| std::fs::read(Path::new("/usr/share/fonts").join(font)).ok());
+    font.ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
 /// A file from the web.
