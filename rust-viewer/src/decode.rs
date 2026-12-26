@@ -961,16 +961,38 @@ pub(crate) fn refresh_file_fields(path: &Path, stat: &std::fs::Metadata, metadat
     metadata_extra::add_file_fields(stat, metadata);
 }
 
-/// A codec DLL for a program built in the source checkout, which has no
-/// `codecs` folder beside it: `rust-viewer/assets/codecs` in a folder above the
-/// program (`build\rust\release`, `rust-viewer\target\release`, or the
-/// decode probe's `target`). Looked up when the program runs, so no folder of
-/// the computer it was built on is compiled into it; only tests, which are
-/// never shipped, use the source folder they were built from.
+/// A codec library that comes with the finished app: in `codecs` beside the
+/// program or right beside it, and on a Mac in the app's `Frameworks` folder,
+/// where macOS expects the libraries an app brings along.
+fn codec_in_app(name: &str) -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let folder = program.parent()?;
+    #[cfg(target_os = "macos")]
+    let places = [folder.join("../Frameworks").join(name)];
+    #[cfg(not(target_os = "macos"))]
+    let places = [folder.join("codecs").join(name), folder.join(name)];
+    places.into_iter().find(|path| path.is_file())
+}
+
+/// Where the source checkout has the codec libraries: ready made for Windows,
+/// and where scripts/build-codecs.py puts them for the other systems.
+#[cfg(windows)]
+const CODECS_IN_SOURCE: &[&str] = &["rust-viewer/assets/codecs", "assets/codecs"];
+#[cfg(target_os = "macos")]
+const CODECS_IN_SOURCE: &[&str] = &["build/codecs/macos"];
+#[cfg(not(any(windows, target_os = "macos")))]
+const CODECS_IN_SOURCE: &[&str] = &["build/codecs/linux"];
+
+/// A codec library for a program built in the source checkout, which has none
+/// beside it: `CODECS_IN_SOURCE` in a folder above the program
+/// (`build/rust/release` or `rust-viewer/target/release`). Looked up when the
+/// program runs, so no folder of the computer it was built on is compiled into
+/// it; only tests, which are never shipped, use the source folder they were
+/// built from.
 fn codec_in_source(name: &str) -> Option<PathBuf> {
     #[cfg(test)]
     {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/codecs").join(name);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(CODECS_IN_SOURCE[0]).join(name);
         if source.is_file() {
             return Some(source);
         }
@@ -979,7 +1001,7 @@ fn codec_in_source(name: &str) -> Option<PathBuf> {
     exe.ancestors()
         .skip(1)
         .take(5)
-        .flat_map(|dir| [dir.join("rust-viewer/assets/codecs").join(name), dir.join("assets/codecs").join(name)])
+        .flat_map(|dir| CODECS_IN_SOURCE.iter().map(|place| dir.join(place).join(name)))
         .find(|path| path.is_file())
 }
 
@@ -991,6 +1013,9 @@ mod metadata_extra;
 mod raw;
 #[path = "decode/quick.rs"]
 pub mod quick;
+#[cfg(test)]
+#[path = "decode/raw_tests.rs"]
+mod raw_tests;
 
 #[cfg(test)]
 mod tests {
