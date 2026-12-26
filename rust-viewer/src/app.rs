@@ -3295,7 +3295,7 @@ impl PhotoApp {
             .filter(|dir| dir.is_dir());
         match folder {
             Some(folder) => {
-                platform::open_in_explorer(&folder);
+                platform::open_in_file_manager(&folder);
             }
             None => self.notice(t("notice.licenses")),
         }
@@ -3349,7 +3349,7 @@ impl PhotoApp {
             self.open_licenses();
         }
         if show_folder {
-            platform::open_in_explorer(&folder);
+            platform::open_in_file_manager(&folder);
         }
         self.about = open && !close;
     }
@@ -3731,6 +3731,7 @@ impl PhotoApp {
                         self.read_folder_records();
                     }
                 }
+                #[cfg(windows)]
                 Action::SetupDefaults => match platform::register_default_viewer() {
                     Ok(()) => {
                         if let Err(e) = platform::open_default_apps() {
@@ -5721,6 +5722,7 @@ pub fn run() {
         verify_codecs(&arguments[1..]);
         return;
     }
+    #[cfg(windows)]
     if arguments
         .first()
         .is_some_and(|a| a == "--register-only" || a == "--setup-defaults")
@@ -5770,6 +5772,9 @@ pub fn run() {
         .collect();
     // A separate window: the right-click "Open in new Photo Desk window"
     // entry, or Ctrl still held from a Ctrl+double-click in Explorer.
+    #[cfg(not(windows))]
+    let new_window = false;
+    #[cfg(windows)]
     let new_window = arguments.iter().any(|a| a == "--new-window")
         || (!isolated_mode && !paths.is_empty() && platform::control_key_down());
     if !isolated_mode && !new_window && platform::try_forward(&paths) {
@@ -5799,6 +5804,7 @@ pub fn run() {
         // a script is a console program and flashes a terminal. Point an existing
         // registration back at this GUI executable. Off the UI thread, since the
         // shell change notification can take a moment.
+        #[cfg(windows)]
         let _ = std::thread::Builder::new()
             .name("registration-refresh".into())
             .spawn(platform::refresh_stale_registration);
@@ -5810,8 +5816,8 @@ pub fn run() {
         .with_min_inner_size([960., 640.]);
     // Reopen where the window was, if that place is still on a connected monitor.
     if let Some([x, y]) = settings.window_position {
-        if platform::point_on_monitor(x + 40., y + 20.) {
-            let scale = settings.window_scale.clamp(0.5, 4.);
+        let scale = settings.window_scale.clamp(0.5, 4.);
+        if platform::point_on_monitor(x + 40., y + 20., scale) {
             viewport = viewport.with_position([x / scale, y / scale]);
         }
     }
@@ -6004,7 +6010,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
+        // Without the links on the way to it, as the app names folders.
+        let root = library::absolute_path(&std::env::temp_dir()).unwrap().join(format!(
             "photo-desk-ui-test-{}-{unique}",
             std::process::id()
         ));

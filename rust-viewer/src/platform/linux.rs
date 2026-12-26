@@ -1,0 +1,200 @@
+//! What the app asks of a Linux desktop: its dialogs for files, the file
+//! manager, the screens, and the web.
+
+use crate::lang::t;
+use crate::library::{OTHER_EXTENSIONS, RAW_EXTENSIONS};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::Duration;
+
+pub use super::unix::{start_instance, try_forward};
+
+/// Keeps a new window out of sight until it has drawn, which eframe does by
+/// itself here.
+pub struct StartupCloak;
+impl StartupCloak {
+    pub fn begin() -> Option<Self> {
+        None
+    }
+}
+
+/// How many lines one notch of the mouse wheel scrolls: the usual three.
+pub fn wheel_scroll_lines() -> f32 {
+    3.
+}
+
+/// The title bar belongs to the desktop. egui tells it whether the window is
+/// light or dark, and that is all it takes.
+pub fn tint_title_bar(_background: [u8; 3], _text: [u8; 3]) -> Option<bool> {
+    Some(false)
+}
+/// The same for the other windows of the app.
+pub fn tint_other_title_bars(_background: [u8; 3], _text: [u8; 3]) -> Option<bool> {
+    Some(false)
+}
+
+/// The desktop's dialog for one or more photos. Cancelling returns an empty list.
+pub fn open_files() -> Result<Vec<PathBuf>, String> {
+    // Here a pattern for `.jpg` does not find a camera's `.JPG`.
+    let photos: Vec<String> = RAW_EXTENSIONS.iter().chain(OTHER_EXTENSIONS).flat_map(|e| [e.to_string(), e.to_uppercase()]).collect();
+    let dialog = rfd::FileDialog::new()
+        .set_title(t("dialog.open_photos"))
+        .add_filter(t("dialog.type_photos"), &photos)
+        .add_filter(t("dialog.type_all"), &["*"]);
+    Ok(dialog.pick_files().unwrap_or_default())
+}
+
+pub fn open_folder() -> Result<Option<PathBuf>, String> {
+    Ok(rfd::FileDialog::new().set_title(t("dialog.open_folder")).pick_folder())
+}
+/// Where to copy or move photos. It starts where the last one went. The
+/// desktop names the button itself. `None` when cancelled.
+pub fn destination_folder(title: &str, _button: &str) -> Result<Option<PathBuf>, String> {
+    static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if let Some(folder) = last.as_ref().filter(|folder| folder.is_dir()) {
+        dialog = dialog.set_directory(folder);
+    }
+    let chosen = dialog.pick_folder();
+    if chosen.is_some() {
+        last.clone_from(&chosen);
+    }
+    Ok(chosen)
+}
+
+pub fn save_csv_path() -> Result<Option<PathBuf>, String> {
+    save_path(t("dialog.export_reviews"), "photo-reviews.csv", t("dialog.type_csv"), "csv")
+}
+/// Where to save a settings or presets file. `None` when cancelled.
+pub fn save_json_path(title: &str, file_name: &str) -> Result<Option<PathBuf>, String> {
+    save_path(title, file_name, "JSON", "json")
+}
+fn save_path(title: &str, file_name: &str, kind: &str, extension: &str) -> Result<Option<PathBuf>, String> {
+    let dialog = rfd::FileDialog::new().set_title(title).set_file_name(file_name).add_filter(kind, &[extension]);
+    // The name is taken as it was typed; it gets its ending here.
+    Ok(dialog.save_file().map(|path| if path.extension().is_none() { path.with_extension(extension) } else { path }))
+}
+/// A settings or presets file to read. `None` when cancelled.
+pub fn open_json_path(title: &str) -> Result<Option<PathBuf>, String> {
+    Ok(rfd::FileDialog::new().set_title(title).add_filter("JSON", &["json"]).pick_file())
+}
+
+/// A message on its own, for when there is no window to show it in: in the
+/// terminal, and in the first small dialog program that is there.
+pub fn show_error(message: &str) {
+    eprintln!("{message}");
+    let programs: [(&str, &[&str]); 3] = [
+        ("zenity", &["--error", "--no-markup", "--title=Photo Desk", "--text"]),
+        ("kdialog", &["--title", "Photo Desk", "--error"]),
+        ("xmessage", &["-center"]),
+    ];
+    for (program, arguments) in programs {
+        if quietly(Command::new(program).args(arguments).arg(message)).status().is_ok() {
+            return;
+        }
+    }
+}
+
+/// Show `path` in the file manager, selected. One that cannot select a file
+/// shows its folder.
+pub fn show_in_folder(path: &Path) {
+    let (address, folder) = (file_address(path), path.parent().map(Path::to_path_buf));
+    in_passing(move || {
+        let shown = quietly(Command::new("dbus-send").args([
+            "--session",
+            "--print-reply",
+            "--dest=org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+        ]))
+        .arg(format!("array:string:{address}"))
+        .arg("string:")
+        .status();
+        if !shown.is_ok_and(|status| status.success()) {
+            if let Some(folder) = folder {
+                let _ = quietly(&mut Command::new("xdg-open")).arg(folder).status();
+            }
+        }
+    });
+}
+/// Open a folder in the file manager.
+pub fn open_in_file_manager(folder: &Path) {
+    let folder = folder.to_path_buf();
+    in_passing(move || {
+        let _ = quietly(&mut Command::new("xdg-open")).arg(folder).status();
+    });
+}
+/// Waits for another program without keeping the window waiting.
+fn in_passing(work: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("file-manager".into()).spawn(work);
+}
+fn quietly(command: &mut Command) -> &mut Command {
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+}
+/// A `file://` address. Whatever is not a plain letter or digit is written as
+/// a number, the comma too, which would divide a list.
+fn file_address(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut address = String::from("file://");
+    for byte in path.as_os_str().as_bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => address.push(char::from(*byte)),
+            other => address.push_str(&format!("%{other:02X}")),
+        }
+    }
+    address
+}
+
+/// None of its own: the app uses the font that comes with egui.
+pub fn interface_font() -> io::Result<Vec<u8>> {
+    Err(io::ErrorKind::NotFound.into())
+}
+
+/// A file from the web.
+pub fn download(url: &str) -> Result<Vec<u8>, String> {
+    super::curl::download(url, crate::tiles::USER_AGENT, 4 * 1024 * 1024, Duration::from_secs(15))
+}
+
+/// The thread's priority covers what it reads from the disk as well.
+pub fn low_disk_priority(_file: &std::fs::File) {}
+/// Lowers the calling thread below the window's: it goes first.
+pub fn below_normal() {
+    let _ = rustix::process::setpriority_process(None, 5);
+}
+/// The smallest share of processor and disk, for work nobody waits for.
+pub fn in_background() {
+    let _ = rustix::process::setpriority_process(None, 19);
+}
+
+/// Whether a place on the screen, in pixels, lies on a monitor that is
+/// connected now.
+pub fn point_on_monitor(x: f32, y: f32, _scale: f32) -> bool {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::randr::ConnectionExt;
+    let monitors = || -> Option<bool> {
+        let (connection, screen) = x11rb::connect(None).ok()?;
+        let root = connection.setup().roots.get(screen)?.root;
+        let monitors = connection.randr_get_monitors(root, true).ok()?.reply().ok()?.monitors;
+        Some(monitors.iter().any(|monitor| {
+            let (left, top) = (f32::from(monitor.x), f32::from(monitor.y));
+            (left..left + f32::from(monitor.width)).contains(&x) && (top..top + f32::from(monitor.height)).contains(&y)
+        }))
+    };
+    monitors().unwrap_or(false)
+}
+
+/// Only a Mac ends the program without asking its window first.
+pub fn ask_before_quitting(_ask: bool) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_address_holds_any_name() {
+        assert_eq!(file_address(Path::new("/home/a/Größe, 100 %.jpg")), "file:///home/a/Gr%C3%B6%C3%9Fe%2C%20100%20%25.jpg");
+    }
+}

@@ -14,6 +14,8 @@ pub enum Action {
     ExportSettings,
     /// Read them from a file exported on another computer.
     ImportSettings,
+    /// Windows only: elsewhere the system's own settings do it.
+    #[cfg(windows)]
     SetupDefaults,
     EditShortcuts,
     OpenLicenses,
@@ -161,6 +163,7 @@ impl Dialogs {
                 });
                 let backgrounds = choices(&[("auto", "preferences.background_auto"), ("dark", "preferences.background_dark")]);
                 setting_row(ui, t("preferences.background"), None, CONTROL, |ui| dropdown(ui, "photo-background", &mut draft.background, &backgrounds));
+                #[cfg(windows)]
                 switch_row(ui, t("preferences.merge_title_bar"), Some(t("preferences.merge_title_bar_hint")), &mut draft.merge_title_bar);
                 switch_row(ui, t("preferences.show_ribbon"), Some(t("preferences.show_ribbon_hint")), &mut draft.show_ribbon);
             }
@@ -224,6 +227,7 @@ impl Dialogs {
                 });
             }
             Section::System => {
+                #[cfg(windows)]
                 setting_row(ui, t("preferences.windows"), Some(t("preferences.windows_hint")), CONTROL, |ui| {
                     if ui.add(button(t("preferences.windows_setup"))).clicked() {
                         actions.push(Action::SetupDefaults);

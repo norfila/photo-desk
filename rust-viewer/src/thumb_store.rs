@@ -11,6 +11,7 @@
 //! file that cannot be read costs only time: the thumbnail is made again.
 
 use crate::decode;
+use crate::library;
 use crate::record_store;
 use crate::records::FileStamp;
 use crate::types::{Decoded, Metadata};
@@ -164,7 +165,7 @@ impl Header {
         self.format == FORMAT
             && self.stamp == now.stamp
             && self.develop == now.develop
-            && name.is_some_and(|name| self.name.eq_ignore_ascii_case(name))
+            && name.is_some_and(|name| library::same_place(&self.name, name))
     }
 }
 
@@ -244,10 +245,10 @@ pub(crate) fn file_of(store: &Path, photo: &Path) -> Option<PathBuf> {
     Some(record_store::folder_dir(store, folder).join(FOLDER).join(thumb_name(name)))
 }
 
-/// A photo's thumbnail file name: the hash of its name in lower case, so
-/// that names of any length or character fit.
+/// A photo's thumbnail file name: the hash of its name (on Windows in lower
+/// case), so that names of any length or character fit.
 fn thumb_name(photo_name: &str) -> String {
-    format!("{:016x}.{EXTENSION}", record_store::hash(&photo_name.to_lowercase()))
+    format!("{:016x}.{EXTENSION}", record_store::hash(&library::compared(photo_name)))
 }
 
 fn develop(photo: &Path) -> Option<bool> {
@@ -411,8 +412,9 @@ mod tests {
         let names = |list: &[&str]| -> HashSet<OsString> { list.iter().map(OsString::from).collect() };
         prune(&store, &photos, None);
         assert!(load(&store, &a).is_some() && load(&store, &b).is_some(), "not listed: all stay");
-        prune(&store, &photos, Some(&names(&["a.jpg", "b.jpg", "notes.txt"])));
-        assert!(load(&store, &a).is_some() && load(&store, &b).is_some(), "names compare in any case");
+        let listed = if cfg!(windows) { ["a.jpg", "b.jpg", "notes.txt"] } else { ["a.jpg", "B.jpg", "notes.txt"] };
+        prune(&store, &photos, Some(&names(&listed)));
+        assert!(load(&store, &a).is_some() && load(&store, &b).is_some(), "on Windows names compare in any case");
         prune(&store, &photos, Some(&names(&["a.jpg"])));
         assert!(load(&store, &a).is_some());
         assert!(!file_of(&store, &b).unwrap().exists(), "the gone photo's thumbnail is deleted");

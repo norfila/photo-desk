@@ -18,7 +18,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+#[cfg(windows)]
 pub const USER_AGENT: &str = "PhotoDesk/2.0 (Windows photo viewer; tiles cached locally)";
+#[cfg(target_os = "macos")]
+pub const USER_AGENT: &str = "PhotoDesk/2.0 (macOS photo viewer; tiles cached locally)";
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const USER_AGENT: &str = "PhotoDesk/2.0 (Linux photo viewer; tiles cached locally)";
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 const WORKERS: usize = 2;
 

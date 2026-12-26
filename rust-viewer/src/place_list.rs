@@ -199,7 +199,7 @@ impl PhotoApp {
         self.place.map = map::MapUi::default();
         // Where it was, if that place is still on a connected monitor.
         let scale = self.settings.editor_scale.clamp(0.5, 4.);
-        self.place.opened_at = self.settings.editor_position.filter(|[x, y]| crate::platform::point_on_monitor(x + 40., y + 20.)).map(|[x, y]| egui::pos2(x / scale, y / scale));
+        self.place.opened_at = self.settings.editor_position.filter(|[x, y]| crate::platform::point_on_monitor(x + 40., y + 20., scale)).map(|[x, y]| egui::pos2(x / scale, y / scale));
         self.place.opened_size = self.settings.editor_size.map(|[width, height]| egui::vec2(width, height));
         self.place.tinted = None;
         self.as_editor(|app| app.map_refit());

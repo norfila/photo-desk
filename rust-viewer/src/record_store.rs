@@ -225,11 +225,14 @@ pub fn folder_dir(store: &Path, folder: &Path) -> PathBuf {
     store.join(format!("{:016x}", hash(&key(folder))))
 }
 
-/// A folder's path as Windows compares paths: absolute, in lower case, with
-/// backslashes and without one at the end.
+/// A folder's path as paths are compared: absolute and without a slash at the
+/// end; on Windows in lower case and with backslashes.
 pub(crate) fn key(folder: &Path) -> String {
     let absolute = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
-    absolute.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    let text = absolute.to_string_lossy();
+    #[cfg(windows)]
+    let text = text.replace('/', "\\");
+    crate::library::compared(text.trim_end_matches(std::path::MAIN_SEPARATOR)).into_owned()
 }
 
 /// FNV-1a: the same on every build, which the standard library's hasher does
@@ -347,8 +350,10 @@ mod tests {
         assert!(load(&store, &photos).is_empty(), "another version");
         rewrite(&|value| value["folder"] = "C:\\Somewhere\\else".into());
         assert!(load(&store, &photos).is_empty(), "another folder");
-        rewrite(&|value| value["photos"]["..\\a.jpg"] = value["photos"]["a.jpg"].clone());
-        assert_eq!(load(&store, &photos).len(), 1, "a name that leaves the folder is ignored");
+        for away in ["../a.jpg", "/a.jpg", if cfg!(windows) { "..\\a.jpg" } else { ".." }] {
+            rewrite(&|value| value["photos"][away] = value["photos"]["a.jpg"].clone());
+            assert_eq!(load(&store, &photos).len(), 1, "a name that leaves the folder is ignored");
+        }
         fs::write(&file, b"not compressed").unwrap();
         assert!(load(&store, &photos).is_empty(), "damaged");
         let _ = fs::remove_dir_all(root);
@@ -356,10 +361,18 @@ mod tests {
 
     #[test]
     fn a_folder_has_one_file_whatever_the_case_or_separator() {
-        let store = Path::new("C:\\store");
-        let file = file_of(store, Path::new("D:\\Photos\\Camera"));
-        assert_eq!(file, file_of(store, Path::new("d:/photos/CAMERA/")));
-        assert_ne!(file, file_of(store, Path::new("D:\\Photos\\Camera 2")));
+        let store = Path::new("store");
+        if cfg!(windows) {
+            let file = file_of(store, Path::new("D:\\Photos\\Camera"));
+            assert_eq!(file, file_of(store, Path::new("d:/photos/CAMERA/")));
+            assert_ne!(file, file_of(store, Path::new("D:\\Photos\\Camera 2")));
+        } else {
+            // Here two folders can differ in nothing but their capitals.
+            let file = file_of(store, Path::new("/media/Photos/Camera"));
+            assert_eq!(file, file_of(store, Path::new("/media/Photos/Camera/")));
+            assert_ne!(file, file_of(store, Path::new("/media/photos/CAMERA")));
+            assert_ne!(file, file_of(store, Path::new("/media/Photos/Camera 2")));
+        }
         // The hash is fixed: files written by an earlier build are found.
         assert_eq!(hash("d:\\photos\\camera"), 0xd81b_0d00_eef7_2953);
     }

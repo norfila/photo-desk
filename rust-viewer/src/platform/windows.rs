@@ -994,7 +994,8 @@ pub fn control_key_down() -> bool {
 }
 
 /// Whether a physical screen point lies on a currently connected monitor.
-pub fn point_on_monitor(x: f32, y: f32) -> bool {
+/// Windows counts them alike for every window, whatever its scale.
+pub fn point_on_monitor(x: f32, y: f32, _scale: f32) -> bool {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
     let point = POINT {
@@ -1044,12 +1045,12 @@ pub fn show_error(message: &str) {
 }
 
 /// Open Explorer with `path` selected.
-pub fn reveal_in_explorer(path: &Path) {
+pub fn show_in_folder(path: &Path) {
     let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
 }
 
 /// Open a folder in Explorer.
-pub fn open_in_explorer(folder: &Path) {
+pub fn open_in_file_manager(folder: &Path) {
     let _ = std::process::Command::new("explorer.exe").arg(folder).spawn();
 }
 

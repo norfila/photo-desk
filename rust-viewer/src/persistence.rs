@@ -1,7 +1,7 @@
 //! Native JSON preferences.
 
 use crate::lang::t;
-use crate::library::{absolute_path, app_data_dir, atomic_write, backup_corrupt};
+use crate::library::{absolute_path, app_data_dir, atomic_write, backup_corrupt, compared, same_place};
 use crate::presets::{FilterPreset, Presets};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -376,13 +376,13 @@ impl Browsing {
         browsing
     }
     /// Whether `folder` is in the tree already: one of its folders, or a
-    /// folder inside one, whatever the case of its letters.
+    /// folder inside one.
     pub fn in_tree(&self, folder: &std::path::Path) -> bool {
         in_roots(&self.roots, folder)
     }
     /// Adds a folder the tree starts from. False if it is there already.
     pub fn add_root(&mut self, folder: &str) -> bool {
-        if folder.is_empty() || self.roots.len() >= ROOTS || self.roots.iter().any(|root| root.eq_ignore_ascii_case(folder)) {
+        if folder.is_empty() || self.roots.len() >= ROOTS || self.roots.iter().any(|root| same_place(root, folder)) {
             return false;
         }
         self.roots.push(folder.to_owned());
@@ -390,12 +390,12 @@ impl Browsing {
     }
 }
 
-/// Whether `folder` is one of `roots` or lies inside one, whatever the case
-/// of its letters.
+/// Whether `folder` is one of `roots` or lies inside one; on Windows
+/// whatever the case of its letters.
 pub fn in_roots(roots: &[String], folder: &std::path::Path) -> bool {
-    let lower = |path: &str| std::path::PathBuf::from(path.to_lowercase());
-    let folder = lower(&folder.to_string_lossy());
-    roots.iter().any(|root| folder.starts_with(lower(root)))
+    let compared = |path: &str| std::path::PathBuf::from(&*compared(path));
+    let folder = compared(&folder.to_string_lossy());
+    roots.iter().any(|root| folder.starts_with(compared(root)))
 }
 
 #[derive(Serialize)]
@@ -589,7 +589,7 @@ impl SettingsStore {
     pub fn remember_folder(&mut self, folder: &str) {
         self.last_folder = folder.to_owned();
         self.recent_folders
-            .retain(|f| !f.eq_ignore_ascii_case(folder));
+            .retain(|f| !same_place(f, folder));
         self.recent_folders.insert(0, folder.to_owned());
         self.recent_folders.truncate(RECENT_FOLDERS);
     }
@@ -668,7 +668,8 @@ mod tests {
         store.browsing.folders = true;
         store.browsing.info = false;
         assert!(store.browsing.add_root(r"C:\Photos"));
-        assert!(!store.browsing.add_root(r"c:\photos"), "the same folder again");
+        let again = if cfg!(windows) { r"c:\photos" } else { r"C:\Photos" };
+        assert!(!store.browsing.add_root(again), "the same folder again");
         store.save().unwrap();
         let loaded = SettingsStore::load(&path);
         assert_eq!(loaded.browsing, store.browsing);

@@ -1361,7 +1361,15 @@ fn recent_folders_are_newest_first_without_duplicates() {
     for folder in [r"D:\A", r"D:\B", r"d:\a", r"D:\C"] {
         settings.remember_folder(folder);
     }
-    assert_eq!(settings.recent_folders, vec![r"D:\C", r"d:\a", r"D:\B"]);
+    if cfg!(windows) {
+        assert_eq!(settings.recent_folders, vec![r"D:\C", r"d:\a", r"D:\B"]);
+    } else {
+        // Here other letters are another folder; the same one comes once.
+        assert_eq!(settings.recent_folders, vec![r"D:\C", r"d:\a", r"D:\B", r"D:\A"]);
+        settings.remember_folder(r"d:\a");
+        settings.remember_folder(r"D:\C");
+        assert_eq!(settings.recent_folders, vec![r"D:\C", r"d:\a", r"D:\B", r"D:\A"]);
+    }
     assert_eq!(settings.last_folder, r"D:\C");
     for index in 0..20 {
         settings.remember_folder(&format!(r"D:\{index}"));
@@ -3809,11 +3817,12 @@ fn the_grid_draws_and_loads_only_the_rows_in_view() {
 }
 
 /// A notch of the mouse wheel scrolls the grid as far as Windows' mouse
-/// settings say: 100 points at its usual 3 lines.
+/// settings say: 100 points at its usual 3 lines. The other systems have a
+/// step of their own.
 #[test]
 fn a_wheel_notch_scrolls_the_grid_as_far_as_windows_says() {
     let mut app = grid_folder(400);
-    let step = crate::platform::wheel_scroll_lines() * 100. / 3.;
+    let step = crate::platform::wheel_scroll_lines() * (100. / 3.);
     assert_eq!(app.ctx.options(|o| o.input_options.line_scroll_speed), step);
     let before = grid_tile(&mut app, "g000.jpg", 0.1);
     frame(&mut app, 1280., 0.12, vec![Event::PointerMoved(before + egui::vec2(0., 100.))]);
@@ -4820,7 +4829,9 @@ fn preferences_are_grouped_in_sections_and_saved() {
         click(&mut app, 1280., find_texts(&output, section)[0].center(), time + 0.05);
         let output = frame(&mut app, 1280., time + 0.1, vec![]);
         for setting in settings {
-            assert!(find_text(&output, setting).is_some(), "{setting} under {section}");
+            // These two exist on Windows only.
+            let elsewhere = setting.contains("title bar") || ["Open from Windows", "Set up double-click opening…"].contains(setting);
+            assert_eq!(find_text(&output, setting).is_some(), cfg!(windows) || !elsewhere, "{setting} under {section}");
         }
         time += 0.2;
     }

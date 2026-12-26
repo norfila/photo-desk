@@ -1119,8 +1119,9 @@ mod tests {
         photo(&a, 24);
         photo(&b, 30);
         let shared = Arc::new(Shared::default());
-        // Named in another case: the store does not tell them apart.
-        shared.skip.lock().unwrap().insert(PathBuf::from(held.to_string_lossy().to_uppercase()));
+        // On Windows in another case: the store does not tell them apart there.
+        let named = if cfg!(windows) { PathBuf::from(held.to_string_lossy().to_uppercase()) } else { held.clone() };
+        shared.skip.lock().unwrap().insert(named);
         let end = start(&store, &[&photos], &shared, 0, u64::MAX).end();
         assert_eq!((end.state, end.done, end.read, end.made), (State::Done, 2, 1, 2));
         assert!(!record_store::file_of(&store, &held).exists(), "the program writes its records");
@@ -1184,16 +1185,21 @@ mod tests {
         // The program gets busy right after the first thumbnail is written
         // (the second write after the folder's records). With one decoder,
         // the photo it may have begun meanwhile is finished; no other is.
-        let pausing = shared.clone();
+        // On a busy computer this is noticed late, and there are more by then.
+        let (pausing, there) = (shared.clone(), Arc::new(AtomicUsize::new(0)));
+        let (counting, made) = (there.clone(), (store.clone(), all.clone()));
         let one = Config { threads: 1, ..config(&store, &[&photos], 0, u64::MAX) };
         let run = start_with(one, &shared, move |call| {
             if call == 1 {
                 pausing.pause.store(true, Ordering::Relaxed);
+                let (store, all) = &made;
+                counting.store(all.iter().filter(|photo| thumb_store::is_current(store, photo)).count(), Ordering::Relaxed);
             }
         });
         let paused = run.wait(|progress| progress.state == State::Paused);
         assert_eq!(paused.phase, Phase::Thumbnails);
-        assert!((1..=2).contains(&paused.made), "it waits before the next photo: {paused:?}");
+        let there = there.load(Ordering::Relaxed);
+        assert!((1..=there + 1).contains(&paused.made) && paused.made < all.len(), "it waits before the next photo: {there}, {paused:?}");
         thread::sleep(Duration::from_millis(150));
         assert_eq!(run.preparer.progress().made, paused.made, "nothing begun while it waits");
         // Dropped: it ends without writing more, even while it waits.

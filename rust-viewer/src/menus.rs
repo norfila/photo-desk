@@ -84,7 +84,7 @@ impl PhotoApp {
             .settings
             .recent_folders
             .iter()
-            .filter(|f| !f.eq_ignore_ascii_case(&self.settings.last_folder))
+            .filter(|f| !library::same_place(f, &self.settings.last_folder))
             .filter(|f| Path::new(f).is_dir())
             .cloned()
             .collect();
@@ -203,7 +203,7 @@ impl PhotoApp {
             PhotoAsk::Location => self.open_location_editor(Vec::new()),
             PhotoAsk::Reveal => {
                 if let Some(photo) = self.review_target() {
-                    platform::reveal_in_explorer(&photo);
+                    platform::show_in_folder(&photo);
                 }
             }
             PhotoAsk::Position(ask) => {

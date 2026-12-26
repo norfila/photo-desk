@@ -483,7 +483,7 @@ impl PhotoApp {
             }
             Some(Act::ReadKeywords(folder)) => self.read_keywords_from(folder),
             Some(Act::Explorer(folder)) => {
-                platform::open_in_explorer(&folder);
+                platform::open_in_file_manager(&folder);
             }
             None => (),
         }
