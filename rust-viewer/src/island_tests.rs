@@ -2179,11 +2179,23 @@ fn the_maps_credit_and_the_count_of_photos_are_whole_on_every_map() {
     }
 }
 
-/// The location editor's map has only the credit at its lower edge. With the
-/// window at its smallest and the list at its highest, the map is so low that
-/// its buttons come close.
+/// The location editor's map has only the credit at its lower edge. However
+/// far the list is pulled up, the map stays high enough for its buttons with
+/// the credit under them.
 #[test]
 fn the_maps_credit_is_whole_in_the_smallest_location_editor() {
+    let lowest = place_list::MAP_LOWEST;
+    WINDOW_HEIGHT.set(640.);
+    let mut app = located_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    app.open_location_editor(vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")]);
+    frame(&mut app, 1280., 0.1, vec![]);
+    frame(&mut app, 1280., 0.2, vec![]);
+    let map = app.canvas_rect;
+    // Grabbed just under the line where the map meets the list.
+    drag(&mut app, map.center_bottom() + egui::vec2(0., 3.), map.center_top(), 0.3);
+    assert!(map.height() > lowest + 20. && (app.canvas_rect.height() - lowest).abs() < 1., "from {map:?} to {:?}", app.canvas_rect);
+
     for (wide, (layer, credit)) in [false, true].into_iter().flat_map(|wide| CREDITS.map(|credit| (wide, credit))) {
         let mut app = located_folder();
         if wide {
@@ -2192,7 +2204,7 @@ fn the_maps_credit_is_whole_in_the_smallest_location_editor() {
         app.settings.preferences.map_layer = layer.into();
         app.place.map.stay_offline();
         app.open_location_editor(vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")]);
-        for (step, size) in [(544., 184.), (544., 400.), (700., 184.), (1180., 184.)].into_iter().enumerate() {
+        for (step, size) in [(544., lowest), (544., 400.), (700., lowest), (1180., lowest)].into_iter().enumerate() {
             let area = Rect::from_min_size(egui::pos2(0., 48.), size.into());
             map_in(&mut app, area, true, step as f64);
             let shown = map_in(&mut app, area, true, step as f64 + 0.5);

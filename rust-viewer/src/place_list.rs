@@ -20,6 +20,10 @@ use crate::gps::Position;
 
 const ROW: f32 = 34.;
 const LIST_HEIGHT: (f32, f32) = (150., 560.);
+/// The height the map keeps, however far the list is pulled up: its buttons
+/// fit there and, under them, two lines that say whose map it is, also in a
+/// font with tall letters such as Windows'.
+pub(super) const MAP_LOWEST: f32 = 200.;
 const DETAILS_WIDTH: f32 = 316.;
 /// The bar above the map (what can be done) and the one under the list
 /// (Discard, Apply, Close).
@@ -569,7 +573,8 @@ impl PhotoApp {
         let Some(mut editor) = self.place.editor.take() else {
             return;
         };
-        let tallest = LIST_HEIGHT.1.min(root.ctx().content_rect().height() * 0.5).max(LIST_HEIGHT.0);
+        let room = root.available_height() - MAP_LOWEST;
+        let tallest = LIST_HEIGHT.1.min(root.ctx().content_rect().height() * 0.5).min(room).max(LIST_HEIGHT.0);
         let mut events = RowEvents::default();
         egui::Panel::bottom("location-list")
             .default_size(226.)
