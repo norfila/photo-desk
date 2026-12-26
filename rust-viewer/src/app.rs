@@ -227,6 +227,9 @@ pub struct PhotoApp {
     /// Whether the window was fullscreen when it was last looked at.
     #[cfg(target_os = "macos")]
     was_fullscreen: Option<bool>,
+    /// Whether the window was drawn since `logic` was last called.
+    #[cfg(not(windows))]
+    drawn: bool,
     /// Distinct values per field, for the filter's suggestions and editors.
     facets: crate::filters::Facets,
     facets_dirty: bool,
@@ -418,6 +421,8 @@ impl PhotoApp {
             window_fullscreen: false,
             #[cfg(target_os = "macos")]
             was_fullscreen: None,
+            #[cfg(not(windows))]
+            drawn: false,
             facets: crate::filters::Facets::default(),
             facets_dirty: true,
             facets_built: now,
@@ -1025,7 +1030,7 @@ impl PhotoApp {
             if !paths.is_empty() {
                 self.open_paths(paths, true);
             }
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.come_forward();
         }
         while let Ok((token, result, preferred, stored)) = self.scan_rx.try_recv() {
             if token != self.scan_token {
@@ -1201,6 +1206,29 @@ impl PhotoApp {
             self.slide_due = Instant::now()
                 + Duration::from_secs(self.settings.preferences.slideshow_seconds as u64);
         }
+    }
+    /// The window shows itself: it has something new, or something to ask.
+    fn come_forward(&self) {
+        #[cfg(not(windows))]
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // Under Wayland no window can put itself in front. The desktop tells
+        // the user then that this one is waiting.
+        #[cfg(target_os = "linux")]
+        if self.ctx.input(|input| input.viewport().focused) != Some(true) {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+    }
+    /// Before each drawing, and alone while the window is covered or in the
+    /// Dock: photos opened from outside, results of the work in the
+    /// background and closing do not wait until somebody looks.
+    #[cfg(not(windows))]
+    fn go_on_unseen(&mut self, ctx: &Context) {
+        if !std::mem::take(&mut self.drawn) {
+            self.poll();
+        }
+        self.guard_close(ctx);
+        ctx.request_repaint_after(Duration::from_millis(100));
     }
     fn apply_filter(&mut self, preferred: Option<PathBuf>) {
         // A rule on what can be proposed needs it worked out first.
@@ -4003,7 +4031,15 @@ impl PhotoApp {
 }
 impl eframe::App for PhotoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.render(ui)
+        self.render(ui);
+        #[cfg(not(windows))]
+        {
+            self.drawn = true;
+        }
+    }
+    #[cfg(not(windows))]
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.go_on_unseen(ctx);
     }
     /// Verification screenshots can show a pointer resting on a control.
     fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {

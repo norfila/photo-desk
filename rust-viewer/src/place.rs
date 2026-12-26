@@ -455,6 +455,8 @@ impl PhotoApp {
             if self.positions_wait() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.place.ask = Some(After::Close);
+                #[cfg(not(windows))]
+                self.come_forward();
             } else if writing {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.close_after_writing = true;

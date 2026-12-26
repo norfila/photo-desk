@@ -3622,6 +3622,71 @@ fn positions_that_wait_are_asked_about_before_they_would_be_lost() {
     assert_eq!(app.message, t("position.apply_first"));
 }
 
+/// One turn while the window is in the Dock: the window toolkit draws
+/// nothing then and calls `logic` alone. What the app tells the window to do.
+#[cfg(not(windows))]
+fn turn_unseen(app: &mut PhotoApp, closing: bool) -> Vec<egui::ViewportCommand> {
+    let ctx = app.ctx.clone();
+    let mut input = RawInput::default();
+    let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    window.minimized = Some(true);
+    if closing {
+        window.events.push(egui::ViewportEvent::Close);
+    }
+    let mut output = ctx.run_logic(&input, |ctx| app.go_on_unseen(ctx));
+    output.viewport_commands.remove(&egui::ViewportId::ROOT).unwrap_or_default()
+}
+#[cfg(not(windows))]
+fn comes_forward(commands: &[egui::ViewportCommand]) -> bool {
+    commands.contains(&egui::ViewportCommand::Minimized(false)) && commands.contains(&egui::ViewportCommand::Focus)
+}
+
+/// A photo opened from outside while the window is covered or in the Dock
+/// is shown, and the window comes forward with it.
+#[cfg(not(windows))]
+#[test]
+fn a_window_out_of_sight_opens_what_it_is_handed() {
+    let mut app = viewer();
+    let folder = app.settings.path.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&folder).unwrap();
+    let photo = folder.canonicalize().unwrap().join("from outside.png");
+    image::RgbImage::new(8, 6).save(&photo).unwrap();
+    let (tx, rx) = mpsc::channel();
+    app.ipc_rx = rx;
+    frame(&mut app, 1280., 0.1, vec![]);
+    assert!(!comes_forward(&turn_unseen(&mut app, false)), "nothing came");
+    tx.send(vec![photo.clone()]).unwrap();
+    assert!(comes_forward(&turn_unseen(&mut app, false)));
+    assert_eq!(app.current, Some(photo));
+    assert!(!comes_forward(&turn_unseen(&mut app, false)), "once");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Quit, and the close entry of a dock or task bar, also reach a window
+/// that is out of sight. It asks about positions that wait as any other.
+#[cfg(not(windows))]
+#[test]
+fn a_window_out_of_sight_asks_before_it_closes() {
+    let cancels = |commands: &[egui::ViewportCommand]| commands.contains(&egui::ViewportCommand::CancelClose);
+    let mut app = on_the_map();
+    assert!(!cancels(&turn_unseen(&mut app, true)), "nothing waits: it closes");
+    let canvas = app.canvas_rect;
+    app.drop_on_map(&[PathBuf::from("c.jpg")], canvas.center(), canvas);
+    let commands = turn_unseen(&mut app, true);
+    assert!(cancels(&commands) && comes_forward(&commands));
+    assert_eq!(app.place.ask, Some(place::After::Close));
+    app.place.ask = None;
+    app.discard_positions();
+
+    // Ratings on their way into the photos: it closes once they are there.
+    app.writes_waiting.set(1);
+    app.writer_active.set(Instant::now());
+    let commands = turn_unseen(&mut app, true);
+    assert!(cancels(&commands) && !comes_forward(&commands), "it stays where it is");
+    app.writes_waiting.set(0);
+    assert!(turn_unseen(&mut app, false).contains(&egui::ViewportCommand::Close));
+}
+
 /// The right-click menu of a photo in the filmstrip copies its coordinates
 /// as text that pastes onto other photos. They are under Position.
 #[test]
