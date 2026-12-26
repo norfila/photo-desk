@@ -952,6 +952,14 @@ The environment variable `PHOTO_DESK_DATA_DIR` names another folder, for instanc
 something without touching your settings. On a Mac and on Linux a window started that way is
 separate from one that is open already; on Windows close that one first.
 
+On a Mac, macOS keeps a small file of its own as well,
+`~/Library/Preferences/io.github.norfila.photo-desk.plist`, with the size of the dialogs for
+choosing files and the folders last chosen in them.
+
+To remove Photo Desk, delete its folder on Windows, move it from the Applications folder to
+the Trash on a Mac, or run `sudo apt remove photo-desk` on Linux. The settings folder stays
+until you delete it too. Ratings, keywords and positions saved with your photos stay there.
+
 ## Keyboard
 
 Defaults follow Lightroom Classic. Change any of them under **Preferences → Keyboard →
