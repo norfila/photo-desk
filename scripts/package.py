@@ -32,6 +32,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -281,20 +282,31 @@ def for_mac(version: str, codecs: Path, options) -> Path:
     check_content(app)
     (image / "Applications").symlink_to("/Applications")
     file = DIST / f"{PROGRAM}-{version}-macos-universal.dmg"
-    run("hdiutil", "create", "-quiet", "-volname", NAME, "-srcfolder", image, "-ov", "-format", "UDZO", file)
+    hdiutil("create", "-volname", NAME, "-srcfolder", image, "-ov", "-format", "UDZO", file)
     # The app as a user gets it: out of the finished file.
     with tempfile.TemporaryDirectory() as folder:
         mounted = Path(folder) / "image"
         mounted.mkdir()
-        run("hdiutil", "attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", mounted, file, stderr=subprocess.DEVNULL)
+        hdiutil("attach", "-nobrowse", "-readonly", "-mountpoint", mounted, file)
         try:
             copied = Path(folder) / app.name
             run("ditto", mounted / app.name, copied)
         finally:
-            run("hdiutil", "detach", "-quiet", mounted)
+            hdiutil("detach", mounted)
         run("codesign", "--verify", "--deep", "--strict", copied)
         check_reads_raw(copied / "Contents" / "MacOS" / PROGRAM)
     return file
+
+
+def hdiutil(*command) -> None:
+    """Tries again when it fails: a disk is busy for a moment while other programs look at it."""
+    for wait in (2, 5, 10, None):
+        done = subprocess.run(["hdiutil", *(str(part) for part in command)], capture_output=True, text=True)
+        if done.returncode == 0:
+            return
+        if wait is None:
+            sys.exit(f"hdiutil {command[0]}: {done.stderr.strip()}")
+        time.sleep(wait)
 
 
 def mac_app(folder: Path, name: str, identifier: str, version: str, codecs: Path, targets: list, options, variables=None) -> Path:
