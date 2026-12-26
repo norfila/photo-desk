@@ -64,7 +64,17 @@ pub fn storage(path: &Path) -> Storage {
 }
 
 pub fn sidecar_path(path: &Path) -> PathBuf {
-    path.with_extension("xmp")
+    let usual = path.with_extension("xmp");
+    // Some programs write its ending in capitals. Where that makes it another
+    // name, the file that is there counts: a second one beside it would leave
+    // each program with its own.
+    if cfg!(not(windows)) && !usual.exists() {
+        let capitals = path.with_extension("XMP");
+        if capitals.exists() {
+            return capitals;
+        }
+    }
+    usual
 }
 
 /// Whether the photo's position is kept in XMP (a sidecar, a PNG's packet)
@@ -1507,6 +1517,25 @@ mod tests {
         assert_eq!(read_review(&path).unwrap(), FileReview { rating: Some(3), flag: Some("reject") });
         assert_eq!(storage(Path::new("a.bmp")), Storage::LibraryOnly);
         assert_eq!(write_review(Path::new("missing.bmp"), 3, "none").unwrap(), Storage::LibraryOnly);
+    }
+
+    /// A sidecar another program wrote as `.XMP` is the photo's own: it is
+    /// read and changed, and no second one appears beside it.
+    #[test]
+    fn a_sidecar_in_capitals_is_the_photos_own() {
+        let photo = temporary("DSC_0002.NEF");
+        fs::write(&photo, b"not really raw data").unwrap();
+        write_review(&photo, 3, "none").unwrap();
+        fs::rename(photo.with_extension("xmp"), photo.with_extension("XMP")).unwrap();
+        assert_eq!(read_review(&photo).unwrap().rating, Some(3));
+        write_review(&photo, 5, "none").unwrap();
+        assert_eq!(read_review(&photo).unwrap().rating, Some(5));
+        let beside = fs::read_dir(photo.parent().unwrap()).unwrap().filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+        let stem = photo.file_stem().unwrap().to_str().unwrap();
+        let sidecars: Vec<String> = beside.filter(|name| name.starts_with(stem) && name.to_lowercase().ends_with(".xmp")).collect();
+        assert_eq!(sidecars.len(), 1, "{sidecars:?}");
+        fs::remove_file(photo.with_file_name(&sidecars[0])).unwrap();
+        fs::remove_file(photo).unwrap();
     }
 
     #[test]

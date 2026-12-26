@@ -53,7 +53,9 @@ pub fn run(mode: Mode, photos: &[PathBuf], destination: &Path) -> Report {
             .then(|| review_xmp::sidecar_path(photo))
             .filter(|s| !carried.contains(s) && s.is_file());
         let sidecar_target = sidecar.as_ref().and_then(|s| s.file_name()).map(|n| destination.join(n));
-        if target.exists() || sidecar_target.as_ref().is_some_and(|t| t.exists()) {
+        // A sidecar there may have its ending in the other letters.
+        let taken = |t: &PathBuf| t.exists() || (cfg!(not(windows)) && review_xmp::sidecar_path(&target).exists());
+        if target.exists() || sidecar_target.as_ref().is_some_and(taken) {
             report.skipped.push(photo.clone());
             continue;
         }
@@ -199,6 +201,27 @@ mod tests {
         assert!(!from.join("a.cr2").exists() && !from.join("a.xmp").exists());
         assert_eq!(read(&to.join("c.jpg")), "old c", "an existing file is never replaced");
         assert_eq!(read(&from.join("c.jpg")), "new c", "and the skipped photo stays");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Some programs write a sidecar's ending in capitals. It goes along as it
+    /// is, and meets the one at the destination whatever its letters are.
+    #[test]
+    fn a_sidecar_in_capitals_goes_along() {
+        let root = folder("capitals");
+        let (from, to) = (root.join("from"), root.join("to"));
+        write(&from.join("a.cr2"), "raw a");
+        write(&from.join("a.XMP"), "rating a");
+        write(&from.join("b.cr2"), "raw b");
+        write(&from.join("b.XMP"), "rating b");
+        write(&to.join("b.xmp"), "another rating");
+        let report = run(Mode::Move, &[from.join("a.cr2"), from.join("b.cr2")], &to);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.done, vec![(from.join("a.cr2"), to.join("a.cr2"))]);
+        assert_eq!(report.skipped, vec![from.join("b.cr2")]);
+        assert_eq!(read(&to.join("a.XMP")), "rating a");
+        assert!(!from.join("a.XMP").exists());
+        assert_eq!((read(&from.join("b.XMP")), read(&to.join("b.xmp"))), ("rating b".into(), "another rating".into()));
         std::fs::remove_dir_all(root).unwrap();
     }
 

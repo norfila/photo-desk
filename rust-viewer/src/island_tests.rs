@@ -4434,9 +4434,10 @@ fn an_opened_folder_joins_the_tree() {
     assert!(find_text(&shown, &file_name(&root)).is_some());
     assert_eq!(crate::persistence::SettingsStore::load(&app.settings.path).browsing.roots, [root.to_string_lossy()], "kept");
 
-    // Inside it, in any spelling: the tree opens down to it, nothing joins.
+    // Inside it: the tree opens down to it, nothing joins. In any spelling,
+    // on a disk that takes capitals and small letters for the same.
     let upper = PathBuf::from(root.join("2024").to_string_lossy().to_uppercase());
-    app.open_paths(vec![upper], false);
+    app.open_paths(vec![if upper.exists() { upper } else { root.join("2024") }], false);
     until(&mut app, &mut clock, "the folder inside", |app, _| app.paths.len() == 3 && app.folders.current.as_ref().is_some_and(|f| f.ends_with("2024")));
     app.open_paths(vec![root.join("2024").join("2 Rügen")], false);
     until(&mut app, &mut clock, "the folder further inside", |app, _| app.paths.len() == 2 && app.folders.current.as_ref().is_some_and(|f| f.ends_with("2 Rügen")));
