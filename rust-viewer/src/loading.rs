@@ -469,9 +469,15 @@ impl Loader {
             quick: false,
         }]);
     }
+    /// A folder is opened or read again: a photo that could not be read may
+    /// be there now. It may have been on a drive that was out of reach, which
+    /// changes neither its date nor its size.
+    pub fn try_failed_again(&self) {
+        self.failed.lock().unwrap().clear();
+    }
     /// A filmstrip thumbnail; `quick`: nothing is shown for it yet, so the
     /// embedded picture is wanted first. One that could not be made is tried
-    /// again once the file is another one.
+    /// again once the file is another one, or see `try_failed_again`.
     pub fn request_thumbnail(&self, path: &Path, quick: bool) {
         let failed = |path: &Path| self.failed.lock().unwrap().get(path).is_some_and(|before| *before == signature(path));
         if self.thumbnail(path).is_none() && !failed(path) {
@@ -764,7 +770,7 @@ mod tests {
 
     /// A view asks at each drawing for the thumbnails it lacks, and each
     /// answer asks for a drawing. For a damaged photo that ends after one
-    /// attempt, until its file has changed.
+    /// attempt, until its file has changed or its folder is read again.
     #[cfg(not(windows))]
     #[test]
     fn a_damaged_photo_is_tried_once_until_its_file_changes() {
@@ -779,6 +785,11 @@ mod tests {
         assert!(loader.receiver.recv_timeout(patience).unwrap().result.is_err());
         loader.request_thumbnail(&photo, false);
         assert!(loader.receiver.recv_timeout(nothing).is_err(), "not again");
+        loader.try_failed_again();
+        loader.request_thumbnail(&photo, false);
+        assert!(loader.receiver.recv_timeout(patience).unwrap().result.is_err(), "its folder is read again");
+        loader.request_thumbnail(&photo, false);
+        assert!(loader.receiver.recv_timeout(nothing).is_err(), "and not again");
         image::RgbImage::new(8, 6).save(&photo).unwrap();
         loader.request_thumbnail(&photo, false);
         assert!(loader.receiver.recv_timeout(patience).unwrap().result.is_ok(), "now it is one");

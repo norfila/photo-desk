@@ -686,6 +686,7 @@ impl PhotoApp {
             self.folder_view = view_before;
         }
         self.grid_ask_again();
+        self.loader.try_failed_again();
         if external && selected.is_some() {
             self.focused = self.settings.preferences.external_focused;
             self.viewer_info = false;
@@ -6236,6 +6237,26 @@ mod tests {
         app.current = Some("last.jpg".into());
         app.apply_filter(Some("first.jpg".into()));
         assert_eq!(app.current, Some("last.jpg".into()));
+    }
+    /// A drive that was out of reach for a moment leaves its photos' dates and
+    /// sizes as they were: opening the folder again is what tries them again.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_opened_again_tries_the_photos_that_could_not_be_read() {
+        let mut app = app();
+        let folder = app.settings.path.parent().unwrap().join("stumbled");
+        std::fs::create_dir_all(&folder).unwrap();
+        let photo = folder.join("photo.jpg");
+        std::fs::write(&photo, b"no picture").unwrap();
+        let answered = |app: &PhotoApp, patience: u64| {
+            app.loader.request_thumbnail(&photo, false);
+            app.loader.receiver.recv_timeout(Duration::from_millis(patience)).is_ok()
+        };
+        assert!(answered(&app, 10_000));
+        assert!(!answered(&app, 200), "not again by itself");
+        app.open_paths(vec![folder.clone()], false);
+        assert!(answered(&app, 10_000), "tried again");
+        std::fs::remove_dir_all(folder).unwrap();
     }
     /// The store's upkeep and the preparer as the app drives them: the tree
     /// is prepared in the background, its folders counting as never used;
