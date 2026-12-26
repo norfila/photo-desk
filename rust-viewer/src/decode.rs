@@ -1,5 +1,7 @@
-//! Read-only image decoding. WIC does the first, reduced native decode; LibRaw
-//! handles camera files in-process, without a child process.
+//! Read-only image decoding. The system's own reader does the first, reduced
+//! decode (WIC on Windows, ImageIO on a Mac; on Linux readers written in Rust
+//! and libheif); LibRaw handles camera files in-process, without a child
+//! process.
 use crate::types::{AnimationFrame, Decoded, Metadata};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, RgbaImage};
 use std::fs::File;
@@ -23,6 +25,12 @@ pub fn extension(path: &Path) -> String {
 
 pub fn is_raw(path: &Path) -> bool {
     RAW_EXTENSIONS.contains(&extension(path).as_str())
+}
+
+/// Photos whose container says how they are to be turned. Their reader does
+/// that, not their EXIF data.
+fn is_heif(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "heic" | "heif" | "hif" | "avif")
 }
 
 /// Preference: develop RAW sensor data when zooming past the camera preview.
@@ -60,9 +68,8 @@ pub fn decode(path: &Path, max_edge: Option<u32>, detail: bool) -> Result<Decode
                     max_edge.is_some_and(|edge| value.3[0].max(value.3[1]) > edge),
                 )
             }
-            Err(native_error)
-                if matches!(extension(path).as_str(), "heic" | "heif" | "hif" | "avif") =>
-            {
+            #[cfg(windows)]
+            Err(native_error) if is_heif(path) => {
                 let (pixels,width,height,original) = heif::decode(path,max_edge,&mut metadata)
                     .map_err(|error| crate::lang::tf("error.decode_heif", &[("error", &error), ("native", &native_error)]))?;
                 (
@@ -74,6 +81,8 @@ pub fn decode(path: &Path, max_edge: Option<u32>, detail: bool) -> Result<Decode
                     max_edge.is_some_and(|edge| original[0].max(original[1]) > edge),
                 )
             }
+            #[cfg(not(windows))]
+            Err(error) if is_heif(path) => return Err(crate::lang::tf("error.decode_heif", &[("error", &error)])),
             Err(native_error) => {
                 let (image, original) =
                     decode_other(path, max_edge, &mut metadata).map_err(|e| {
@@ -93,7 +102,7 @@ pub fn decode(path: &Path, max_edge: Option<u32>, detail: bool) -> Result<Decode
         }
     };
     // LibRaw's developed pixels and HEIF's item transforms are already oriented.
-    if !is_raw(path) && !matches!(extension(path).as_str(), "heic" | "heif" | "hif" | "avif") {
+    if !is_raw(path) && !is_heif(path) {
         (pixels, width, height) = orient(pixels, width, height, orientation);
         if orientation >= 5 && orientation <= 8 {
             original_size.swap(0, 1);
@@ -888,39 +897,33 @@ fn header_dimensions(path: &Path) -> Result<[u32; 2], String> {
     Err("Image dimensions were not found in its header".into())
 }
 
+/// Cameras set to Adobe RGB often add no profile: the photo's EXIF data only
+/// says that it is not sRGB, and names the other one by its number.
+#[cfg(not(windows))]
+fn is_marked_adobe_rgb(exif: &exif::Exif) -> bool {
+    let space = exif.get_field(exif::Tag::ColorSpace, exif::In::PRIMARY).and_then(|field| field.value.get_uint(0));
+    let is_r03 = exif.get_field(exif::Tag::InteroperabilityIndex, exif::In::PRIMARY).is_some_and(|field| match &field.value {
+        exif::Value::Ascii(texts) => texts.iter().any(|text| text.starts_with(b"R03")),
+        _ => false,
+    });
+    space == Some(2) || (space == Some(0xFFFF) && is_r03)
+}
+
 #[cfg(windows)]
 #[path = "decode/windows.rs"]
 mod native;
 
-#[cfg(not(windows))]
-mod native {
-    use super::*;
-    pub(super) type Pixels = (Vec<u8>, u32, u32, [u32; 2], u32);
-    pub(super) fn dimensions(_: &Path) -> Result<[u32; 2], String> {
-        Err("WIC is available on Windows".into())
-    }
-    pub(super) fn decode_file(
-        _: &Path,
-        _: Option<u32>,
-        _: &mut Metadata,
-    ) -> Result<Pixels, String> {
-        Err("WIC is available on Windows".into())
-    }
-    pub(super) fn decode_memory(
-        bytes: &[u8],
-        max_edge: Option<u32>,
-        _: &mut Metadata,
-    ) -> Result<Pixels, String> {
-        let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
-        let original = [image.width(), image.height()];
-        let image = resize(image, max_edge).into_rgba8();
-        let (w, h) = image.dimensions();
-        Ok((image.into_raw(), w, h, original, 1))
-    }
-    pub(super) fn convert_icc(_: &[u8], _: u32, _: u32, _: &[u8]) -> Result<Vec<u8>, String> {
-        Err("WIC color conversion is available on Windows".into())
-    }
-}
+#[cfg(target_os = "macos")]
+#[path = "decode/macos.rs"]
+mod native;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+use portable as native;
+
+// Also tested on a Mac.
+#[cfg(any(not(any(windows, target_os = "macos")), all(target_os = "macos", test)))]
+#[path = "decode/portable.rs"]
+mod portable;
 
 /// Details only decoding finds (the picture's size and colour). Writing a
 /// rating, keywords or a position into a photo leaves them as they were.
@@ -1005,6 +1008,8 @@ fn codec_in_source(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+// A Mac reads these pictures itself.
+#[cfg(not(target_os = "macos"))]
 #[path = "decode/heif.rs"]
 mod heif;
 #[path = "decode/metadata_extra.rs"]
@@ -1013,6 +1018,9 @@ mod metadata_extra;
 mod raw;
 #[path = "decode/quick.rs"]
 pub mod quick;
+#[cfg(test)]
+#[path = "decode/picture_tests.rs"]
+mod picture_tests;
 #[cfg(test)]
 #[path = "decode/raw_tests.rs"]
 mod raw_tests;
@@ -1141,6 +1149,7 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(windows)]
     fn bundled_heif_decoder_works_without_windows_extension() {
         let path = workspace().join("artifacts/codec-fixtures/sample.heic");
         if !path.exists() {

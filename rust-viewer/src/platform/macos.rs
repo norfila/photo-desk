@@ -9,7 +9,7 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSApplication, NSApplicationTerminateReply, NSApplicationWillFinishLaunchingNotification, NSColor, NSModalResponseOK,
+    NSAlert, NSAlertStyle, NSApplication, NSApplicationTerminateReply, NSApplicationWillFinishLaunchingNotification, NSColor, NSColorSpace, NSModalResponseOK,
     NSOpenPanel, NSSavePanel, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::CGPoint;
@@ -59,6 +59,9 @@ pub fn tint_other_title_bars(background: [u8; 3], _text: [u8; 3]) -> Option<bool
     (!others.is_empty()).then_some(true)
 }
 fn tint(window: &NSWindow, background: [u8; 3]) {
+    // What the app draws is sRGB. Unless told so, macOS shows the values as
+    // they are, and too strong on a screen that can do more.
+    window.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
     let [r, g, b] = background.map(|channel| f64::from(channel) / 255.);
     window.setTitlebarAppearsTransparent(true);
     window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.)));

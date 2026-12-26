@@ -40,12 +40,16 @@ rustix = { version = "=1.1.6", features = ["fs", "process"] }
 objc2 = "=0.6.5"
 block2 = "=0.6.2"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSHTTPCookieStorage", "NSKeyValueCoding", "NSNotification", "NSObject", "NSOperation", "NSRange", "NSString", "NSURL", "NSURLCache", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSValue", "objc2-core-foundation"] }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSAlert", "NSAppearance", "NSApplication", "NSColor", "NSGraphics", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSUserInterfaceItemIdentification", "NSWindow", "NSWorkspace", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSAlert", "NSAppearance", "NSApplication", "NSColor", "NSColorSpace", "NSGraphics", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSUserInterfaceItemIdentification", "NSWindow", "NSWorkspace", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
 objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFString", "CFURL", "CFCGTypes"] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGBase", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGDirectDisplay", "CGError", "CGGeometry", "CGImage"] }
 # Pictures and their colour profiles, read by macOS itself.
 objc2-image-io = { version = "=0.3.2", default-features = false, features = ["std", "CGImageSource", "CGImageProperties", "objc2-core-graphics"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The reader for Linux is tested on a Mac too.
+moxcms = "=0.8.1"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # X11, also on a desktop that uses Wayland: only there can files be dropped on
