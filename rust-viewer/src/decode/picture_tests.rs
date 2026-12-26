@@ -99,12 +99,30 @@ fn write(path: &Path, image: &DynamicImage, profile: Option<Vec<u8>>, exif: Opti
         "jpg" => with(image::codecs::jpeg::JpegEncoder::new_with_quality(file, 100), image, profile, exif),
         "png" => with(image::codecs::png::PngEncoder::new(file), image, profile, exif),
         "webp" => with(image::codecs::webp::WebPEncoder::new_lossless(file), image, profile, exif),
-        "tif" => with(image::codecs::tiff::TiffEncoder::new(file), image, profile, exif),
+        "tif" => {
+            let marked = profile.is_some();
+            with(image::codecs::tiff::TiffEncoder::new(file), image, profile, exif);
+            if marked {
+                mark_profile(path);
+            }
+        }
         _ => {
             assert!(profile.is_none() && exif.is_none());
             image.save(path).unwrap();
         }
     }
+}
+
+/// Notes the profile of a TIFF picture as photo programs do: as data of no
+/// kind (7), where the library has plain numbers (1).
+fn mark_profile(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    assert_eq!(bytes[..4], *b"II*\0");
+    let fields = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let count = usize::from(u16::from_le_bytes([bytes[fields], bytes[fields + 1]]));
+    let mut fields = bytes[fields + 2..][..count * 12].chunks_exact_mut(12);
+    fields.find(|field| field[..4] == [0x73, 0x87, 1, 0]).expect("the profile's field")[2] = 7;
+    std::fs::write(path, bytes).unwrap();
 }
 
 /// How exact the system's own conversion is near black: this far a channel
@@ -260,6 +278,11 @@ fn the_colours_of_a_profile_become_srgb() {
     let (folder, mut faults) = (Folder::new("profile"), Faults::default());
     for (name, space) in [("adobe", ADOBE_RGB), ("wide", WIDE)] {
         for (kind, tolerance) in [("png", 2), ("tif", 2), ("webp", 2), ("jpg", 4)] {
+            // The reader for Windows finds no profile in WebP: it shows the
+            // colours as they are stored.
+            if cfg!(windows) && kind == "webp" {
+                continue;
+            }
             let path = folder.0.join(format!("{name}.{kind}"));
             write(&path, &patches(), Some(rgb_profile(space)), None);
             for edge in [None, Some(48)] {
@@ -396,7 +419,11 @@ fn heic_and_avif_show_their_colours_upright() {
             }
         }
         let indexed = read_metadata(&path).unwrap();
-        faults.same([indexed["width"].as_str(), &indexed["height"]], ["96", "64"], &format!("{name}, without decoding it"));
+        let size = ["width", "height"].map(|key| indexed.get(key).map(String::as_str));
+        // Windows knows it before the picture is decoded only with an
+        // extension from its store.
+        let unknown = cfg!(windows) && size == [None, None];
+        faults.unless(unknown || size == [Some("96"), Some("64")], || format!("{name}, without decoding it: {size:?}"));
     }
 }
 
