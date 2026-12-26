@@ -69,7 +69,9 @@ There is no automatic updater.
 4. To open photos by double-click, select a photo in the Finder, choose **File → Get
    Info**, pick Photo Desk under **Open with** and click **Change All…**.
 
-It was tried on macOS 27 with Apple silicon, but not on an Intel Mac or an older macOS.
+The menus are in the menu bar at the top of the screen; on Windows and Linux they are
+in the window. It was tried on macOS 27 with Apple silicon, but not on an Intel Mac or
+an older macOS.
 
 **Linux** (Ubuntu 24.04, Debian 13 or newer), from version 2.1.0 on:
 

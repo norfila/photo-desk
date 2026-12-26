@@ -3826,7 +3826,7 @@ fn a_window_out_of_sight_opens_what_it_is_handed() {
     assert!(comes_forward(&turn_unseen(&mut app, false)));
     assert_eq!(app.current, Some(photo));
     assert!(!comes_forward(&turn_unseen(&mut app, false)), "once");
-    std::fs::remove_dir_all(folder).unwrap();
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// Quit, and the close entry of a dock or task bar, also reach a window
@@ -5356,6 +5356,10 @@ fn the_ring_follows_the_preparer_through_its_states() {
 }
 
 /// What only a Mac has.
+#[cfg(target_os = "macos")]
+#[path = "mac_menu_tests.rs"]
+mod mac_menus;
+
 #[cfg(target_os = "macos")]
 mod on_a_mac {
     use super::*;

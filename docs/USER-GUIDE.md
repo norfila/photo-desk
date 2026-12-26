@@ -10,13 +10,17 @@ The guide names keys and places as they are on Windows. What is different elsewh
 | **F11** | **⌃⌘F** or the green button | the same |
 | right-click | also a click with **⌃** held | the same |
 | Explorer, **Show in Explorer** | the Finder, **Show in Finder** | the file manager, **Show in folder** |
+| the menus **File**, **Edit**, **View**, **Photos** and **Help** in the window | in the menu bar at the top of the screen | in the window |
+| **File → Preferences…**, **Help → About Photo Desk** | both in the menu **Photo Desk**, the first one | the same |
 | **Preferences → System → Set up double-click opening…** | chosen in the Finder ([how](#open-photos-by-double-click)) | chosen in the file manager |
 | a second window | not there | not there |
 | **Top row in place of the title bar (trial)** | not there | not there |
 
-A Mac also has its menu bar at the top of the screen: it holds **About Photo Desk**,
-**Preferences…** and **Quit**, and the menus described here stay in the window. On most
-Mac keyboards the keys **F1** to **F12** need **fn**.
+The menus on a Mac follow the window in front: while the location editor is, they select
+its rows, and while a question or the preferences are open, nothing in them can be chosen.
+Their keys with **⌘** also work while you type, except those a text needs itself
+(**⌘A**, **⌘C**, **⌘V**, **⌘X**, **⌘Z**). On most Mac keyboards the keys **F1** to **F12**
+need **fn**.
 
 ## Open the viewer
 
@@ -34,9 +38,10 @@ It does not install anything automatically. The old `run.cmd` entry point forwar
 launcher, but Windows starts a command shell for batch files. Use the shortcut or
 executable for normal opening without that shell.
 
-The folder view has a single toolbar. It starts with the folder tree button and five
-menus, sorted by what they act on, like digiKam's. Each entry shows its key on the
-right, and most have the same icon as the matching button:
+The folder view has a single toolbar. It starts with the folder tree button and, on
+Windows and Linux, the five menus; a Mac has them at the top of the screen. They are
+sorted by what they act on, like digiKam's. Each entry shows its key on the right, and
+in the window most have the same icon as the matching button:
 
 - **File**: the folder you are in, **Open folder…**, **Open photos…**, **Recent
   folders**, the CSV export, and **Preferences…**.
@@ -63,11 +68,11 @@ tree, switches that off and on; the choice is remembered. Hidden and system fold
 are left out, and a subfolder that cannot be read is skipped. A photo opened from
 Explorer still comes with the photos of its own folder only.
 
-With one menu open, moving the pointer onto another opens that one. Next come the
-photo position and the **Filter** button, which shows or hides the filter bar. It is
-lit, with the number of rules, only while a filter is applied. Then one switch for
-what the folder view shows: **Grid**, **Photo**, **Compare**, **Statistics**, or
-**Map** (icons only in a narrow window). On the right are fullscreen, photo
+With one menu open, moving the pointer onto another opens that one. Next in the
+toolbar come the photo position and the **Filter** button, which shows or hides the
+filter bar. It is lit, with the number of rules, only while a filter is applied. Then
+one switch for what the folder view shows: **Grid**, **Photo**, **Compare**,
+**Statistics**, or **Map** (icons only in a narrow window). On the right are fullscreen, photo
 information and, with a photo shown, the zoom number. The window's title bar names
 the photo and its folder. With nothing open, the toolbar leaves out the position, the
 filter and the zoom, and the window offers **Open a folder** and **Choose photos**.

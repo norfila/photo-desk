@@ -230,6 +230,12 @@ pub struct PhotoApp {
     /// `logic` has looked for news already in this pass.
     #[cfg(not(windows))]
     polled: bool,
+    /// The menu bar is in the top row. On a Mac it is at the top of the
+    /// screen.
+    menus_in_window: bool,
+    /// What was chosen there, and keys that are as good, until they are done.
+    #[cfg(target_os = "macos")]
+    waiting: VecDeque<mac_menus::Waiting>,
     stirred: rest::Stirred,
     /// Distinct values per field, for the filter's suggestions and editors.
     facets: crate::filters::Facets,
@@ -424,6 +430,9 @@ impl PhotoApp {
             was_fullscreen: None,
             #[cfg(not(windows))]
             polled: false,
+            menus_in_window: true,
+            #[cfg(target_os = "macos")]
+            waiting: VecDeque::new(),
             stirred: rest::Stirred::watch(&ctx),
             facets: crate::filters::Facets::default(),
             facets_dirty: true,
@@ -983,11 +992,7 @@ impl PhotoApp {
     }
     fn poll(&mut self) {
         #[cfg(target_os = "macos")]
-        match platform::chosen_in_menu() {
-            Some(platform::MenuEntry::About) => self.about = true,
-            Some(platform::MenuEntry::Preferences) => self.open_preferences(),
-            None => {}
-        }
+        self.menu_bar_step();
         while let Ok((path, metadata)) = self.information_rx.try_recv() {
             self.information_pending.remove(&path);
             self.information_order.retain(|p| p != &path);
@@ -1997,6 +2002,16 @@ impl PhotoApp {
             if again && !self.dialogs.busy() {
                 self.close_palette();
             }
+            #[cfg(target_os = "macos")]
+            if !again {
+                self.command_keys(false);
+            }
+            return;
+        }
+        // The menus of a Mac are grey until this is answered, and so are the
+        // keys they show.
+        #[cfg(target_os = "macos")]
+        if self.asks_first() {
             return;
         }
         if self.dialogs.busy()
@@ -2012,17 +2027,20 @@ impl PhotoApp {
             || self.fui.import.is_some()
             || self.stats_editor_open()
         {
+            #[cfg(target_os = "macos")]
+            self.command_keys(false);
             return;
         }
         self.grid_keys();
         self.location_keys();
         self.map_keys();
-        for command in self.pressed_commands() {
+        for command in self.pressed_commands(|_, _| true) {
             self.run_command(command);
         }
     }
-    /// The commands whose keys were pressed in the window being drawn.
-    fn pressed_commands(&self) -> Vec<Command> {
+    /// The commands whose keys were pressed in the window being drawn, of
+    /// those that are `wanted`.
+    fn pressed_commands(&self, wanted: impl Fn(egui::Key, egui::Modifiers) -> bool) -> Vec<Command> {
         let ctx = self.ctx.clone();
         let keymap = &self.keymap;
         ctx.input_mut(|input| {
@@ -2038,7 +2056,7 @@ impl PhotoApp {
                 else {
                     return true;
                 };
-                let Some(command) = keymap.find(*key, *physical_key, *modifiers) else {
+                let Some(command) = keymap.find(*key, *physical_key, *modifiers).filter(|_| wanted(*key, *modifiers)) else {
                     return true;
                 };
                 // Holding a key repeats navigation and zoom, never toggles or edits.
@@ -2058,6 +2076,11 @@ impl PhotoApp {
         // In its own window the editor answers its keys and no others: the
         // rest belongs to the main window.
         if self.location_editing() && (!self.location_command(command) || !self.place.embedded) {
+            // On a Mac the menu bar is there in front of both.
+            #[cfg(target_os = "macos")]
+            if !self.place.embedded {
+                self.key_for_the_main_window(command);
+            }
             return;
         }
         if self.map_command(command) {
@@ -2616,7 +2639,9 @@ impl PhotoApp {
                     if island_icon(ui, "bar-folders", IslandIcon::Sidebar, &hint, true, folders).clicked() {
                         self.toggle_folders();
                     }
-                    self.menu_bar(ui);
+                    if self.menus_in_window {
+                        self.menu_bar(ui);
+                    }
                     island_separator(ui);
                     // Stepping is done with the arrow keys, the filmstrip and
                     // the grid; the row only says where in the list one is.
@@ -3889,6 +3914,8 @@ impl PhotoApp {
         self.loader
             .set_display_edge(screen.x.max(screen.y).round() as u32);
         self.capture_before(ctx);
+        #[cfg(target_os = "macos")]
+        self.end_typing(false);
         self.keyboard();
         if let Some(lines) = ctx.input(|i| {
             i.raw.events.iter().rev().find_map(|e| match e {
@@ -5726,6 +5753,12 @@ impl PhotoApp {
             return;
         }
         let photos = cap.paths.len();
+        // Pictures of the menus, which on a Mac are not in the window.
+        if !self.menus_in_window && matches!(cap.step.checked_sub(photos), Some(18 | 34 | 57)) {
+            cap.step += 1;
+            cap.prepared = false;
+            return;
+        }
         let ready = if cap.step < photos {
             self.stage.is_some_and(|s| s >= Stage::Preview)
                 && self.current.as_ref() == Some(&cap.paths[cap.step])
@@ -6008,13 +6041,18 @@ pub fn run() {
             app.caption_probe = caption_probe;
             app.startup = Some(Startup::new(maximize));
             #[cfg(target_os = "macos")]
-            app.update_menu_bar();
+            {
+                app.menus_in_window = false;
+                app.update_menu_bar();
+            }
             // While the window is still out of sight, so it is first seen
             // as it will stay.
             crate::caption::install(app.settings.preferences.merge_title_bar);
             if !initial_paths.is_empty() {
                 app.open_paths(initial_paths, true);
             }
+            #[cfg(target_os = "macos")]
+            let app = mac_menus::Shared::new(app);
             Ok(Box::new(app))
         }),
     ) {
@@ -6097,6 +6135,9 @@ mod controls;
 use controls::{Mark, Segment, segmented, switch_line};
 #[path = "menus.rs"]
 mod menus;
+#[cfg(target_os = "macos")]
+#[path = "mac_menus.rs"]
+mod mac_menus;
 #[path = "compare.rs"]
 mod compare;
 #[path = "folders.rs"]

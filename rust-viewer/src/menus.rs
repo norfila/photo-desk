@@ -6,11 +6,14 @@
 //! The Photos menu, the photo's right-click menu and the thumbnail's
 //! right-click menu are one list (`photo_entries`). Every entry is a
 //! `menu_line`: its icon or tick, its name, its key.
+//!
+//! On a Mac the menu bar is not in the window but at the top of the screen,
+//! where macOS draws it (`mac_menus.rs`).
 
 use super::*;
 
-/// The menus of the top row, in order: popup, key, title.
-const MENUS: [(&str, &str, &str); 5] = [
+/// The menus of the menu bar, in order: popup, key, title.
+pub(super) const MENUS: [(&str, &str, &str); 5] = [
     (FILE_POPUP, "bar-file", "menu.file"),
     (EDIT_POPUP, "bar-edit", "menu.edit"),
     (VIEW_POPUP, "bar-view", "menu.view"),
@@ -23,6 +26,9 @@ const MENUS: [(&str, &str, &str); 5] = [
 pub(super) enum Menu<'a> {
     /// Drawn in the window.
     Drawn(&'a mut egui::Ui),
+    /// Taken down for the menu bar of a Mac.
+    #[cfg(target_os = "macos")]
+    Listed(&'a mut mac_menus::Listed),
 }
 impl Menu<'_> {
     /// An entry: its mark, its name, and the key of `command`. Returns
@@ -30,6 +36,8 @@ impl Menu<'_> {
     pub(super) fn entry(&mut self, app: &PhotoApp, mark: Mark, label: &str, command: Option<Command>, enabled: bool, hint: Option<&str>) -> bool {
         match self {
             Self::Drawn(ui) => app.menu_line(ui, mark, label, command, enabled, hint),
+            #[cfg(target_os = "macos")]
+            Self::Listed(menu) => menu.entry(app, mark, label, command, enabled, hint),
         }
     }
     /// An entry with a menu of its own beside it. Returns what `add` does,
@@ -37,6 +45,8 @@ impl Menu<'_> {
     pub(super) fn below<R>(&mut self, app: &PhotoApp, mark: Mark, label: &str, enabled: bool, add: impl FnOnce(&mut Menu) -> R) -> Option<R> {
         match self {
             Self::Drawn(ui) => app.submenu_line(ui, mark, label, enabled, |ui| add(&mut Menu::Drawn(ui))),
+            #[cfg(target_os = "macos")]
+            Self::Listed(menu) => menu.below(label, enabled, add),
         }
     }
     /// A line between two groups of entries.
@@ -45,6 +55,8 @@ impl Menu<'_> {
             Self::Drawn(ui) => {
                 ui.separator();
             }
+            #[cfg(target_os = "macos")]
+            Self::Listed(menu) => menu.line(),
         }
     }
     /// What the menu is about, above its entries.
@@ -53,7 +65,14 @@ impl Menu<'_> {
             Self::Drawn(ui) => {
                 ui.add(egui::Label::new(RichText::new(text).size(theme::SMALL).color(pal().muted)).truncate());
             }
+            #[cfg(target_os = "macos")]
+            Self::Listed(menu) => menu.title(text),
         }
+    }
+    /// Whether the preferences and About are in this menu bar's File and
+    /// Help. A Mac has them in a menu of its own, the program's.
+    fn holds_the_program(&self) -> bool {
+        matches!(self, Self::Drawn(_))
     }
 }
 
@@ -102,20 +121,27 @@ impl PhotoApp {
         }
     }
     /// What one of the menus holds.
-    fn fill_menu(&mut self, popup: &str, menu: &mut Menu) {
+    pub(super) fn fill_menu(&mut self, popup: &str, menu: &mut Menu) {
         match popup {
             FILE_POPUP => self.file_menu(menu),
             EDIT_POPUP => self.edit_menu(menu),
             VIEW_POPUP => self.view_menu(menu),
             PHOTOS_POPUP => self.shown_photo_menu(menu),
+            #[cfg(target_os = "macos")]
+            platform::PROGRAM_MENU => self.program_menu(menu),
             _ => self.help_menu(menu),
         }
     }
-    /// The menu bar of a Mac, again when the language or the keys change.
+    /// What the app has in the first menu of a Mac, the one that has its name.
     #[cfg(target_os = "macos")]
-    pub(super) fn update_menu_bar(&self) {
-        let comma = self.keymap.find(egui::Key::Comma, None, crate::shortcuts::CTRL);
-        platform::show_menu_bar(comma.is_none_or(|command| command == Command::Preferences));
+    fn program_menu(&mut self, menu: &mut Menu) {
+        if menu.entry(self, Mark::None, t("about.menu"), None, true, None) {
+            self.about = true;
+        }
+        menu.line();
+        if menu.entry(self, Mark::None, t("command.preferences"), Some(Command::Preferences), true, None) {
+            self.open_preferences();
+        }
     }
     /// Opening, the recent folders, export and the preferences.
     fn file_menu(&mut self, menu: &mut Menu) {
@@ -155,9 +181,11 @@ impl PhotoApp {
         if menu.entry(self, Mark::Icon(IslandIcon::Export), t("menu.export"), Some(Command::Export), true, None) {
             self.export();
         }
-        menu.line();
-        if menu.entry(self, Mark::Icon(IslandIcon::Settings), t("command.preferences"), Some(Command::Preferences), true, None) {
-            self.dialogs.open_preferences(&self.settings.preferences);
+        if menu.holds_the_program() {
+            menu.line();
+            if menu.entry(self, Mark::Icon(IslandIcon::Settings), t("command.preferences"), Some(Command::Preferences), true, None) {
+                self.dialogs.open_preferences(&self.settings.preferences);
+            }
         }
     }
     /// The last keyword change, and the selection.
@@ -179,10 +207,13 @@ impl PhotoApp {
     /// panels and the zoom have their buttons in the top row.
     fn view_menu(&mut self, menu: &mut Menu) {
         let photo = self.current.is_some();
-        if menu.entry(self, Mark::Icon(IslandIcon::Photo), t("menu.photo_only"), Some(Command::Loupe), photo, None) {
+        // With the photo alone there is no menu bar in the window. That of a
+        // Mac stays.
+        let panels = !self.focused && !self.fullscreen;
+        if menu.entry(self, Mark::Icon(IslandIcon::Photo), t("menu.photo_only"), Some(Command::Loupe), photo && !self.focused, None) {
             self.run_command(Command::Loupe);
         }
-        if menu.entry(self, Mark::Tick(self.distraction), t("menu.hide_panels"), Some(Command::TogglePanels), true, None) {
+        if menu.entry(self, Mark::Tick(self.distraction), t("menu.hide_panels"), Some(Command::TogglePanels), panels, None) {
             self.distraction = !self.distraction;
         }
         if menu.entry(self, Mark::Tick(self.window_fullscreen), t("menu.window_fullscreen"), Some(Command::WindowFullscreen), true, None) {
@@ -225,10 +256,12 @@ impl PhotoApp {
         if menu.entry(self, Mark::Icon(IslandIcon::Keyboard), t("command.help"), Some(Command::Help), true, None) {
             self.help = true;
         }
-        menu.line();
-        // The licences are in the About window.
-        if menu.entry(self, Mark::None, t("about.menu"), None, true, None) {
-            self.about = true;
+        if menu.holds_the_program() {
+            menu.line();
+            // The licences are in the About window.
+            if menu.entry(self, Mark::None, t("about.menu"), None, true, None) {
+                self.about = true;
+            }
         }
     }
     /// The photo list for the photo shown (or the active side while

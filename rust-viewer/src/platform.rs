@@ -14,6 +14,9 @@ mod files;
 #[cfg(not(windows))]
 #[path = "platform/unix.rs"]
 mod unix;
+#[cfg(target_os = "macos")]
+#[path = "platform/menu_bar.rs"]
+mod menu_bar;
 // Linux only; on a Mac for its tests.
 #[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
 #[path = "platform/curl.rs"]
@@ -25,6 +28,10 @@ mod web_tests;
 
 #[cfg(not(windows))]
 pub use files::{copy_file, move_file, save, sync};
+#[cfg(all(target_os = "macos", test))]
+pub use menu_bar::choose_in_menu;
+#[cfg(target_os = "macos")]
+pub use menu_bar::{Chosen, MenuEntry, MenuLine, PROGRAM_MENU, chosen_in_menu, menus_answered_by, no_window_in_front, show_menu_bar};
 pub use system::*;
 #[cfg(not(windows))]
 pub use unix::{counter, counter_frequency, open_alone, wakes};

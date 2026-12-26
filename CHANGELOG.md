@@ -10,7 +10,7 @@ What changes from one version of Photo Desk to the next. Versions follow
 - Photo Desk for macOS (13 or newer, Apple silicon and Intel) and for Linux
   (Ubuntu 24.04, Debian 13 or newer, x64 and ARM). It does the same there as on
   Windows, except for a second window and the trial that puts the top row in
-  place of the title bar.
+  place of the title bar. On a Mac the menus are at the top of the screen.
 - The environment variable `PHOTO_DESK_DATA_DIR` names another folder for the
   settings, for instance to try something out.
 

@@ -41,7 +41,7 @@ pub(super) fn taken_label(taken: &str) -> String {
         _ => date,
     }
 }
-fn editor_viewport() -> egui::ViewportId {
+pub(super) fn editor_viewport() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("location-editor")
 }
 /// A square button with an icon, for the bar above the map.
@@ -118,6 +118,11 @@ impl PhotoApp {
     /// The editor takes the main window's place (see `PlaceUi::embedded`).
     pub(super) fn location_embedded(&self) -> bool {
         self.place.editor.is_some() && self.place.embedded
+    }
+    /// The editor's own window is the one in front.
+    #[cfg(target_os = "macos")]
+    pub(super) fn editor_in_front(&self) -> bool {
+        self.place.editor.is_some() && !self.place.embedded && self.ctx.input_for(editor_viewport(), |input| input.viewport().focused) == Some(true)
     }
     /// Runs `work` as the editor: with the editor's own map in place of
     /// the Map view's, and with `location_editing` saying so.
@@ -266,6 +271,8 @@ impl PhotoApp {
                     app.settings.editor_scale = scale;
                     app.settings.editor_size = Some([inner.width(), inner.height()]);
                 }
+                #[cfg(target_os = "macos")]
+                app.end_typing(true);
                 app.escape_from_typing();
                 app.editor_keyboard();
                 app.editor_ui(ui);
@@ -295,10 +302,14 @@ impl PhotoApp {
     /// The keys of the editor's own window: they walk and judge its rows.
     fn editor_keyboard(&mut self) {
         if self.place.ask.is_some() || self.ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.ctx) {
+            #[cfg(target_os = "macos")]
+            if self.place.ask.is_none() {
+                self.command_keys(true);
+            }
             return;
         }
         self.location_keys();
-        for command in self.pressed_commands() {
+        for command in self.pressed_commands(|_, _| true) {
             self.run_command(command);
         }
     }

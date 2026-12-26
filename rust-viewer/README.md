@@ -57,6 +57,9 @@ A recognized extension does not guarantee every file variant or camera model wor
   each thing the app asks of the system; `unix.rs` is what macOS and Linux share.
 - `src/platform/files.rs` saves, copies and moves photos on macOS and Linux, and
   `files_tests.rs` tests it, also on small disks of other kinds that it makes on a Mac.
+- `src/menus.rs` says what the menus hold, once for all systems. Windows and Linux draw
+  them in the window; on a Mac `src/mac_menus.rs` and `src/platform/menu_bar.rs` give the
+  same entries to macOS, which shows them at the top of the screen.
 - `src/decode/windows.rs`, `macos.rs` and `portable.rs` (Linux) read the usual picture
   formats. The tests on a Mac run the last one too.
 - A text that differs has a second key in `lang/*.toml`, ending in `-macos` or `-linux`.
