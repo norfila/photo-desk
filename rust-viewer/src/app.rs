@@ -5922,7 +5922,11 @@ pub fn run() {
         glow_options: eframe::egui_glow::GlowConfiguration { vsync: true, ..Default::default() },
         ..Default::default()
     };
-    if let Ok(icon) = image::load_from_memory_with_format(
+    if cfg!(target_os = "macos") {
+        // The Dock shows the icon of the app itself. An empty one here keeps
+        // eframe from putting another in its place.
+        options.viewport = options.viewport.with_icon(egui::IconData::default());
+    } else if let Ok(icon) = image::load_from_memory_with_format(
         include_bytes!("../../assets/photo-desk.png"),
         image::ImageFormat::Png,
     ) {
