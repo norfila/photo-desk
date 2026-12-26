@@ -53,8 +53,12 @@ moxcms = "=0.8.1"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # X11, also on a desktop that uses Wayland: only there can files be dropped on
-# the window, and the window can be put where it was.
-eframe = { version = "=0.37.0", default-features = false, features = ["x11"] }
+# the window, and the window can be put where it was. These three are what
+# eframe's feature "x11" switches on. Named here, because that feature also
+# puts wgpu, which is not used, into Cargo.lock and the list of licenses.
+egui-winit = { version = "=0.37.0", default-features = false, features = ["x11"] }
+glutin = { version = "=0.32.3", default-features = false, features = ["x11", "glx"] }
+glutin-winit = { version = "=0.5.0", default-features = false, features = ["x11", "glx"] }
 x11rb = { version = "=0.13.2", features = ["randr"] }
 # The desktop's own dialogs for files, and what names the window they belong to.
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }

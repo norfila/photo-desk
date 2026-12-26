@@ -2,7 +2,7 @@
 
 Photo Desk is a native image viewer for Windows, macOS and Linux, written in Rust. This
 page names keys and places as they are on Windows; the
-[user guide](../docs/USER-GUIDE.md) says what is different on the other systems.
+[user guide](https://github.com/norfila/photo-desk/blob/main/docs/USER-GUIDE.md) says what is different on the other systems.
 
 On Windows run **Photo Desk.exe**; no installation or terminal is needed. Keep the
 `codecs` and `licenses` folders beside the executable when moving a portable installation.
