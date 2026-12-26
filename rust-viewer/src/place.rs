@@ -700,6 +700,12 @@ impl PhotoApp {
                 ];
             }
             for (key, label, hint, enabled, action) in buttons {
+                // A button that can be grey is drawn in an area of its own,
+                // which does not wrap: it would make the panel wider, and on
+                // Windows still does.
+                if cfg!(not(windows)) && ui.available_size_before_wrap().x < island_text_width(ui, label, 50.) {
+                    ui.end_row();
+                }
                 let response = ui.add_enabled_ui(enabled, |ui| island_text(ui, key, label, 50., false)).inner;
                 if response.on_hover_text(hint).clicked() {
                     pressed = Some(action);

@@ -3285,6 +3285,28 @@ fn the_location_tab_shows_and_takes_a_position() {
     assert!(!app.metadata[&photo].contains_key("altitude"));
 }
 
+/// The panel keeps its width, whichever tab it shows: buttons that do not fit
+/// go to a second row. (On Windows they make it wider.)
+#[cfg(not(windows))]
+#[test]
+fn the_location_tab_leaves_the_panel_as_wide_as_it_was() {
+    let mut app = in_the_strip();
+    app.info = true;
+    for (step, tab) in [place::SideTab::Information, place::SideTab::Keywords, place::SideTab::Location, place::SideTab::Information].into_iter().enumerate() {
+        app.side_tab = tab;
+        for drawing in 0..4 {
+            frame(&mut app, 1280., 0.3 + step as f64 * 0.1 + drawing as f64 * 0.01, vec![]);
+        }
+        let width = 1280. - app.canvas_rect.right();
+        assert!((width - 340.).abs() < 1., "{tab:?}: {width}");
+    }
+    app.side_tab = place::SideTab::Location;
+    let output = frame(&mut app, 1280., 1., vec![]);
+    let [copy, propose, edit] = ["Copy", "Propose", "Edit on the map…"].map(|name| find_text(&output, name).expect(name));
+    assert!((copy.center().y - propose.center().y).abs() < 1. && edit.top() > copy.bottom(), "{copy:?} {propose:?} {edit:?}");
+    assert!(edit.left() < copy.right() && propose.right() < 1280. - 19., "from the left again: {edit:?}");
+}
+
 /// Several selected photos: their position if they share one, and a typed
 /// position for all of them.
 #[test]

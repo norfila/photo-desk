@@ -4308,6 +4308,17 @@ fn round_shape(rect: Rect, fill: Color32) -> egui::Shape {
         egui::Shape::rect_filled(rect, rect.height() / 2., fill)
     }
 }
+/// How wide `island_text` gets: `width` suits the English label; a longer
+/// translation gets the room it needs.
+fn island_text_width(ui: &egui::Ui, text: &str, width: f32) -> f32 {
+    let needed = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(12.), pal().text)
+        .size()
+        .x
+        + 14.;
+    width.max(needed)
+}
 fn island_text(
     ui: &mut egui::Ui,
     key: &str,
@@ -4315,14 +4326,8 @@ fn island_text(
     width: f32,
     selected: bool,
 ) -> egui::Response {
-    // `width` suits the English label; a longer translation gets the room it needs.
-    let needed = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(12.), pal().text)
-        .size()
-        .x
-        + 14.;
-    let response = island_control(ui, key, width.max(needed), true, selected, text);
+    let width = island_text_width(ui, text, width);
+    let response = island_control(ui, key, width, true, selected, text);
     ui.painter().text(
         response.rect.center(),
         egui::Align2::CENTER_CENTER,
