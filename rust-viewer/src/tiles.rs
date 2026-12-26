@@ -4,8 +4,9 @@
 //! view (no bulk or ahead-of-time downloads), two connections at most, and a
 //! disk cache kept for 30 days.
 //!
-//! Downloads use Windows' own internet functions (WinINet), so the system's
-//! proxy settings apply and no extra HTTP library is needed.
+//! Downloads use what each system brings (WinINet on Windows, NSURLSession on
+//! a Mac, libcurl on Linux), so its proxy settings and certificates apply and
+//! no extra HTTP library is needed.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -18,12 +19,25 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+macro_rules! photo_desk_for {
+    ($system:literal) => {
+        concat!(
+            "PhotoDesk/",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            ".",
+            env!("CARGO_PKG_VERSION_MINOR"),
+            " (",
+            $system,
+            " photo viewer; tiles cached locally)"
+        )
+    };
+}
 #[cfg(windows)]
-pub const USER_AGENT: &str = "PhotoDesk/2.0 (Windows photo viewer; tiles cached locally)";
+pub const USER_AGENT: &str = photo_desk_for!("Windows");
 #[cfg(target_os = "macos")]
-pub const USER_AGENT: &str = "PhotoDesk/2.0 (macOS photo viewer; tiles cached locally)";
+pub const USER_AGENT: &str = photo_desk_for!("macOS");
 #[cfg(not(any(windows, target_os = "macos")))]
-pub const USER_AGENT: &str = "PhotoDesk/2.0 (Linux photo viewer; tiles cached locally)";
+pub const USER_AGENT: &str = photo_desk_for!("Linux");
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 const WORKERS: usize = 2;
 
