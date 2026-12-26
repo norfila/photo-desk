@@ -1052,6 +1052,13 @@ which can be used beside an installed Photo Desk.
 
 `cargo test --release` in `rust-viewer` runs the tests, once the RAW library is built.
 
+### On GitHub
+
+**Actions → Release files → Run workflow** builds the downloads for all systems from one
+commit. It runs the tests on every system, tries the finished files there
+(`scripts/try-app.py`) and puts them into a draft release with their checksums. The
+pictures it takes of every view are attached to the run.
+
 ### Check photos
 
 Verify local images using isolated review/settings data and capture the actual UI:
