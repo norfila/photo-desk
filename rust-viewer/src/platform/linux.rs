@@ -186,9 +186,6 @@ pub fn point_on_monitor(x: f32, y: f32, _scale: f32) -> bool {
     monitors().unwrap_or(false)
 }
 
-/// Only a Mac ends the program without asking its window first.
-pub fn ask_before_quitting(_ask: bool) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

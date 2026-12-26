@@ -68,6 +68,12 @@ impl PhotoApp {
             });
         }
     }
+    /// The menu bar of a Mac, again when the language or the keys change.
+    #[cfg(target_os = "macos")]
+    pub(super) fn update_menu_bar(&self) {
+        let comma = self.keymap.find(egui::Key::Comma, None, crate::shortcuts::CTRL);
+        platform::show_menu_bar(comma.is_none_or(|command| command == Command::Preferences));
+    }
     /// Opening, the recent folders, export and the preferences.
     fn file_menu(&mut self, ui: &mut egui::Ui) {
         if !self.settings.last_folder.is_empty() {

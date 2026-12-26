@@ -224,6 +224,9 @@ pub struct PhotoApp {
     /// F11: the window is fullscreen but keeps its layout (`fullscreen` is F,
     /// the photo-only fullscreen).
     window_fullscreen: bool,
+    /// Whether the window was fullscreen when it was last looked at.
+    #[cfg(target_os = "macos")]
+    was_fullscreen: Option<bool>,
     /// Distinct values per field, for the filter's suggestions and editors.
     facets: crate::filters::Facets,
     facets_dirty: bool,
@@ -413,6 +416,8 @@ impl PhotoApp {
             last_step: 1,
             rating_block_height: 70.,
             window_fullscreen: false,
+            #[cfg(target_os = "macos")]
+            was_fullscreen: None,
             facets: crate::filters::Facets::default(),
             facets_dirty: true,
             facets_built: now,
@@ -969,6 +974,12 @@ impl PhotoApp {
         }
     }
     fn poll(&mut self) {
+        #[cfg(target_os = "macos")]
+        match platform::chosen_in_menu() {
+            Some(platform::MenuEntry::About) => self.about = true,
+            Some(platform::MenuEntry::Preferences) => self.open_preferences(),
+            None => {}
+        }
         while let Ok((path, metadata)) = self.information_rx.try_recv() {
             self.information_pending.remove(&path);
             self.information_order.retain(|p| p != &path);
@@ -1873,6 +1884,22 @@ impl PhotoApp {
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
             value || self.fullscreen,
         ));
+    }
+    /// The green button of a Mac's window and its Window menu switch
+    /// fullscreen without asking the app.
+    #[cfg(target_os = "macos")]
+    fn follow_fullscreen(&mut self, ctx: &Context) {
+        let now = ctx.input(|i| i.viewport().fullscreen);
+        if std::mem::replace(&mut self.was_fullscreen, now) == now {
+            return;
+        }
+        let now = now.unwrap_or(false);
+        if now != (self.fullscreen || self.window_fullscreen) {
+            self.window_fullscreen = now;
+            if self.fullscreen {
+                self.set_fullscreen(false);
+            }
+        }
     }
     fn toggle_info(&mut self) {
         if self.focused || self.fullscreen {
@@ -3576,13 +3603,12 @@ impl PhotoApp {
                         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     }
                     if response.hovered() {
-                        let delta = zoom_delta(&ctx, self.wheel_in_lines);
-                        if delta.abs() > 0.1 {
+                        if let Some(factor) = zoom_factor(&ctx, self.wheel_in_lines, 0.002) {
                             let pointer = ctx
                                 .input(|i| i.pointer.hover_pos())
                                 .unwrap_or(area.center());
                             self.view
-                                .set_zoom(self.view.zoom * (delta * 0.002).exp(), area, pointer);
+                                .set_zoom(self.view.zoom * factor as f32, area, pointer);
                         }
                         // Like ImageGlass: double-click shows actual pixels where you
                         // click; after any zoom it returns to the whole photo.
@@ -3693,6 +3719,8 @@ impl PhotoApp {
         self.crop_factors_changed();
         self.ctx.set_theme(theme::preference(&self.settings.preferences.appearance));
         crate::caption::set_merged(self.settings.preferences.merge_title_bar);
+        #[cfg(target_os = "macos")]
+        self.update_menu_bar();
         if self.focused || self.fullscreen {
             self.view.sizing = self.preferred_sizing();
         }
@@ -3813,6 +3841,8 @@ impl PhotoApp {
         self.nearby_frame();
         self.map_frame();
         self.finish_startup(ctx);
+        #[cfg(target_os = "macos")]
+        self.follow_fullscreen(ctx);
         self.track_window(ctx);
         // Previews are decoded for the screen size, not a fixed 1920 pixels.
         let screen = ctx.content_rect().size() * ctx.pixels_per_point();
@@ -3921,6 +3951,8 @@ impl PhotoApp {
             EditorResult::Save(overrides) => {
                 self.settings.preferences.shortcuts = overrides;
                 self.keymap = Keymap::new(&self.settings.preferences.shortcuts);
+                #[cfg(target_os = "macos")]
+                self.update_menu_bar();
                 self.save_settings();
             }
             EditorResult::Open | EditorResult::Close => {}
@@ -4005,6 +4037,7 @@ impl eframe::App for PhotoApp {
         }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.finish_photo_writes();
         if let Some(size) = self.window_normal_size {
             self.settings.window_size = [size.x, size.y];
         }
@@ -4767,7 +4800,51 @@ fn zoom_delta(ctx: &Context, in_lines: bool) -> f32 {
     }
 }
 
+/// How much the photo or the map is zoomed this frame, as a factor; `None`
+/// when it is not. `per_point`: what one point of the wheel's turn does.
+fn zoom_factor(ctx: &Context, in_lines: bool, per_point: f32) -> Option<f64> {
+    let delta = zoom_delta(ctx, in_lines);
+    let turned = if delta.abs() > 0.1 { f64::from(delta * per_point).exp() } else { 1. };
+    // Two fingers spread on a Mac's trackpad.
+    let pinched = if cfg!(target_os = "macos") { f64::from(ctx.input(|i| i.zoom_delta())) } else { 1. };
+    let factor = turned * pinched;
+    (factor != 1.).then_some(factor)
+}
+
+/// A Mac's click with the Control key held is a right-click, in every window
+/// of the app.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct ControlClick {
+    /// The button is down, and went down as the right one.
+    held: bool,
+}
+#[cfg(target_os = "macos")]
+impl egui::Plugin for ControlClick {
+    fn debug_name(&self) -> &'static str {
+        "control-click"
+    }
+    fn input_hook(&mut self, _: &Context, input: &mut egui::RawInput) {
+        for event in &mut input.events {
+            let egui::Event::PointerButton { button, pressed, modifiers, .. } = event else {
+                continue;
+            };
+            if *button == egui::PointerButton::Primary {
+                if *pressed {
+                    self.held = modifiers.ctrl;
+                }
+                if self.held {
+                    *button = egui::PointerButton::Secondary;
+                }
+                self.held &= *pressed;
+            }
+        }
+    }
+}
+
 fn configure(ctx: &Context, appearance: &str) {
+    #[cfg(target_os = "macos")]
+    ctx.add_plugin(ControlClick::default());
     // A mouse wheel notch scrolls lists and the grid as far as Windows'
     // mouse settings say, not egui's shorter step.
     let line = platform::wheel_scroll_lines() * POINTS_PER_WHEEL_LINE;
@@ -4783,15 +4860,18 @@ fn configure(ctx: &Context, appearance: &str) {
     let mut fonts = egui::FontDefinitions::default();
     icons::install(&mut fonts);
     if let Ok(bytes) = platform::interface_font() {
-        fonts.font_data.insert(
-            "Segoe UI".into(),
-            Arc::new(egui::FontData::from_owned(bytes)),
-        );
+        let mut font = egui::FontData::from_owned(bytes);
+        if cfg!(target_os = "macos") {
+            // The Mac's font has its letters in many sizes, and gives those
+            // of a headline unless asked for the ones of small text.
+            font.tweak.coords = egui::epaint::text::VariationCoords::new([(b"opsz", 17.)]);
+        }
+        fonts.font_data.insert("interface".into(), Arc::new(font));
         fonts
             .families
             .entry(egui::FontFamily::Proportional)
             .or_default()
-            .insert(0, "Segoe UI".into());
+            .insert(0, "interface".into());
     }
     ctx.set_fonts(fonts);
 }
@@ -5874,6 +5954,8 @@ pub fn run() {
             }
             app.caption_probe = caption_probe;
             app.startup = Some(Startup::new(maximize));
+            #[cfg(target_os = "macos")]
+            app.update_menu_bar();
             // While the window is still out of sight, so it is first seen
             // as it will stay.
             crate::caption::install(app.settings.preferences.merge_title_bar);
@@ -6522,6 +6604,30 @@ mod tests {
         assert_eq!(review_xmp::read_review(&path).unwrap(), expected);
         std::fs::remove_dir_all(folder).unwrap();
     }
+    /// A Mac's Quit ends the program without closing its window, and so
+    /// without the window waiting for photos that are being written.
+    #[test]
+    fn the_program_ends_after_the_last_rating_is_in_its_photo() {
+        let mut app = app();
+        let folder = app.settings.path.parent().unwrap().join("ending");
+        std::fs::create_dir_all(&folder).unwrap();
+        let photo = folder.join("photo.jpg");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150])).save(&photo).unwrap();
+        app.files_writable = true;
+        app.settings.preferences.write_xmp = true;
+        app.paths = vec![photo.clone()];
+        app.visible = app.paths.clone();
+        app.current = Some(photo.clone());
+        app.set_rating(4);
+        assert_eq!(app.writes_waiting.get(), 1);
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(review_xmp::read_review(&photo).unwrap().rating, Some(4));
+        // With nothing on its way it ends at once.
+        let started = Instant::now();
+        app.finish_photo_writes();
+        assert!(started.elapsed() < Duration::from_millis(50));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
     #[test]
     fn positions_reach_the_photo_files_and_a_refused_one_is_put_back() {
         use crate::gps::Position;
@@ -6962,3 +7068,4 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+

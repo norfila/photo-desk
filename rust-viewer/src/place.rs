@@ -449,6 +449,8 @@ impl PhotoApp {
             return;
         }
         let writing = self.writes_waiting.get() > 0 && self.writer_active.get().elapsed() < WRITER_PATIENCE;
+        #[cfg(target_os = "macos")]
+        platform::ask_before_quitting(writing || self.positions_wait());
         if ctx.input(|input| input.viewport().close_requested()) {
             if self.positions_wait() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -464,6 +466,19 @@ impl PhotoApp {
                 self.close_after_writing = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+        }
+    }
+    /// Ratings and keywords still on their way into photos: the program does
+    /// not end before they are there. Closing the window has seen to that,
+    /// but a Mac can end a program without closing its window.
+    pub(super) fn finish_photo_writes(&mut self) {
+        while self.writes_waiting.get() > 0 {
+            let patience = WRITER_PATIENCE.saturating_sub(self.writer_active.get().elapsed());
+            let Ok(written) = self.review_written.recv_timeout(patience) else {
+                return;
+            };
+            self.writes_waiting.set(self.writes_waiting.get().saturating_sub(written.jobs));
+            self.writer_active.set(Instant::now());
         }
     }
     /// "3 positions are not saved yet": Apply, Discard or Cancel, before

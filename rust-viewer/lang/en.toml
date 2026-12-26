@@ -54,7 +54,6 @@ enter = "Enter"
 enter-macos = "⏎"
 space = "Space"
 tab = "Tab"
-tab-macos = "⇥"
 backspace = "Backspace"
 backspace-macos = "⌫"
 delete = "Delete"
@@ -67,6 +66,19 @@ page_up = "PageUp"
 page_up-macos = "fn↑"
 page_down = "PageDown"
 page_down-macos = "fn↓"
+
+[mac]
+# The menu bar of a Mac. Its other entries have the names they have elsewhere.
+services = "Services"
+hide = "Hide Photo Desk"
+hide_others = "Hide Others"
+show_all = "Show All"
+quit = "Quit Photo Desk"
+window = "Window"
+close = "Close"
+minimize = "Minimize"
+zoom = "Zoom"
+to_front = "Bring All to Front"
 
 [dialog]
 cancel = "Cancel"

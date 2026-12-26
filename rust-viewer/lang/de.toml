@@ -49,7 +49,6 @@ enter = "Eingabe"
 enter-macos = "⏎"
 space = "Leertaste"
 tab = "Tab"
-tab-macos = "⇥"
 backspace = "Rücktaste"
 backspace-macos = "⌫"
 delete = "Entf"
@@ -62,6 +61,19 @@ page_up = "Bild auf"
 page_up-macos = "fn↑"
 page_down = "Bild ab"
 page_down-macos = "fn↓"
+
+[mac]
+# Die Menüleiste eines Macs, in den Worten von macOS.
+services = "Dienste"
+hide = "Photo Desk ausblenden"
+hide_others = "Andere ausblenden"
+show_all = "Alle einblenden"
+quit = "Photo Desk beenden"
+window = "Fenster"
+close = "Schließen"
+minimize = "Im Dock ablegen"
+zoom = "Zoomen"
+to_front = "Alle nach vorne bringen"
 
 [dialog]
 cancel = "Abbrechen"

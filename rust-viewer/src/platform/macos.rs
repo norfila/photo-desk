@@ -1,5 +1,5 @@
 //! What the app asks of macOS: its panels for files, the Finder, the title
-//! bar, the web, and photos opened from outside.
+//! bar and the menu bar, the web, and photos opened from outside.
 
 use super::unix;
 use crate::lang::t;
@@ -10,7 +10,7 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSApplication, NSApplicationTerminateReply, NSApplicationWillFinishLaunchingNotification, NSColor, NSColorSpace, NSModalResponseOK,
-    NSOpenPanel, NSSavePanel, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSEventModifierFlags, NSMenu, NSMenuItem, NSOpenPanel, NSSavePanel, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGError, CGGetDisplaysWithPoint};
@@ -23,7 +23,7 @@ use std::ffi::c_int;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -206,9 +206,9 @@ pub fn looks_like_a_file(folder: &Path) -> bool {
     })
 }
 
-/// None of its own: the app uses the font that comes with egui.
+/// The font of the Mac's own windows and menus.
 pub fn interface_font() -> io::Result<Vec<u8>> {
-    Err(io::ErrorKind::NotFound.into())
+    std::fs::read("/System/Library/Fonts/SFNS.ttf")
 }
 
 /// A file from the web, through the Mac's own connection settings.
@@ -312,6 +312,79 @@ pub fn start_instance(tx: Sender<Vec<PathBuf>>) -> io::Result<()> {
     }
 }
 
+/// The entries of the menu bar that the app itself answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(isize)]
+pub enum MenuEntry {
+    About = 1,
+    Preferences,
+}
+static CHOSEN: AtomicIsize = AtomicIsize::new(0);
+
+/// What was chosen in the menu bar since the last look.
+pub fn chosen_in_menu() -> Option<MenuEntry> {
+    let tag = CHOSEN.swap(0, Ordering::Relaxed);
+    [MenuEntry::About, MenuEntry::Preferences].into_iter().find(|entry| *entry as isize == tag)
+}
+
+/// The menu bar, with what a Mac's user looks for in every program; the app's
+/// own menus are in its window. It names no fullscreen: macOS adds that.
+/// `comma`: whether Command and the comma open the preferences here too, or
+/// belong to another command.
+pub fn show_menu_bar(comma: bool) {
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main_thread);
+    let menu = |title: &str, entries: &[&NSMenuItem]| {
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(main_thread), &NSString::from_str(title));
+        entries.iter().for_each(|entry| menu.addItem(entry));
+        menu
+    };
+    let entry = |name: &str, action: Option<Sel>, key: &str| {
+        // SAFETY: each action below is a method that takes the entry alone.
+        unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(main_thread), &NSString::from_str(name), action, &NSString::from_str(key)) }
+    };
+    let own = |name: &str, chosen: MenuEntry, key: &str| {
+        let entry = entry(name, Some(sel!(photoDeskMenuEntry:)), key);
+        entry.setTag(chosen as isize);
+        entry
+    };
+    let below = |menu: &NSMenu| {
+        let entry = entry(&menu.title().to_string(), None, "");
+        entry.setSubmenu(Some(menu));
+        entry
+    };
+    let line = || NSMenuItem::separatorItem(main_thread);
+
+    let services = menu(t("mac.services"), &[]);
+    let others = entry(t("mac.hide_others"), Some(sel!(hideOtherApplications:)), "h");
+    others.setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Option);
+    let program = menu("Photo Desk", &[
+        &own(t("about.menu"), MenuEntry::About, ""),
+        &line(),
+        &own(t("command.preferences"), MenuEntry::Preferences, if comma { "," } else { "" }),
+        &line(),
+        &below(&services),
+        &line(),
+        &entry(t("mac.hide"), Some(sel!(hide:)), "h"),
+        &others,
+        &entry(t("mac.show_all"), Some(sel!(unhideAllApplications:)), ""),
+        &line(),
+        &entry(t("mac.quit"), Some(sel!(terminate:)), "q"),
+    ]);
+    let windows = menu(t("mac.window"), &[
+        &entry(t("mac.close"), Some(sel!(performClose:)), "w"),
+        &entry(t("mac.minimize"), Some(sel!(performMiniaturize:)), "m"),
+        &entry(t("mac.zoom"), Some(sel!(performZoom:)), ""),
+        &line(),
+        &entry(t("mac.to_front"), Some(sel!(arrangeInFront:)), ""),
+    ]);
+    app.setMainMenu(Some(&menu("", &[&below(&program), &below(&windows)])));
+    app.setServicesMenu(Some(&services));
+    app.setWindowsMenu(Some(&windows));
+}
+
 static OPENED: OnceLock<Mutex<Sender<Vec<PathBuf>>>> = OnceLock::new();
 static ASK_BEFORE_QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -324,8 +397,8 @@ pub fn ask_before_quitting(ask: bool) {
 /// The Finder does not start a program with the photos to open, it sends an
 /// event, for the first ones before the window is there. The window toolkit
 /// does not pass it on and cannot do with another delegate than its own, so
-/// that one gets the missing answers: once it is in place, and before macOS
-/// delivers the first event.
+/// that one gets the missing answers (to the menu bar's entries as well):
+/// once it is in place, and before macOS delivers the first event.
 fn listen_to_finder(tx: Sender<Vec<PathBuf>>) {
     if OPENED.set(Mutex::new(tx)).is_err() {
         return;
@@ -348,16 +421,24 @@ fn listen_to_finder(tx: Sender<Vec<PathBuf>>) {
     std::mem::forget(observer);
 }
 
+/// The app does nothing while its window lies in the Dock.
+fn out_of_the_dock(app: &NSApplication) {
+    for window in app.windows().iter().filter(|window| window.isMiniaturized()) {
+        window.deminiaturize(None);
+    }
+}
+
 fn extend_delegate(app: &NSApplication) {
     unsafe extern "C-unwind" fn open_urls(_: &AnyObject, _: Sel, app: &NSApplication, urls: &NSArray<NSURL>) {
         let paths: Vec<PathBuf> = urls.iter().filter_map(|url| url.to_file_path()).collect();
         if let Some(tx) = OPENED.get().filter(|_| !paths.is_empty()) {
             let _ = tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(paths);
         }
-        // The app does not look for photos while its window lies in the Dock.
-        for window in app.windows().iter().filter(|window| window.isMiniaturized()) {
-            window.deminiaturize(None);
-        }
+        out_of_the_dock(app);
+    }
+    unsafe extern "C-unwind" fn menu_entry(_: &AnyObject, _: Sel, entry: &NSMenuItem) {
+        CHOSEN.store(entry.tag(), Ordering::Relaxed);
+        out_of_the_dock(&NSApplication::sharedApplication(entry.mtm()));
     }
     unsafe extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &NSApplication) -> NSApplicationTerminateReply {
         if ASK_BEFORE_QUITTING.load(Ordering::Relaxed) {
@@ -380,6 +461,9 @@ fn extend_delegate(app: &NSApplication) {
         let open: unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSApplication, &NSArray<NSURL>) = open_urls;
         let open = std::mem::transmute::<_, Imp>(open);
         objc2::ffi::class_addMethod(class, sel!(application:openURLs:), open, c"v@:@@".as_ptr());
+        let entry: unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSMenuItem) = menu_entry;
+        let entry = std::mem::transmute::<_, Imp>(entry);
+        objc2::ffi::class_addMethod(class, sel!(photoDeskMenuEntry:), entry, c"v@:@".as_ptr());
         let terminate: unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSApplication) -> NSApplicationTerminateReply = should_terminate;
         let terminate = std::mem::transmute::<_, Imp>(terminate);
         objc2::ffi::class_addMethod(class, sel!(applicationShouldTerminate:), terminate, c"Q@:@".as_ptr());

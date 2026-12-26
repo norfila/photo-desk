@@ -636,7 +636,7 @@ fn the_menu_entry_under_the_pointer_is_lit() {
             _ => None,
         }
     }
-    let shortcut = lit.shapes.iter().find_map(|shape| colour_of(&shape.shape, on("Tab", "⇥", "Tab"), around[0]));
+    let shortcut = lit.shapes.iter().find_map(|shape| colour_of(&shape.shape, "Tab", around[0]));
     assert_eq!(shortcut, Some(crate::theme::pal().text_soft));
 
     frame(&mut app, 1280., 0.5, vec![Event::PointerMoved(egui::pos2(1200., 850.))]);
@@ -1589,9 +1589,9 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     let mut app = indexed_folder();
     let chart = |field: &str| ChartSpec::new(ChartKind::Bars, field);
     app.settings.preferences.charts = Some(vec![chart("iso"), chart("camera"), chart("rating")]);
-    frame(&mut app, 1280., 0., vec![]);
+    frame(&mut app, 1440., 0., vec![]);
     press(&mut app, egui::Key::S, CTRL | Modifiers::SHIFT, 0.1);
-    let shown = frame(&mut app, 1280., 0.2, vec![]);
+    let shown = frame(&mut app, 1440., 0.2, vec![]);
     assert!(find_text(&shown, "100–200").is_some(), "ISO in full stops");
     // The pencil stands left of the bin, at the right of a card's header.
     let pencil = |app: &PhotoApp, index: usize| {
@@ -1599,39 +1599,39 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
         egui::pos2(card.right() - 14. - 28. - 2. - 14., card.top() + 12. + 14.)
     };
     let at = pencil(&app, 0);
-    click(&mut app, 1280., at, 0.3);
-    let shown = frame(&mut app, 1280., 0.5, vec![]);
+    click(&mut app, 1440., at, 0.3);
+    let shown = frame(&mut app, 1440., 0.5, vec![]);
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(0));
     assert!(find_text(&shown, "Groups").is_some() && find_text(&shown, "Bar height").is_some());
     assert!(find_text(&shown, "Save").is_none(), "nothing to save");
 
     // Each value: the card behind the panel is the preview.
-    click(&mut app, 1280., find_text(&shown, "Each value").expect("the groups").center(), 0.6);
+    click(&mut app, 1440., find_text(&shown, "Each value").expect("the groups").center(), 0.6);
     assert_eq!(app.charts()[0].groups, Groups::Each);
-    let shown = frame(&mut app, 1280., 1.2, vec![]);
+    let shown = frame(&mut app, 1440., 1.2, vec![]);
     assert!(find_text(&shown, "ISO 3200").is_some() && find_text(&shown, "100–200").is_none());
 
     // Own edges start from the field's scale.
-    click(&mut app, 1280., find_text(&shown, "Own").unwrap().center(), 1.3);
+    click(&mut app, 1440., find_text(&shown, "Own").unwrap().center(), 1.3);
     assert_eq!(app.charts()[0].edges, crate::charts::scale_edges("iso"));
-    let shown = frame(&mut app, 1280., 1.9, vec![]);
+    let shown = frame(&mut app, 1440., 1.9, vec![]);
     assert!(find_text(&shown, "100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 51200").is_some());
 
     // Even steps ask for their width; until then the card says what it shows.
-    click(&mut app, 1280., find_text(&shown, "Even steps").unwrap().center(), 2.);
-    let shown = frame(&mut app, 1280., 2.6, vec![]);
+    click(&mut app, 1440., find_text(&shown, "Even steps").unwrap().center(), 2.);
+    let shown = frame(&mut app, 1440., 2.6, vec![]);
     assert!(find_text(&shown, "Enter the width of a step: automatic groups shown").is_some());
-    click(&mut app, 1280., find_text(&shown, "Width of a step, such as 10").expect("the step field").center(), 2.7);
+    click(&mut app, 1440., find_text(&shown, "Width of a step, such as 10").expect("the step field").center(), 2.7);
     type_text(&mut app, "1000", 2.9);
     assert_eq!((app.charts()[0].groups, app.charts()[0].step), (Groups::Steps, 1000.));
-    let shown = frame(&mut app, 1280., 3.5, vec![]);
+    let shown = frame(&mut app, 1440., 3.5, vec![]);
     assert!(find_text(&shown, "0–1000").is_some() && find_text(&shown, "3000–4000").is_some());
 
     // The pencil of another card moves the editor there, in one click. (The
     // card beside the first lies under the panel; the third is below it.)
     let at = pencil(&app, 2);
-    click(&mut app, 1280., at, 3.6);
-    let shown = frame(&mut app, 1280., 4.2, vec![]);
+    click(&mut app, 1440., at, 3.6);
+    let shown = frame(&mut app, 1440., 4.2, vec![]);
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2));
     assert!(find_text(&shown, "Show").is_some());
     assert!(find_text(&shown, "Groups").is_none(), "a rating is not grouped");
@@ -1642,10 +1642,10 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     let mut named: Vec<Rect> = find_texts(&shown, "Rating").into_iter().filter(|found| panel.contains(found.center())).collect();
     named.sort_by(|a, b| a.top().total_cmp(&b.top()));
     assert_eq!(named.len(), 3);
-    click(&mut app, 1280., named[1].center(), 4.3);
-    let shown = frame(&mut app, 1280., 4.9, vec![]);
-    click(&mut app, 1280., find_text(&shown, "Lens").expect("the list of fields").center(), 5.);
-    let shown = frame(&mut app, 1280., 5.6, vec![]);
+    click(&mut app, 1440., named[1].center(), 4.3);
+    let shown = frame(&mut app, 1440., 4.9, vec![]);
+    click(&mut app, 1440., find_text(&shown, "Lens").expect("the list of fields").center(), 5.);
+    let shown = frame(&mut app, 1440., 5.6, vec![]);
     assert_eq!(app.charts()[2].field, "lens");
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2), "still open");
     assert!(find_text(&shown, "Show").is_some());
@@ -1654,38 +1654,38 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     // what it changed. (Shortcuts wait while the editor is open, as they
     // do for the filter's rule editor.)
     app.toggle_folder_view(FolderView::Statistics);
-    frame(&mut app, 1280., 5.64, vec![]);
+    frame(&mut app, 1440., 5.64, vec![]);
     assert_ne!(app.folder_view, FolderView::Statistics);
     assert_eq!(app.chart_editor_state(), None, "the editor does not wait behind another view");
     assert_eq!(app.charts()[2].field, "lens");
     app.toggle_folder_view(FolderView::Statistics);
-    frame(&mut app, 1280., 5.68, vec![]);
+    frame(&mut app, 1440., 5.68, vec![]);
     assert_eq!(app.chart_editor_state(), None);
     let at = pencil(&app, 2);
-    click(&mut app, 1280., at, 5.7);
-    frame(&mut app, 1280., 5.75, vec![]);
+    click(&mut app, 1440., at, 5.7);
+    frame(&mut app, 1440., 5.75, vec![]);
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2));
 
     // Esc closes the editor, not the page.
     press(&mut app, egui::Key::Escape, Modifiers::NONE, 5.8);
-    frame(&mut app, 1280., 6., vec![]);
+    frame(&mut app, 1440., 6., vec![]);
     assert_eq!(app.chart_editor_state(), None);
     assert_eq!(app.folder_view, FolderView::Statistics);
 
     // Add chart: a new card at the end, with its editor open; the bin in
     // the editor removes it again.
-    let shown = frame(&mut app, 1280., 6.2, vec![]);
-    click(&mut app, 1280., find_text(&shown, "Add chart").unwrap().center(), 6.3);
+    let shown = frame(&mut app, 1440., 6.2, vec![]);
+    click(&mut app, 1440., find_text(&shown, "Add chart").unwrap().center(), 6.3);
     assert_eq!(app.charts().len(), 4);
     // The page scrolls the new card into view, and the panel goes with it.
     for step in 0..6 {
-        frame(&mut app, 1280., 6.9 + 0.5 * f64::from(step), vec![]);
+        frame(&mut app, 1440., 6.9 + 0.5 * f64::from(step), vec![]);
     }
     let (index, panel) = app.chart_editor_state().expect("the new chart's editor");
     assert_eq!(index, 3);
     let panel = panel.expect("the panel");
     // The bin is the editor's rightmost control.
-    click(&mut app, 1280., egui::pos2(panel.right() - 8. - 14., panel.top() + 8. + 14.), 10.);
+    click(&mut app, 1440., egui::pos2(panel.right() - 8. - 14., panel.top() + 8. + 14.), 10.);
     assert_eq!(app.charts().len(), 3);
     assert_eq!(app.chart_editor_state(), None);
 }
@@ -1889,9 +1889,9 @@ fn a_group_of_numbers_filters_with_two_rules() {
     app.current = Some(app.paths[0].clone());
     app.metadata = app.paths.iter().zip(values).map(|(path, iso)| (path.clone(), Metadata::from([("iso".to_string(), iso.to_string())]))).collect();
     app.settings.preferences.charts = Some(vec![ChartSpec::new(ChartKind::Bars, "iso"), ChartSpec::new(ChartKind::Bars, "camera")]);
-    frame(&mut app, 1280., 0., vec![]);
+    frame(&mut app, 1440., 0., vec![]);
     press(&mut app, egui::Key::S, CTRL | Modifiers::SHIFT, 0.1);
-    let shown = frame(&mut app, 1280., 0.2, vec![]);
+    let shown = frame(&mut app, 1440., 0.2, vec![]);
     // Eleven groups do not fit their labels ("12800–25600") in half the
     // window: the axis shows the edges between the bars.
     assert!(find_text(&shown, "12800–25600").is_none());
@@ -1900,17 +1900,17 @@ fn a_group_of_numbers_filters_with_two_rules() {
     assert!(find_text(&shown, "100").is_some() && find_text(&shown, "51200").is_some(), "every edge is named");
 
     // The bar between two edges: 400, 400, 500 and 640, but not 800.
-    click(&mut app, 1280., egui::pos2((from.x + to.x) / 2., from.y - 40.), 0.3);
+    click(&mut app, 1440., egui::pos2((from.x + to.x) / 2., from.y - 40.), 0.3);
     assert_eq!(app.filter.rules, [rule("iso", "ge", &["400"]), rule("iso", "lt", &["800"])]);
     assert_eq!(names(&app.visible), ["08.jpg", "09.jpg", "10.jpg", "11.jpg"]);
 
     // The whole folder again, and the next group: its range replaces the first.
     app.stats.whole_folder = true;
-    let shown = frame(&mut app, 1280., 1., vec![]);
+    let shown = frame(&mut app, 1440., 1., vec![]);
     // The filter's chip says "800" too: the one on the chart's axis is meant.
     let on_axis = find_texts(&shown, "800").into_iter().any(|found| found.center() == to);
     assert!(on_axis, "the same chart as before");
-    click(&mut app, 1280., egui::pos2((to.x + next.x) / 2., to.y - 40.), 1.2);
+    click(&mut app, 1440., egui::pos2((to.x + next.x) / 2., to.y - 40.), 1.2);
     assert_eq!(app.filter.rules, [rule("iso", "ge", &["800"]), rule("iso", "lt", &["1600"])]);
     assert_eq!(names(&app.visible), ["12.jpg", "13.jpg", "14.jpg"]);
 }
@@ -4375,7 +4375,9 @@ fn the_folder_menu_fits_its_entries_and_shift_click_shows_a_run() {
     }
     menu.shapes.iter().for_each(|shape| visit(&shape.shape, entry, &mut around));
     let widest = around.iter().map(|rect| rect.width()).fold(0., f32::max);
-    assert!(widest > 150. && widest < 320., "the menu is {widest} wide");
+    // The Mac's letters are a little wider than Windows'.
+    let room = if cfg!(target_os = "macos") { 340. } else { 320. };
+    assert!(widest > 150. && widest < room, "the menu is {widest} wide");
     frame(&mut app, 1280., clock + 0.4, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
     clock += 0.6;
 
@@ -5118,4 +5120,105 @@ fn the_ring_follows_the_preparer_through_its_states() {
     let full = ring_for(&mut app, State::Full, Phase::Thumbnails, 50, 100);
     assert_eq!(full, Some((Ring::Halted, "The store is full (1 GB): no more photos are prepared.".into())));
     assert_eq!(ring_for(&mut app, State::Done, Phase::Thumbnails, 100, 100), None);
+}
+
+/// What only a Mac has.
+#[cfg(target_os = "macos")]
+mod on_a_mac {
+    use super::*;
+
+    /// Presses and releases the left button at `at` with `held` down.
+    fn click_holding(app: &mut PhotoApp, at: Pos2, held: Modifiers, time: f64) -> FullOutput {
+        for (step, pressed) in [(0.01, true), (0.02, false)] {
+            // The key may go up before the button does.
+            let modifiers = if pressed { held } else { Modifiers::NONE };
+            let button = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers };
+            frame_with(app, 1280., time + step, modifiers, vec![Event::PointerMoved(at), button]);
+        }
+        frame(app, 1280., time + 0.03, vec![]);
+        frame(app, 1280., time + 0.2, vec![])
+    }
+
+    #[test]
+    fn a_click_with_the_control_key_is_a_right_click() {
+        let mut app = folder_view();
+        frame(&mut app, 1280., 0., vec![]);
+        frame(&mut app, 1280., 0.1, vec![]);
+        let photo = egui::pos2(500., 350.);
+        assert!(find_text(&click_holding(&mut app, photo, Modifiers::NONE, 0.2), SHOW_IN_FOLDER).is_none());
+        assert!(find_text(&click_holding(&mut app, photo, Modifiers::CTRL, 1.), SHOW_IN_FOLDER).is_some(), "the photo's menu");
+        // The next click is an ordinary one again: it closes the menu.
+        assert!(find_text(&click_holding(&mut app, photo, Modifiers::NONE, 2.), SHOW_IN_FOLDER).is_none());
+    }
+
+    #[test]
+    fn two_fingers_zoom_the_photo_where_the_pointer_is() {
+        let mut app = folder_view();
+        frame(&mut app, 1280., 0., vec![]);
+        frame(&mut app, 1280., 0.1, vec![]);
+        let at = egui::pos2(420., 300.);
+        frame(&mut app, 1280., 0.2, vec![Event::PointerMoved(at)]);
+        let area = app.canvas_rect;
+        let place = |app: &PhotoApp| {
+            let photo = app.view.image_rect(area);
+            (at - photo.min) / photo.size()
+        };
+        let (zoom, before) = (app.view.zoom, place(&app));
+        frame(&mut app, 1280., 0.3, vec![Event::Zoom(8.)]);
+        frame(&mut app, 1280., 0.4, vec![Event::Zoom(1.25)]);
+        assert!((app.view.zoom / zoom - 10.).abs() < 0.01, "{} from {zoom}", app.view.zoom);
+        assert!((place(&app) - before).length() < 0.01, "the place under the pointer stays: {before} {}", place(&app));
+        frame(&mut app, 1280., 0.5, vec![]);
+        assert!((app.view.zoom / zoom - 10.).abs() < 0.01, "and nothing moves on without the fingers");
+    }
+
+    /// The green button and the Window menu switch fullscreen without asking
+    /// the app, which then shows it as if it had done so itself.
+    #[test]
+    fn fullscreen_follows_the_windows_own_button() {
+        let mut app = folder_view();
+        let look = |app: &mut PhotoApp, time: f64, fullscreen: bool, events: Vec<Event>| {
+            let ctx = app.ctx.clone();
+            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.))), time: Some(time), events, ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().fullscreen = Some(fullscreen);
+            let _ = ctx.run_ui(input, |ui| app.render(ui));
+            (app.window_fullscreen, app.fullscreen)
+        };
+        assert_eq!(look(&mut app, 0., false, vec![]), (false, false));
+        assert_eq!(look(&mut app, 0.1, true, vec![]), (true, false), "the green button: with the panels");
+        // F for the photo alone, then the green button again: out of both.
+        assert_eq!(look(&mut app, 0.2, true, vec![key(egui::Key::F), release(egui::Key::F)]), (true, true));
+        assert_eq!(look(&mut app, 0.3, true, vec![]), (true, true));
+        assert_eq!(look(&mut app, 0.4, false, vec![]), (false, false));
+        // The app's own key: the window follows a frame later, and no answer
+        // of the window in between undoes it.
+        assert_eq!(look(&mut app, 0.5, false, vec![key(egui::Key::F), release(egui::Key::F)]), (false, true));
+        assert_eq!(look(&mut app, 0.6, false, vec![]), (false, true));
+        assert_eq!(look(&mut app, 0.7, true, vec![]), (false, true));
+        assert_eq!(look(&mut app, 0.8, true, vec![key(egui::Key::Escape), release(egui::Key::Escape)]), (false, false));
+        assert_eq!(look(&mut app, 0.9, true, vec![]), (false, false));
+        assert_eq!(look(&mut app, 1., false, vec![]), (false, false));
+    }
+
+    /// A sign the Mac's own font lacks would come from another one and look
+    /// foreign beside the rest.
+    #[test]
+    fn the_macs_font_has_every_letter_of_the_texts() {
+        let ctx = Context::default();
+        let mut fonts = egui::FontDefinitions::empty();
+        fonts.font_data.insert("interface".into(), Arc::new(egui::FontData::from_owned(platform::interface_font().unwrap())));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.insert(family, vec!["interface".into()]);
+        }
+        ctx.set_fonts(fonts);
+        let _ = ctx.run_ui(RawInput::default(), |_| {});
+        let font = FontId::proportional(12.5);
+        for source in [include_str!("../lang/en.toml"), include_str!("../lang/de.toml")] {
+            for (key, text) in lang::parse(source) {
+                let missing: String = ctx.fonts_mut(|fonts| text.chars().filter(|letter| !letter.is_whitespace() && !fonts.has_glyph(&font, *letter)).collect());
+                assert!(missing.is_empty(), "{key} has {missing}");
+            }
+        }
+        assert!(!ctx.fonts_mut(|fonts| fonts.has_glyph(&font, '⇥')), "the test tells a missing one");
+    }
 }

@@ -824,10 +824,9 @@ impl PhotoApp {
         // What changed above shows in this frame.
         let placed = if response.drag_stopped() || ctx.input(|i| i.pointer.any_released()) { self.placed() } else { placed };
         if response.hovered() {
-            let delta = zoom_delta(&ctx, self.wheel_in_lines);
-            if delta.abs() > 0.1 {
+            if let Some(factor) = zoom_factor(&ctx, self.wheel_in_lines, 0.0025) {
                 let anchor = pointer.unwrap_or(area.center());
-                self.map.view.zoom_at(f64::from(delta * 0.0025).exp(), anchor, area);
+                self.map.view.zoom_at(factor, anchor, area);
                 self.map.user_moved = true;
             }
         }
