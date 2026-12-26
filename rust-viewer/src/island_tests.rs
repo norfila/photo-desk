@@ -3641,6 +3641,172 @@ fn comes_forward(commands: &[egui::ViewportCommand]) -> bool {
     commands.contains(&egui::ViewportCommand::Minimized(false)) && commands.contains(&egui::ViewportCommand::Focus)
 }
 
+/// In how long the window is drawn again after this drawing if nothing
+/// happens until then; `Duration::MAX` while it rests.
+#[cfg(not(windows))]
+fn drawn_again_in(output: &FullOutput) -> Duration {
+    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+}
+/// A drawing long after the last thing that happened, and without input.
+#[cfg(not(windows))]
+fn quiet_frame(app: &mut PhotoApp, time: f64) -> FullOutput {
+    app.stirred.set(Instant::now() - rest::SETTLES_IN);
+    let ctx = app.ctx.clone();
+    let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., WINDOW_HEIGHT.get())));
+    ctx.run_ui(RawInput { screen_rect, time: Some(time), ..Default::default() }, |ui| app.render(ui))
+}
+/// Draws until nothing more is to be shown now: movements on screen are
+/// over, and other threads have done their work. The last drawing.
+#[cfg(not(windows))]
+fn until_it_settles(app: &mut PhotoApp, from: f64) -> FullOutput {
+    for step in 0..500 {
+        let output = quiet_frame(app, from + f64::from(step) * 0.05);
+        let (settled, stirred) = (drawn_again_in(&output) > Duration::from_millis(200), app.stirred.at());
+        std::thread::sleep(Duration::from_millis(if settled { 30 } else { 2 }));
+        if settled && app.stirred.at() == stirred {
+            return output;
+        }
+    }
+    panic!("the window goes on drawing: {:?}", app.ctx.repaint_causes());
+}
+#[cfg(not(windows))]
+fn until_it_rests(app: &mut PhotoApp, from: f64) -> FullOutput {
+    let output = until_it_settles(app, from);
+    assert_eq!(drawn_again_in(&output), Duration::MAX, "{:?}", app.ctx.repaint_causes());
+    output
+}
+
+/// While nothing happens the window is not drawn, whatever it shows, and
+/// costs nothing. Nothing is missing on it either: drawn later all the same,
+/// it looks as before.
+#[cfg(not(windows))]
+#[test]
+fn the_window_rests_in_every_view() {
+    let views: [(&str, fn() -> PhotoApp); 9] = [
+        ("a photo that cannot be read", || {
+            let mut app = folder_view();
+            app.image = None;
+            app
+        }),
+        ("the photo and the filmstrip", in_the_strip),
+        ("the photo alone", viewer),
+        ("the grid", || grid_folder(60)),
+        ("the map", on_the_map),
+        ("statistics", || {
+            let mut app = indexed_folder();
+            app.show_folder_view(FolderView::Statistics);
+            app
+        }),
+        ("two photos compared", || {
+            let mut app = indexed_folder();
+            app.start_compare();
+            app
+        }),
+        ("the location editor", || {
+            let mut app = on_the_map();
+            select_all(&mut app);
+            press(&mut app, egui::Key::G, CTRL, 0.25);
+            assert!(app.location_editing());
+            app
+        }),
+        ("the preferences", || {
+            let mut app = keyword_panel();
+            app.open_preferences();
+            app
+        }),
+    ];
+    let shown: Vec<_> = views
+        .into_iter()
+        .map(|(name, open)| {
+            let mut app = open();
+            let output = until_it_rests(&mut app, 1.);
+            (name, app, output)
+        })
+        .collect();
+    // Some of it is worked out no more often than twice a second.
+    std::thread::sleep(Duration::from_millis(700));
+    for (name, mut app, output) in shown {
+        for step in 0..3 {
+            let later = quiet_frame(&mut app, 200. + f64::from(step));
+            assert!(later.shapes == output.shapes, "{name} looks different later");
+            assert_eq!(drawn_again_in(&later), Duration::MAX, "{name}");
+        }
+    }
+}
+
+/// What only time changes is drawn when its time has come.
+#[cfg(not(windows))]
+#[test]
+fn a_resting_window_is_drawn_when_something_is_due() {
+    let mut app = viewer();
+    until_it_rests(&mut app, 1.);
+    let due = |app: &mut PhotoApp, time: f64, seconds: f64| {
+        let output = until_it_settles(app, time);
+        let left = drawn_again_in(&output).as_secs_f64();
+        assert!(left > seconds - 0.7 && left <= seconds, "{left} instead of {seconds}");
+        output
+    };
+    app.notice("Something was done");
+    let output = due(&mut app, 200., 4.);
+    assert!(find_text(&output, "Something was done").is_some());
+    app.message_until = Instant::now();
+    until_it_rests(&mut app, 300.);
+
+    app.slideshow = true;
+    app.slide_due = Instant::now() + Duration::from_secs(3);
+    due(&mut app, 400., 3.);
+    app.slideshow = false;
+
+    // The toolbar over the photo, a moment after the pointer has left it.
+    app.chrome.reveal(500.);
+    due(&mut app, 500., 1.2);
+    until_it_rests(&mut app, 510.);
+
+    // Over a fullscreen photo the pointer goes when it is still.
+    app.fullscreen = true;
+    app.pointer_at = Instant::now();
+    due(&mut app, 600., 2.);
+    app.pointer_at = Instant::now() - rest::POINTER_STAYS;
+    until_it_rests(&mut app, 700.);
+    app.fullscreen = false;
+
+    // A picture that moves, as long as it can be seen.
+    let mut moving = app.image.as_deref().unwrap().clone();
+    let one = |level: u8| crate::types::AnimationFrame { pixels: Arc::from([level; 16]), width: 2, height: 2, delay_ms: 900 };
+    moving.frames = vec![one(0), one(255)];
+    app.display(Stage::Full, Arc::new(moving));
+    due(&mut app, 800., 0.9);
+    app.show_folder_view(FolderView::Grid);
+    until_it_rests(&mut app, 900.);
+}
+
+/// Whoever types a position may take a break: what stands in the field when
+/// the keyboard leaves it still counts.
+#[cfg(not(windows))]
+#[test]
+fn a_position_typed_with_a_break_counts() {
+    let mut app = in_the_strip();
+    app.info = true;
+    app.side_tab = place::SideTab::Location;
+    let photo = tile(&mut app, "c.jpg", 0.3);
+    click(&mut app, 1280., photo, 0.35);
+    let empty = frame(&mut app, 1280., 0.5, vec![]);
+    let latitude = find_texts(&empty, "No position").into_iter().min_by(|a, b| a.top().total_cmp(&b.top())).expect("the empty latitude field");
+    click(&mut app, 1280., latitude.center(), 0.6);
+    type_text(&mut app, "52.5165, 13.3777", 0.8);
+    // Drawn only when the window asks for it, for longer than the values
+    // of a field that is out of sight are kept.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1200) {
+        let output = quiet_frame(&mut app, 1. + start.elapsed().as_secs_f64());
+        std::thread::sleep(drawn_again_in(&output).min(Duration::from_secs(2)));
+    }
+    let other = tile(&mut app, "a.jpg", 4.);
+    click(&mut app, 1280., other, 4.1);
+    frame(&mut app, 1280., 4.4, vec![]);
+    assert_eq!(app.position_of(Path::new("c.jpg")), crate::gps::Position::new(52.5165, 13.3777));
+}
+
 /// A photo opened from outside while the window is covered or in the Dock
 /// is shown, and the window comes forward with it.
 #[cfg(not(windows))]
@@ -3653,8 +3819,9 @@ fn a_window_out_of_sight_opens_what_it_is_handed() {
     image::RgbImage::new(8, 6).save(&photo).unwrap();
     let (tx, rx) = mpsc::channel();
     app.ipc_rx = rx;
-    frame(&mut app, 1280., 0.1, vec![]);
+    until_it_rests(&mut app, 0.1);
     assert!(!comes_forward(&turn_unseen(&mut app, false)), "nothing came");
+    assert!(!app.ctx.has_requested_repaint(), "it rests until it is woken");
     tx.send(vec![photo.clone()]).unwrap();
     assert!(comes_forward(&turn_unseen(&mut app, false)));
     assert_eq!(app.current, Some(photo));

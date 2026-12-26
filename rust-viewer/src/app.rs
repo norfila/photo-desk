@@ -227,9 +227,10 @@ pub struct PhotoApp {
     /// Whether the window was fullscreen when it was last looked at.
     #[cfg(target_os = "macos")]
     was_fullscreen: Option<bool>,
-    /// Whether the window was drawn since `logic` was last called.
+    /// `logic` has looked for news already in this pass.
     #[cfg(not(windows))]
-    drawn: bool,
+    polled: bool,
+    stirred: rest::Stirred,
     /// Distinct values per field, for the filter's suggestions and editors.
     facets: crate::filters::Facets,
     facets_dirty: bool,
@@ -422,7 +423,8 @@ impl PhotoApp {
             #[cfg(target_os = "macos")]
             was_fullscreen: None,
             #[cfg(not(windows))]
-            drawn: false,
+            polled: false,
+            stirred: rest::Stirred::watch(&ctx),
             facets: crate::filters::Facets::default(),
             facets_dirty: true,
             facets_built: now,
@@ -1224,11 +1226,12 @@ impl PhotoApp {
     /// background and closing do not wait until somebody looks.
     #[cfg(not(windows))]
     fn go_on_unseen(&mut self, ctx: &Context) {
-        if !std::mem::take(&mut self.drawn) {
-            self.poll();
-        }
+        self.poll();
+        self.polled = true;
         self.guard_close(ctx);
-        ctx.request_repaint_after(Duration::from_millis(100));
+        if let Some(due) = self.preview_due {
+            ctx.request_repaint_after(due.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
+        }
     }
     fn apply_filter(&mut self, preferred: Option<PathBuf>) {
         // A rule on what can be proposed needs it worked out first.
@@ -1913,8 +1916,8 @@ impl PhotoApp {
             value || self.fullscreen,
         ));
     }
-    /// The green button of a Mac's window and its Window menu switch
-    /// fullscreen without asking the app.
+    /// The green button of a Mac's window switches fullscreen without asking
+    /// the app.
     #[cfg(target_os = "macos")]
     fn follow_fullscreen(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.viewport().fullscreen);
@@ -3861,7 +3864,12 @@ impl PhotoApp {
                 self.title_bar = Some(pal().dark);
             }
         }
+        #[cfg(windows)]
         self.poll();
+        #[cfg(not(windows))]
+        if !std::mem::take(&mut self.polled) {
+            self.poll();
+        }
         self.poll_paste();
         self.escape_from_typing();
         self.guard_close(ctx);
@@ -3992,7 +4000,7 @@ impl PhotoApp {
             self.about_window(ctx);
         }
         if self.fullscreen
-            && self.pointer_at.elapsed() > Duration::from_secs(2)
+            && self.pointer_at.elapsed() > rest::POINTER_STAYS
             && !self.dialogs.busy()
             && !self.fui.palette_open
             && !self.chrome_menu_open
@@ -4009,33 +4017,17 @@ impl PhotoApp {
         }
         self.grid_timing_frame(ctx, frame_started.elapsed().as_secs_f64() * 1000.);
         self.caption_probe_frame(ctx);
-        let delay = if self
-            .image
-            .as_ref()
-            .is_some_and(|d| d.frames.len() > 1 && !self.movie_paused)
-        {
-            Duration::from_millis(10)
-        } else if self.preview_due.is_some()
-            || self.current.is_some() && self.image.is_none()
-            || self.capture.is_some()
-            || self.measurement.is_some()
-        {
-            Duration::from_millis(8)
-        } else if self.grid_timing.is_some() {
-            Duration::ZERO
-        } else {
-            Duration::from_millis(100)
-        };
-        ctx.request_repaint_after(delay);
+        if let Some(delay) = self.next_look(ctx) {
+            ctx.request_repaint_after(delay);
+        }
     }
 }
 impl eframe::App for PhotoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render(ui);
-        #[cfg(not(windows))]
-        {
-            self.drawn = true;
-        }
+        // Whatever this drawing has changed: Quit may be next.
+        #[cfg(target_os = "macos")]
+        self.tell_about_quitting();
     }
     #[cfg(not(windows))]
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
@@ -5986,6 +5978,8 @@ pub fn run() {
         Box::new(move |cc| {
             #[cfg(target_os = "linux")]
             platform::dialogs_belong_to(cc);
+            #[cfg(not(windows))]
+            platform::wakes(cc.egui_ctx.clone());
             let mut app = PhotoApp::new(
                 cc.egui_ctx.clone(),
                 settings,
@@ -6092,6 +6086,8 @@ fn verify_codecs(arguments: &[std::ffi::OsString]) {
 
 #[path = "caption_bar.rs"]
 mod caption_bar;
+#[path = "rest.rs"]
+mod rest;
 #[path = "controls.rs"]
 mod controls;
 use controls::{Mark, Segment, segmented, switch_line};

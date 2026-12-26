@@ -50,6 +50,8 @@ const REGROUP_WHILE_READING: f64 = 0.3;
 const TILE_TEXTURES: usize = 384;
 /// How long a tile that came takes to fade in over what stood in for it.
 const TILE_FADE: Duration = Duration::from_millis(180);
+/// A tile that could not be fetched is asked for again after this long.
+const TILE_TRIED_AGAIN: Duration = Duration::from_secs(30);
 /// Tiles this many levels coarser are fetched first: a few of them cover
 /// the whole view, so a tile still to come always has something to stand
 /// in for it.
@@ -1434,7 +1436,7 @@ impl PhotoApp {
         let level = map.view.level().round().clamp(0., world::MAX_LEVEL) as u8;
         let level = level.min(source.max_level());
         let failed_recently = |failed: &HashMap<TileKey, Instant>, key: &TileKey| {
-            failed.get(key).is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+            failed.get(key).is_some_and(|at| at.elapsed() < TILE_TRIED_AGAIN)
         };
         // First the backdrop: the few coarser tiles that cover the view,
         // kept while in view.
@@ -1472,6 +1474,9 @@ impl PhotoApp {
         }
         if fading {
             ctx.request_repaint();
+        }
+        if failed > 0 {
+            ctx.request_repaint_after(TILE_TRIED_AGAIN);
         }
         if let Some(loader) = &map.tiles {
             // Not while the map is dragged: tiles scrolled past are never fetched.

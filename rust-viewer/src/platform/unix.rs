@@ -7,8 +7,11 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use eframe::egui::Context;
 
 /// Opens a file, new if there is none, and holds it for this program until it
 /// is closed; `WouldBlock` while another one holds it. Unlike on Windows this
@@ -47,7 +50,19 @@ pub fn try_forward(paths: &[PathBuf]) -> bool {
 /// Makes this window the one that photos opened later are handed to. Fails
 /// with `AlreadyExists` when another one is.
 pub fn start_instance(tx: Sender<Vec<PathBuf>>) -> io::Result<()> {
-    listen(&crate::library::app_data_dir(), tx)
+    listen(&crate::library::app_data_dir(), tx, wake)
+}
+
+static WINDOW: OnceLock<Context> = OnceLock::new();
+/// Names the window that something may come for from outside.
+pub fn wakes(window: Context) {
+    let _ = WINDOW.set(window);
+}
+/// Something came: the window, which may be resting, is to look.
+pub fn wake() {
+    if let Some(window) = WINDOW.get() {
+        window.request_repaint();
+    }
 }
 
 fn forward(folder: &Path, paths: &[PathBuf]) -> bool {
@@ -80,7 +95,7 @@ fn held(lock: &Path) -> bool {
     File::open(lock).is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
-fn listen(folder: &Path, tx: Sender<Vec<PathBuf>>) -> io::Result<()> {
+fn listen(folder: &Path, tx: Sender<Vec<PathBuf>>, came: impl Fn() + Send + 'static) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     let (lock, socket) = lock_and_socket(folder);
     let lock = open_alone(&lock).map_err(|error| match error.kind() {
@@ -101,6 +116,9 @@ fn listen(folder: &Path, tx: Sender<Vec<PathBuf>>) -> io::Result<()> {
             let paths = received(&mut stream);
             let asked = paths.is_some();
             let accepted = paths.is_some_and(|paths| tx.send(paths).is_ok());
+            if accepted {
+                came();
+            }
             let _ = stream.write_all(&[u8::from(accepted)]);
             if asked && !accepted {
                 // The window is gone.
@@ -140,18 +158,20 @@ mod tests {
         let folder = folder("open");
         assert!(!forward(&folder, &[]), "no window yet, not even the folder");
         let (tx, rx) = mpsc::channel();
-        listen(&folder, tx).unwrap();
+        let (woke, woken) = mpsc::channel();
+        listen(&folder, tx, move || woke.send(()).unwrap()).unwrap();
         let odd = PathBuf::from(std::ffi::OsString::from_vec(b"/photos/not utf-8 \xff, a line\nbreak.jpg".to_vec()));
         let paths = vec![PathBuf::from("/photos/Größe 1.jpg"), odd];
         assert!(forward(&folder, &paths));
         assert_eq!(rx.recv_timeout(PATIENCE).unwrap(), paths);
         assert!(forward(&folder, &[]), "only to the front");
         assert_eq!(rx.recv_timeout(PATIENCE).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(woken.try_iter().count(), 2, "the window, which may be resting, is told each time");
         let mode = fs::metadata(lock_and_socket(&folder).1).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "nobody else can hand anything over");
         // Another window does not take over from the first one.
         let (other, _rx) = mpsc::channel();
-        assert_eq!(listen(&folder, other).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(listen(&folder, other, || {}).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         // The first window closes: nothing is accepted any more, and nothing
         // is lost, because the caller hears about it.
         drop(rx);
@@ -172,7 +192,7 @@ mod tests {
         assert!(!forward(&folder, &[]));
         assert!(start.elapsed() < Duration::from_millis(500), "and nobody waits for it");
         let (tx, rx) = mpsc::channel();
-        listen(&folder, tx).unwrap();
+        listen(&folder, tx, || {}).unwrap();
         assert!(forward(&folder, &[]));
         assert!(rx.recv_timeout(PATIENCE).is_ok());
         let _ = fs::remove_dir_all(&folder);
@@ -182,14 +202,15 @@ mod tests {
     fn half_a_message_opens_nothing() {
         let folder = folder("half");
         let (tx, rx) = mpsc::channel();
-        listen(&folder, tx).unwrap();
+        let (woke, woken) = mpsc::channel();
+        listen(&folder, tx, move || woke.send(()).unwrap()).unwrap();
         let mut stream = UnixStream::connect(lock_and_socket(&folder).1).unwrap();
         stream.write_all(b"/photos/a.jpg\0/photos/b.j").unwrap();
         stream.shutdown(std::net::Shutdown::Write).unwrap();
         let mut answer = [9];
         stream.read_exact(&mut answer).unwrap();
         assert_eq!(answer, [0]);
-        assert!(rx.try_recv().is_err());
+        assert!(rx.try_recv().is_err() && woken.try_recv().is_err());
         assert!(forward(&folder, &[]), "and the window still listens");
         let _ = fs::remove_dir_all(&folder);
     }

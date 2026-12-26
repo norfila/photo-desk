@@ -440,10 +440,12 @@ fn extend_delegate(app: &NSApplication) {
         let paths: Vec<PathBuf> = urls.iter().filter_map(|url| url.to_file_path()).collect();
         if let Some(tx) = OPENED.get().filter(|_| !paths.is_empty()) {
             let _ = tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(paths);
+            unix::wake();
         }
     }
     unsafe extern "C-unwind" fn menu_entry(_: &AnyObject, _: Sel, entry: &NSMenuItem) {
         CHOSEN.store(entry.tag(), Ordering::Relaxed);
+        unix::wake();
         come_forward(&NSApplication::sharedApplication(entry.mtm()));
     }
     unsafe extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, app: &NSApplication) -> NSApplicationTerminateReply {

@@ -27,7 +27,7 @@ mod web_tests;
 pub use files::{copy_file, move_file, save, sync};
 pub use system::*;
 #[cfg(not(windows))]
-pub use unix::{counter, counter_frequency, open_alone};
+pub use unix::{counter, counter_frequency, open_alone, wakes};
 
 /// The folder with the app's other files, its texts and licences: the one the
 /// program is in, and in a Mac app the one macOS has for them.

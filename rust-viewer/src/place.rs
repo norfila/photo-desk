@@ -30,6 +30,9 @@ const FAILED_SHOWN: usize = 5;
 /// How long the window waits for the writer when it is asked to close and
 /// nothing comes back.
 const WRITER_PATIENCE: Duration = Duration::from_secs(30);
+/// Values typed for a position count while their field was seen with the
+/// keyboard this shortly before.
+const TYPED_JUST_NOW: Duration = Duration::from_millis(500);
 /// How long the clipboard is given to answer a paste.
 const PASTE_PATIENCE: Duration = Duration::from_millis(700);
 const FIELDS: [&str; 3] = ["position-latitude", "position-longitude", "position-altitude"];
@@ -350,13 +353,17 @@ impl PhotoApp {
             None => self.notice(t("position.clipboard_empty")),
         }
     }
+    /// A position is being typed, in a field that is on screen.
+    pub(super) fn typing_position(&self) -> bool {
+        self.place.typing.as_ref().is_some_and(|(_, seen, _)| seen.elapsed() < TYPED_JUST_NOW)
+    }
     /// Each frame, before the shortcuts: Escape while a Location field has
     /// the keyboard drops what was typed and does nothing else. (egui has
     /// taken the keyboard from the field by now, so the key would go on to
     /// leave the map.)
     pub(super) fn escape_from_typing(&mut self) {
         if let Some((_, at, escaped)) = &mut self.place.typing {
-            let typing = at.elapsed() < Duration::from_millis(500);
+            let typing = at.elapsed() < TYPED_JUST_NOW;
             if typing && self.ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 *escaped = true;
             }
@@ -448,9 +455,9 @@ impl PhotoApp {
         if self.capture.is_some() {
             return;
         }
-        let writing = self.writes_waiting.get() > 0 && self.writer_active.get().elapsed() < WRITER_PATIENCE;
+        let writing = self.writing();
         #[cfg(target_os = "macos")]
-        platform::ask_before_quitting(writing || self.positions_wait());
+        self.tell_about_quitting();
         if ctx.input(|input| input.viewport().close_requested()) {
             if self.positions_wait() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -469,6 +476,15 @@ impl PhotoApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+    }
+    fn writing(&self) -> bool {
+        self.writes_waiting.get() > 0 && self.writer_active.get().elapsed() < WRITER_PATIENCE
+    }
+    /// Quit in the menu bar ends a Mac's program without the window, unless
+    /// there is something to wait for or to ask.
+    #[cfg(target_os = "macos")]
+    pub(super) fn tell_about_quitting(&self) {
+        platform::ask_before_quitting(self.capture.is_none() && (self.writing() || self.positions_wait()));
     }
     /// Ratings and keywords still on their way into photos: the program does
     /// not end before they are there. Closing the window has seen to that,
@@ -619,7 +635,7 @@ impl PhotoApp {
             };
             self.place.typing = Some((typed_for, Instant::now(), false));
         } else if let Some((typed_for, at, escaped)) = self.place.typing.take() {
-            if at.elapsed() < Duration::from_millis(500) && !escaped {
+            if at.elapsed() < TYPED_JUST_NOW && !escaped {
                 self.commit_fields(&typed_for);
             } else {
                 self.place.invalid = false;
