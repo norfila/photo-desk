@@ -1214,6 +1214,9 @@ impl PhotoApp {
         #[cfg(not(windows))]
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // The window toolkit leaves a hidden app hidden.
+        #[cfg(target_os = "macos")]
+        platform::come_forward();
         // Under Wayland no window can put itself in front. The desktop tells
         // the user then that this one is waiting.
         #[cfg(target_os = "linux")]

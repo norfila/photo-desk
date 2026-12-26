@@ -425,14 +425,16 @@ fn listen_to_finder(tx: Sender<Vec<PathBuf>>) {
 }
 
 /// The app shows itself: out of the Dock, not hidden any more, and in front.
-/// Where macOS leaves another program there, the app's icon jumps.
-fn come_forward(app: &NSApplication) {
+pub fn come_forward() {
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main);
     for window in app.windows().iter().filter(|window| window.isMiniaturized()) {
         window.deminiaturize(None);
     }
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
-    app.requestUserAttention(NSRequestUserAttentionType::CriticalRequest);
 }
 
 fn extend_delegate(app: &NSApplication) {
@@ -446,12 +448,15 @@ fn extend_delegate(app: &NSApplication) {
     unsafe extern "C-unwind" fn menu_entry(_: &AnyObject, _: Sel, entry: &NSMenuItem) {
         CHOSEN.store(entry.tag(), Ordering::Relaxed);
         unix::wake();
-        come_forward(&NSApplication::sharedApplication(entry.mtm()));
+        come_forward();
     }
     unsafe extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, app: &NSApplication) -> NSApplicationTerminateReply {
         if ASK_BEFORE_QUITTING.load(Ordering::Relaxed) {
             if let Some(window) = app_windows().as_ref().and_then(|windows| windows.first()) {
-                come_forward(app);
+                come_forward();
+                // Where macOS leaves another program in front, the app's icon
+                // jumps: there is a question to answer.
+                app.requestUserAttention(NSRequestUserAttentionType::CriticalRequest);
                 window.performClose(None);
                 return NSApplicationTerminateReply::TerminateCancel;
             }
