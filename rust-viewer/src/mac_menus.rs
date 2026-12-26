@@ -13,6 +13,8 @@ use std::{cell::RefCell, rc::Rc};
 const LONGEST_PATH: usize = 56;
 /// How long a field may take to give the keyboard back.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// How long the window may take to come out of the Dock.
+const COMES_WITHIN: Duration = Duration::from_secs(3);
 
 /// What can be chosen in a menu, as the window in front is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,9 +170,11 @@ impl PhotoApp {
         }
         while let Some(waiting) = self.waiting.front() {
             // A field takes what was typed into it when it loses the
-            // keyboard, and it sees that in a drawing of its window.
+            // keyboard, and it sees that in a drawing of its window. And a
+            // panel needs the window it is to hang on.
             let typing = !waiting.typed && (waiting.editor || self.ctx.egui_wants_keyboard_input());
-            if typing && waiting.since.elapsed() < PATIENCE {
+            let waited = waiting.since.elapsed();
+            if typing && waited < PATIENCE || platform::window_is_coming() && waited < COMES_WITHIN {
                 self.ctx.request_repaint_after(Duration::from_millis(20));
                 return;
             }

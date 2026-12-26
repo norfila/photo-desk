@@ -10,8 +10,8 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Imp, NSObjectProtocol, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSApplication, NSApplicationTerminateReply, NSApplicationWillFinishLaunchingNotification, NSColor, NSColorSpace, NSModalResponseOK,
-    NSOpenPanel, NSRequestUserAttentionType, NSSavePanel, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSAlert, NSAlertStyle, NSApplication, NSApplicationTerminateReply, NSApplicationWillFinishLaunchingNotification, NSColor, NSColorSpace, NSModalResponse,
+    NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSRequestUserAttentionType, NSSavePanel, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGError, CGGetDisplaysWithPoint};
@@ -20,10 +20,12 @@ use objc2_foundation::{
     NSURLIsPackageKey, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
 };
 use objc2_uniform_type_identifiers::UTType;
+use std::cell::Cell;
 use std::ffi::c_int;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -83,17 +85,36 @@ fn app_windows() -> Option<Vec<Retained<NSWindow>>> {
 }
 
 /// Shows a panel and gives back the chosen files or folders; an empty list
-/// when it was cancelled. The keyboard returns to the window it came from.
+/// when it was cancelled. It hangs on the window it belongs to: so it opens
+/// on the same display, and the keyboard returns there afterwards.
 fn ask(panel: &NSSavePanel, chosen: impl FnOnce() -> Vec<Retained<NSURL>>) -> Vec<PathBuf> {
-    let window = NSApplication::sharedApplication(panel.mtm()).keyWindow();
-    let answer = panel.runModal();
-    if let Some(window) = window {
-        window.makeKeyAndOrderFront(None);
-    }
+    let app = NSApplication::sharedApplication(panel.mtm());
+    let answer = match window_for_a_panel(&app) {
+        Some(window) => {
+            let (answer, stopped) = (Rc::new(Cell::new(NSModalResponseCancel)), app.clone());
+            let given = answer.clone();
+            let closed = RcBlock::new(move |response: NSModalResponse| {
+                given.set(response);
+                stopped.stopModal();
+            });
+            panel.beginSheetModalForWindow_completionHandler(&window, &closed);
+            // Until it is closed nothing else in the program takes a click.
+            app.runModalForWindow(&window);
+            answer.get()
+        }
+        None => panel.runModal(),
+    };
     if answer != NSModalResponseOK {
         return Vec::new();
     }
     chosen().iter().filter_map(|url| url.to_file_path()).collect()
+}
+/// The window in front, or else the main one, unless it is out of sight or
+/// has such a panel already.
+fn window_for_a_panel(app: &NSApplication) -> Option<Retained<NSWindow>> {
+    let windows = app_windows()?;
+    let front = app.keyWindow().filter(|front| windows.contains(front)).or_else(|| windows.first().cloned())?;
+    (front.isVisible() && !front.isMiniaturized() && front.attachedSheet().is_none()).then_some(front)
 }
 fn main_thread() -> Result<MainThreadMarker, String> {
     MainThreadMarker::new().ok_or_else(|| "Panels belong to the main thread".into())
@@ -364,6 +385,12 @@ pub fn come_forward() {
     }
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
+}
+
+/// The main window is not there yet, such as on its way out of the Dock:
+/// then no panel can hang on it.
+pub fn window_is_coming() -> bool {
+    app_windows().as_ref().and_then(|windows| windows.first()).is_some_and(|window| window.isMiniaturized() || !window.isVisible())
 }
 
 fn extend_delegate(app: &NSApplication) {
