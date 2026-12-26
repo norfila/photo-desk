@@ -6,11 +6,11 @@ use crate::lang::t;
 use crate::library::{OTHER_EXTENSIONS, RAW_EXTENSIONS};
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Imp, NSObjectProtocol, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSApplication, NSApplicationTerminateReply, NSApplicationWillFinishLaunchingNotification, NSColor, NSColorSpace, NSModalResponseOK,
-    NSEventModifierFlags, NSMenu, NSMenuItem, NSOpenPanel, NSSavePanel, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSEventModifierFlags, NSMenu, NSMenuItem, NSOpenPanel, NSRequestUserAttentionType, NSSavePanel, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGError, CGGetDisplaysWithPoint};
@@ -70,9 +70,12 @@ fn tint(window: &NSWindow, background: [u8; 3]) {
 /// the main thread, where windows may not be touched.
 fn app_windows() -> Option<Vec<Retained<NSWindow>>> {
     let windows = NSApplication::sharedApplication(MainThreadMarker::new()?).windows();
+    // A window's own class has another name: one that macOS derives from this
+    // while something about the window is observed.
+    let made = AnyClass::get(c"WinitWindow")?;
     let mut windows: Vec<_> = windows
         .iter()
-        .filter(|window| window.styleMask().contains(NSWindowStyleMask::Titled) && window.class().name() == c"WinitWindow")
+        .filter(|window| window.styleMask().contains(NSWindowStyleMask::Titled) && window.isKindOfClass(made))
         .collect();
     windows.sort_by_key(|window| window.windowNumber());
     Some(windows)
@@ -421,28 +424,32 @@ fn listen_to_finder(tx: Sender<Vec<PathBuf>>) {
     std::mem::forget(observer);
 }
 
-/// The app does nothing while its window lies in the Dock.
-fn out_of_the_dock(app: &NSApplication) {
+/// The app shows itself: out of the Dock, not hidden any more, and in front.
+/// Where macOS leaves another program there, the app's icon jumps.
+fn come_forward(app: &NSApplication) {
     for window in app.windows().iter().filter(|window| window.isMiniaturized()) {
         window.deminiaturize(None);
     }
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    app.requestUserAttention(NSRequestUserAttentionType::CriticalRequest);
 }
 
 fn extend_delegate(app: &NSApplication) {
-    unsafe extern "C-unwind" fn open_urls(_: &AnyObject, _: Sel, app: &NSApplication, urls: &NSArray<NSURL>) {
+    unsafe extern "C-unwind" fn open_urls(_: &AnyObject, _: Sel, _: &NSApplication, urls: &NSArray<NSURL>) {
         let paths: Vec<PathBuf> = urls.iter().filter_map(|url| url.to_file_path()).collect();
         if let Some(tx) = OPENED.get().filter(|_| !paths.is_empty()) {
             let _ = tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(paths);
         }
-        out_of_the_dock(app);
     }
     unsafe extern "C-unwind" fn menu_entry(_: &AnyObject, _: Sel, entry: &NSMenuItem) {
         CHOSEN.store(entry.tag(), Ordering::Relaxed);
-        out_of_the_dock(&NSApplication::sharedApplication(entry.mtm()));
+        come_forward(&NSApplication::sharedApplication(entry.mtm()));
     }
-    unsafe extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &NSApplication) -> NSApplicationTerminateReply {
+    unsafe extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, app: &NSApplication) -> NSApplicationTerminateReply {
         if ASK_BEFORE_QUITTING.load(Ordering::Relaxed) {
             if let Some(window) = app_windows().as_ref().and_then(|windows| windows.first()) {
+                come_forward(app);
                 window.performClose(None);
                 return NSApplicationTerminateReply::TerminateCancel;
             }
