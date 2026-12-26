@@ -1579,6 +1579,10 @@ fn statistics_charts_filter_with_a_click() {
     assert_eq!(app.folder_view, FolderView::Photo);
 }
 
+fn chart_editor_width(app: &PhotoApp) -> f32 {
+    app.chart_editor_state().and_then(|(_, rect)| rect).expect("the editor's panel").width()
+}
+
 /// The chart editor is a panel beside its card. A choice applies as it is
 /// made, with nothing to save; the pencil of another card moves the editor
 /// there; a pick in a dropdown is not a click elsewhere; Esc closes the
@@ -1604,6 +1608,7 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(0));
     assert!(find_text(&shown, "Groups").is_some() && find_text(&shown, "Bar height").is_some());
     assert!(find_text(&shown, "Save").is_none(), "nothing to save");
+    let with_groups = chart_editor_width(&app);
 
     // Each value: the card behind the panel is the preview.
     click(&mut app, 1440., find_text(&shown, "Each value").expect("the groups").center(), 0.6);
@@ -1635,6 +1640,8 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2));
     assert!(find_text(&shown, "Show").is_some());
     assert!(find_text(&shown, "Groups").is_none(), "a rating is not grouped");
+    // On Windows the row is as wide as its letters make it.
+    assert!(cfg!(windows) || chart_editor_width(&app) == with_groups, "the choices for groups fit into the panel");
 
     // A pick in the field's dropdown is not a click elsewhere.
     let panel = app.chart_editor_state().and_then(|(_, rect)| rect).expect("the panel");
@@ -1783,8 +1790,7 @@ fn time_charts_take_a_step_and_grid_cells_filter() {
     let shown = frame(&mut app, 1280., 5.8, vec![]);
     assert!(find_text(&shown, "Layout").is_some() && find_text(&shown, "Bar height").is_none());
     // No row is wider than the panel.
-    let width = |app: &PhotoApp| app.chart_editor_state().and_then(|(_, rect)| rect).expect("the panel").width();
-    let narrow = width(&app);
+    let narrow = chart_editor_width(&app);
     click(&mut app, 1280., find_text(&shown, "Calendar").expect("the layouts").center(), 5.9);
     assert_eq!(app.charts()[1].layout, HeatLayout::Calendar);
     let shown = frame(&mut app, 1280., 6.5, vec![]);
@@ -1793,7 +1799,7 @@ fn time_charts_take_a_step_and_grid_cells_filter() {
     assert_eq!((app.charts()[1].kind, app.charts()[1].layout), (ChartKind::Typical, HeatLayout::WeekdayHour));
     let shown = frame(&mut app, 1280., 7.2, vec![]);
     assert!(find_text(&shown, "Typical year").is_some() && find_text(&shown, "Bar height").is_some());
-    assert_eq!(width(&app), narrow);
+    assert_eq!(chart_editor_width(&app), narrow);
     click(&mut app, 1280., find_text(&shown, "Week").expect("year, week or day").center(), 7.3);
     assert_eq!(app.charts()[1].cycle, Cycle::Week);
     let shown = frame(&mut app, 1280., 7.9, vec![]);
@@ -1802,7 +1808,7 @@ fn time_charts_take_a_step_and_grid_cells_filter() {
     assert_eq!((app.charts()[1].kind, app.charts()[1].cycle), (ChartKind::Timeline, Cycle::Year));
     let shown = frame(&mut app, 1280., 8.6, vec![]);
     assert!(find_text(&shown, "Step").is_some());
-    assert_eq!(width(&app), narrow);
+    assert_eq!(chart_editor_width(&app), narrow);
     // The step in the editor and the one in the card's header are one
     // setting, shown by the same list: both name what Automatic picked.
     let panel = app.chart_editor_state().and_then(|(_, rect)| rect).unwrap();
@@ -4619,19 +4625,20 @@ fn the_folder_menu_fits_its_entries_and_shift_click_shows_a_run() {
     frame(&mut app, 1280., clock + 0.2, vec![]);
     let menu = frame(&mut app, 1280., clock + 0.3, vec![]);
     let entry = find_text(&menu, SHOW_IN_FOLDER).expect("the folder's menu");
-    let mut around = Vec::new();
-    fn visit(shape: &egui::Shape, entry: Rect, around: &mut Vec<Rect>) {
+    // The menu is the widest area around its entry, and its texts are drawn
+    // after it. How wide they are depends on the system's font.
+    fn visit(shape: &egui::Shape, entry: Rect, menu: &mut Rect, longest: &mut f32) {
         match shape {
-            egui::Shape::Rect(rect) if rect.rect.contains_rect(entry) => around.push(rect.rect),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| visit(shape, entry, around)),
+            egui::Shape::Rect(rect) if rect.rect.contains_rect(entry) && rect.rect.width() > menu.width() => (*menu, *longest) = (rect.rect, 0.),
+            egui::Shape::Text(text) => *longest = longest.max(text.visual_bounding_rect().right()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| visit(shape, entry, menu, longest)),
             _ => {}
         }
     }
-    menu.shapes.iter().for_each(|shape| visit(&shape.shape, entry, &mut around));
-    let widest = around.iter().map(|rect| rect.width()).fold(0., f32::max);
-    // The Mac's letters are a little wider than Windows'.
-    let room = if cfg!(target_os = "macos") { 340. } else { 320. };
-    assert!(widest > 150. && widest < room, "the menu is {widest} wide");
+    let (mut around, mut longest) = (Rect::NOTHING, 0.);
+    menu.shapes.iter().for_each(|shape| visit(&shape.shape, entry, &mut around, &mut longest));
+    let beside = around.right() - longest;
+    assert!((0. ..18.).contains(&beside), "a menu {} wide has {beside} free beside its longest entry", around.width());
     frame(&mut app, 1280., clock + 0.4, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
     clock += 0.6;
 
