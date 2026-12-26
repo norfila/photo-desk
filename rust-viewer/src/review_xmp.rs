@@ -31,6 +31,7 @@ use crate::xp_keywords;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
@@ -294,7 +295,7 @@ pub fn read_file_patiently(path: &Path) -> io::Result<(FileReview, KeywordSet)> 
 /// Not found, access denied, or Windows' sharing and lock violations.
 fn being_replaced(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)
-        || matches!(error.raw_os_error(), Some(32 | 33))
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
 }
 
 /// What `edit` makes of a packet: the packet to store, or `None` when the
@@ -1247,10 +1248,15 @@ fn tiff_with_edit(bytes: &[u8], edit: &Edit) -> io::Result<(Vec<u8>, Option<Keyw
 // ---------------------------------------------------------------------------
 // Atomic replacement
 
+#[cfg(not(windows))]
+use platform::save as replace_file_contents;
+
+#[cfg(any(windows, test))]
 static UNIQUE: AtomicU64 = AtomicU64::new(0);
 
 /// Write beside the destination, then swap it in. An existing file keeps its
 /// creation time, attributes, and permissions (Windows ReplaceFile).
+#[cfg(windows)]
 fn replace_file_contents(destination: &Path, bytes: &[u8], exists: bool) -> io::Result<()> {
     use std::io::Write;
     let temporary = destination.with_file_name(format!(

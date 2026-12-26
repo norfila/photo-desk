@@ -118,11 +118,11 @@ fn transfer_one(mode: Mode, from: &Path, to: &Path) -> io::Result<()> {
 
 fn is_exists(error: &io::Error) -> bool {
     // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS
-    error.kind() == io::ErrorKind::AlreadyExists || matches!(error.raw_os_error(), Some(80 | 183))
+    error.kind() == io::ErrorKind::AlreadyExists || (cfg!(windows) && matches!(error.raw_os_error(), Some(80 | 183)))
 }
 fn is_busy(error: &io::Error) -> bool {
     // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
-    matches!(error.raw_os_error(), Some(32 | 33))
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
 }
 
 /// The photos beside each source photo that use a sidecar, read once per folder.

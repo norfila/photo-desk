@@ -351,6 +351,7 @@ copy_failed_many = "{photos} could not be copied. {file}: {error}"
 move_failed_many = "{photos} could not be moved. {file}: {error}"
 busy = "Photos are still being copied or moved."
 original_kept = "the original could not be removed, so it stayed where it was"
+copy_differs = "the copy was not the same as the original, which stayed where it was"
 
 [error]
 not_folder = "{path} is not a photo folder"

@@ -322,6 +322,7 @@ copy_failed_many = "{photos} konnten nicht kopiert werden. {file}: {error}"
 move_failed_many = "{photos} konnten nicht verschoben werden. {file}: {error}"
 busy = "Es werden noch Fotos kopiert oder verschoben."
 original_kept = "das Original ließ sich nicht entfernen und blieb, wo es war"
+copy_differs = "die Kopie war nicht gleich dem Original, das blieb, wo es war"
 
 [error]
 not_folder = "{path} ist kein Fotoordner"

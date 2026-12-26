@@ -623,7 +623,10 @@ pub fn atomic_write(destination: &Path, bytes: &[u8]) -> io::Result<()> {
             .open(&temporary)?;
         handle.write_all(bytes)?;
         handle.flush()?;
+        #[cfg(windows)]
         handle.sync_all()?;
+        #[cfg(not(windows))]
+        crate::platform::sync(&handle)?;
         drop(handle);
         replace_file(&temporary, destination)
     })();

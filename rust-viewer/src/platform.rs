@@ -24,7 +24,7 @@ mod curl;
 mod web_tests;
 
 #[cfg(not(windows))]
-pub use files::{copy_file, move_file, replace_existing};
+pub use files::{copy_file, move_file, save, sync};
 pub use system::*;
 #[cfg(not(windows))]
 pub use unix::{counter, counter_frequency, open_alone};
