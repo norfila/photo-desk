@@ -1,6 +1,6 @@
 """Build what is offered for download on macOS and Linux.
 
-Usage:  python3 scripts/package.py [--online] [--jobs N] [--trial FOLDER]
+Usage:  python3 scripts/package.py [--online] [--jobs N] [--trial FOLDER [--number N]]
 
 On a Mac:  dist/photo-desk-<version>-macos-universal.dmg, for Apple silicon and Intel
 On Linux:  dist/photo-desk-<version>-linux-x64.deb or -arm64.deb, for Ubuntu and Debian,
@@ -14,7 +14,8 @@ what is missing. LibRaw is built first if it is not there (scripts/build-codecs.
 
 --trial makes "Photo Desk Trial.app" in FOLDER instead, for this Mac's processor
 only. To macOS it is another app, and it keeps its settings in FOLDER/settings,
-so it touches nothing of an installed Photo Desk.
+so it touches nothing of an installed Photo Desk. With --number 2 it is "Photo Desk
+Trial 2.app", an app of its own again beside the first one.
 
 Needs Rust and a C and C++ compiler: Xcode's command line tools on a Mac, on Linux
 build-essential, zlib1g-dev and curl. A Mac needs both of Rust's parts:
@@ -131,6 +132,7 @@ def main() -> int:
     parser.add_argument("--online", action="store_true", help="let Cargo download packages that are missing")
     parser.add_argument("--jobs", type=int, help="how many files are compiled at once")
     parser.add_argument("--trial", type=Path, metavar="FOLDER", help="make a trial app for this Mac in FOLDER")
+    parser.add_argument("--number", type=int, metavar="N", help="a trial app that runs beside earlier ones")
     options = parser.parse_args()
     version = re.search(r'^version = "([^"]+)"', (RUST / "Cargo.toml").read_text(encoding="utf-8"), re.M).group(1)
     if options.trial and not MAC:
@@ -139,7 +141,8 @@ def main() -> int:
     if options.trial:
         target = "aarch64-apple-darwin" if platform.machine() == "arm64" else "x86_64-apple-darwin"
         folder = options.trial.resolve()
-        app = mac_app(folder, f"{NAME} Trial", f"{IDENTIFIER}.trial", version, codecs, [target], options, {"PHOTO_DESK_DATA_DIR": str(folder / "settings")})
+        number = options.number or ""
+        app = mac_app(folder, f"{NAME} Trial {number}".strip(), f"{IDENTIFIER}.trial{number}", version, codecs, [target], options, {"PHOTO_DESK_DATA_DIR": str(folder / "settings")})
         print(f"Trial app: {app}")
         return 0
     DIST.mkdir(exist_ok=True)
