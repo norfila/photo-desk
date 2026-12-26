@@ -483,7 +483,7 @@ impl PhotoApp {
             }
             Some(Act::ReadKeywords(folder)) => self.read_keywords_from(folder),
             Some(Act::Explorer(folder)) => {
-                let _ = std::process::Command::new("explorer.exe").arg(&folder).spawn();
+                platform::open_in_explorer(&folder);
             }
             None => (),
         }

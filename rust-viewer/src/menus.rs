@@ -203,7 +203,7 @@ impl PhotoApp {
             PhotoAsk::Location => self.open_location_editor(Vec::new()),
             PhotoAsk::Reveal => {
                 if let Some(photo) = self.review_target() {
-                    reveal_in_explorer(&photo);
+                    platform::reveal_in_explorer(&photo);
                 }
             }
             PhotoAsk::Position(ask) => {

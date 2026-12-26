@@ -27,6 +27,7 @@
 use crate::decode;
 use crate::library;
 use crate::loading::THUMBNAIL_EDGE;
+use crate::platform::{self, below_normal, in_background};
 use crate::record_store::{self, Record, Stored};
 use crate::records::{self, Answer, Job};
 use crate::review_xmp::{self, Storage};
@@ -36,7 +37,6 @@ use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -810,26 +810,10 @@ fn read_ahead(photos: Receiver<Pending>, decode: Sender<Pending>, shared: &Share
 /// a hard disk, and the decoders took longer, as if they read the photos
 /// from the disk again.
 fn read_whole(photo: &Path, piece: &mut [u8], go_on: &dyn Fn() -> bool) {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        FILE_IO_PRIORITY_HINT_INFO, FileIoPriorityHintInfo, IoPriorityHintLow,
-        SetFileInformationByHandle,
-    };
     let Ok(mut file) = fs::File::open(photo) else {
         return;
     };
-    let hint = FILE_IO_PRIORITY_HINT_INFO { PriorityHint: IoPriorityHintLow };
-    // SAFETY: the handle is the open file's own, and the information is the
-    // structure the class names, with its size.
-    let _ = unsafe {
-        SetFileInformationByHandle(
-            HANDLE(file.as_raw_handle()),
-            FileIoPriorityHintInfo,
-            std::ptr::from_ref(&hint).cast(),
-            std::mem::size_of::<FILE_IO_PRIORITY_HINT_INFO>() as u32,
-        )
-    };
+    platform::low_disk_priority(&file);
     while go_on() && matches!(file.read(piece), Ok(read) if read > 0) {}
 }
 
@@ -899,19 +883,11 @@ fn make(store: &Path, held: &Held, stop: &AtomicBool, photo: &Path) -> Outcome {
     if after > 0 { Outcome::Made { before, after } } else { Outcome::Nothing }
 }
 
-/// Lowers the calling thread below normal priority: the window's thread
-/// comes first.
-fn below_normal() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
-    // SAFETY: it changes only the calling thread's own priority, through a
-    // pseudo handle that needs no closing.
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-}
 
 /// Opens the note so that nothing else can open it while it is open.
 fn open_note(store: &Path) -> io::Result<fs::File> {
     fs::create_dir_all(store)?;
-    fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(store.join(UNDERWAY))
+    platform::open_alone(&store.join(UNDERWAY))
 }
 
 /// A file's size; 0 when there is none.
@@ -925,15 +901,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Puts the calling thread in Windows' background mode: the smallest share
-/// of the processor, and of the disk too, so that the photos the user opens
-/// are read first. A thread that cannot be lowered works all the same.
-fn in_background() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
-    // SAFETY: it changes only the calling thread's own priority, through a
-    // pseudo handle that needs no closing.
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
-}
 
 #[cfg(test)]
 mod tests {
@@ -1372,6 +1339,7 @@ mod tests {
     /// mode and with a low priority hint; decoding read photos on one
     /// thread and on several; and reading and decoding as the preparer does
     /// it now. The photos are only read.
+    #[cfg(windows)]
     #[test]
     #[ignore = "reads a folder of real photos"]
     fn where_the_time_goes() {
@@ -1480,6 +1448,7 @@ mod tests {
     /// The same for the details (`records::run`, the files' part included):
     /// 80 photos each at normal priority, in background mode, and split
     /// over 4 and 8 threads.
+    #[cfg(windows)]
     #[test]
     #[ignore = "reads a folder of real photos"]
     fn where_the_details_time_goes() {
@@ -1532,6 +1501,7 @@ mod tests {
     /// decoder reading the file, normal priority) alone, beside a reader with
     /// the low priority hint, and beside a reader in background mode (with
     /// normal memory priority, so that what it reads stays in the cache).
+    #[cfg(windows)]
     #[test]
     #[ignore = "reads a folder of real photos"]
     fn reading_ahead_beside_the_program() {

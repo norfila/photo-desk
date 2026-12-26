@@ -6,6 +6,7 @@
 //! then deletes, keeping the file's modified date, as Explorer does.
 
 use crate::library::path_key;
+use crate::platform::{copy_file, move_file};
 use crate::review_xmp::{self, Storage};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -122,51 +123,6 @@ fn is_exists(error: &io::Error) -> bool {
 fn is_busy(error: &io::Error) -> bool {
     // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
     matches!(error.raw_os_error(), Some(32 | 33))
-}
-
-#[cfg(windows)]
-fn wide(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
-}
-#[cfg(windows)]
-fn win32(result: windows::core::Result<()>) -> io::Result<()> {
-    result.map_err(|error| match error.code().0 as u32 {
-        // HRESULT_FROM_WIN32: the Win32 code is the low word.
-        code if code & 0xFFFF_0000 == 0x8007_0000 => io::Error::from_raw_os_error((code & 0xFFFF) as i32),
-        _ => io::Error::other(error.message()),
-    })
-}
-/// `std::fs::copy` would replace an existing file; this fails instead, and
-/// keeps the file's modified date and attributes.
-#[cfg(windows)]
-fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
-    use windows::Win32::Storage::FileSystem::CopyFileW;
-    use windows::core::PCWSTR;
-    let (from, to) = (wide(from), wide(to));
-    win32(unsafe { CopyFileW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), windows::Win32::Foundation::BOOL(1)) })
-}
-/// `std::fs::rename` would replace an existing file and cannot cross drives.
-#[cfg(windows)]
-fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    use windows::Win32::Storage::FileSystem::{MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH, MoveFileExW};
-    use windows::core::PCWSTR;
-    let (from, to) = (wide(from), wide(to));
-    win32(unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH) })
-}
-#[cfg(not(windows))]
-fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
-    if to.exists() {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    std::fs::copy(from, to).map(|_| ())
-}
-#[cfg(not(windows))]
-fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    if to.exists() {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    std::fs::rename(from, to)
 }
 
 /// The photos beside each source photo that use a sidecar, read once per folder.

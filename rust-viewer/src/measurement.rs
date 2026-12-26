@@ -2,7 +2,7 @@
 //! confirms a rendered framebuffer. The time is taken in the frame after the
 //! screenshot arrived, so it also includes an extra event-loop/readback delay,
 //! and it does not measure the physical monitor's presentation latency.
-use crate::{loading::Stage, types::Decoded};
+use crate::{loading::Stage, platform::{self, counter}, types::Decoded};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{
@@ -11,19 +11,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn QueryPerformanceCounter(value: *mut i64) -> i32;
-    fn QueryPerformanceFrequency(value: *mut i64) -> i32;
-}
-
-fn counter() -> i64 {
-    let mut value = 0;
-    unsafe {
-        QueryPerformanceCounter(&mut value);
-    }
-    value
-}
 
 #[derive(Clone)]
 struct Snapshot {
@@ -60,14 +47,10 @@ pub struct Measurement {
 
 impl Measurement {
     pub fn new(output: PathBuf) -> Self {
-        let mut frequency = 0;
-        unsafe {
-            QueryPerformanceFrequency(&mut frequency);
-        }
         Self {
             output,
             started: Instant::now(),
-            frequency,
+            frequency: platform::counter_frequency(),
             first_frame: None,
             first_image: None,
             refined: None,

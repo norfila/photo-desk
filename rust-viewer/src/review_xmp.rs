@@ -26,6 +26,7 @@ use crate::gps;
 use crate::iptc;
 use crate::keywords::{self, KeywordSet};
 use crate::library::{extension, is_raw};
+use crate::platform;
 use crate::xp_keywords;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -1267,7 +1268,7 @@ fn replace_file_contents(destination: &Path, bytes: &[u8], exists: bool) -> io::
         file.sync_all()?;
         drop(file);
         if exists {
-            replace_existing(destination, &temporary)
+            platform::replace_existing(destination, &temporary)
         } else {
             fs::rename(&temporary, destination)
         }
@@ -1278,35 +1279,6 @@ fn replace_file_contents(destination: &Path, bytes: &[u8], exists: bool) -> io::
     result
 }
 
-#[cfg(windows)]
-fn replace_existing(destination: &Path, replacement: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::{
-        REPLACE_FILE_FLAGS, REPLACEFILE_IGNORE_MERGE_ERRORS, REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
-    };
-    use windows::core::PCWSTR;
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
-    let (target, source) = (wide(destination), wide(replacement));
-    let flags = REPLACE_FILE_FLAGS(REPLACEFILE_WRITE_THROUGH.0 | REPLACEFILE_IGNORE_MERGE_ERRORS.0);
-    // A decoder may briefly hold the photo open; retry before giving up.
-    let mut last = None;
-    for attempt in 0..6 {
-        match unsafe {
-            ReplaceFileW(PCWSTR(target.as_ptr()), PCWSTR(source.as_ptr()), PCWSTR::null(), flags, None, None)
-        } {
-            Ok(()) => return Ok(()),
-            Err(error) => last = Some(error),
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100 * (attempt + 1)));
-    }
-    Err(io::Error::other(
-        last.map_or_else(|| "Replace failed".to_string(), |e| e.to_string()),
-    ))
-}
-#[cfg(not(windows))]
-fn replace_existing(destination: &Path, replacement: &Path) -> io::Result<()> {
-    fs::rename(replacement, destination)
-}
 
 /// Why a photo's keywords were not changed. The app says it in the user's
 /// language; the text here is for tests and logs.

@@ -3295,7 +3295,7 @@ impl PhotoApp {
             .filter(|dir| dir.is_dir());
         match folder {
             Some(folder) => {
-                let _ = std::process::Command::new("explorer.exe").arg(folder).spawn();
+                platform::open_in_explorer(&folder);
             }
             None => self.notice(t("notice.licenses")),
         }
@@ -3349,7 +3349,7 @@ impl PhotoApp {
             self.open_licenses();
         }
         if show_folder {
-            let _ = std::process::Command::new("explorer.exe").arg(&folder).spawn();
+            platform::open_in_explorer(&folder);
         }
         self.about = open && !close;
     }
@@ -4056,10 +4056,6 @@ fn histogram_curves(histogram: &[[u32; 256]; 3]) -> [[f32; 256]; 3] {
     curves
 }
 
-/// Open Explorer with `path` selected.
-fn reveal_in_explorer(path: &Path) {
-    let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
-}
 fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -4786,7 +4782,7 @@ fn configure(ctx: &Context, appearance: &str) {
     ctx.set_theme(theme::preference(appearance));
     let mut fonts = egui::FontDefinitions::default();
     icons::install(&mut fonts);
-    if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") {
+    if let Ok(bytes) = platform::interface_font() {
         fonts.font_data.insert(
             "Segoe UI".into(),
             Arc::new(egui::FontData::from_owned(bytes)),
@@ -5732,11 +5728,11 @@ pub fn run() {
         let result = platform::register_default_viewer();
         if result.is_ok() && arguments[0] == "--setup-defaults" {
             if let Err(e) = platform::open_default_apps() {
-                show_error(&e);
+                platform::show_error(&e);
             }
         }
         if let Err(e) = result {
-            show_error(&e);
+            platform::show_error(&e);
         }
         return;
     }
@@ -5882,7 +5878,7 @@ pub fn run() {
             Ok(Box::new(app))
         }),
     ) {
-        show_error(&format!("Photo Desk could not start: {e}"));
+        platform::show_error(&format!("Photo Desk could not start: {e}"));
     }
 }
 /// A filter with every kind of chip, for the verification screenshots.
@@ -5897,22 +5893,6 @@ fn capture_filter() -> PhotoFilter {
     ]);
     filter.rules[4].paused = true;
     filter
-}
-fn show_error(message: &str) {
-    use windows::{
-        Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
-        core::PCWSTR,
-    };
-    let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    let title: Vec<u16> = "Photo Desk".encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        MessageBoxW(
-            None,
-            PCWSTR(text.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            MB_OK | MB_ICONERROR,
-        );
-    }
 }
 fn verify_codecs(arguments: &[std::ffi::OsString]) {
     let Some(output) = arguments.first().map(PathBuf::from) else {

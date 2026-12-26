@@ -313,7 +313,7 @@ impl PhotoApp {
         }
         if events.reveal {
             if let Some(path) = self.menu_targets.first() {
-                reveal_in_explorer(path);
+                platform::reveal_in_explorer(path);
             }
         }
     }
