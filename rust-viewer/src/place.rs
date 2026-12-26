@@ -703,7 +703,7 @@ impl PhotoApp {
                 // A button that can be grey is drawn in an area of its own,
                 // which does not wrap: it would make the panel wider, and on
                 // Windows still does.
-                if cfg!(not(windows)) && ui.available_size_before_wrap().x < island_text_width(ui, label, 50.) {
+                if cfg!(not(windows)) && ui.available_size_before_wrap().x < island_text_width(ui.ctx(), label, 50.) {
                     ui.end_row();
                 }
                 let response = ui.add_enabled_ui(enabled, |ui| island_text(ui, key, label, 50., false)).inner;

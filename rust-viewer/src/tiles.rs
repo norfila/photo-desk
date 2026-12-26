@@ -123,6 +123,12 @@ pub struct TileLoader {
 }
 
 impl TileLoader {
+    /// One whose tiles never come: a test does not go online.
+    #[cfg(test)]
+    pub fn idle() -> Self {
+        let shared = Shared { wanted: Mutex::default(), wake: Condvar::new(), closed: false.into() };
+        Self { shared: Arc::new(shared), in_flight: Arc::default(), results: mpsc::channel().1 }
+    }
     pub fn new(cache: PathBuf, repaint: impl Fn() + Send + Sync + 'static) -> Self {
         let shared = Arc::new(Shared {
             wanted: Mutex::new(VecDeque::new()),

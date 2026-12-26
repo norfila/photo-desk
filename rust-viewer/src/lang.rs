@@ -19,7 +19,21 @@ fn english() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| parse(ENGLISH))
 }
+#[cfg(not(test))]
 static ACTIVE: RwLock<Option<&'static Table>> = RwLock::new(None);
+// Tests run side by side in one process: each gets a language of its own.
+#[cfg(test)]
+thread_local! {
+    static ACTIVE: RwLock<Option<&'static Table>> = const { RwLock::new(None) };
+}
+#[cfg(not(test))]
+fn with_active<T>(work: impl FnOnce(&RwLock<Option<&'static Table>>) -> T) -> T {
+    work(&ACTIVE)
+}
+#[cfg(test)]
+fn with_active<T>(work: impl FnOnce(&RwLock<Option<&'static Table>>) -> T) -> T {
+    ACTIVE.with(work)
+}
 
 /// The endings of keys whose text is only for one system.
 const SYSTEMS: [&str; 2] = ["-macos", "-linux"];
@@ -105,7 +119,7 @@ fn lookup(active: Option<&Table>, key: &str) -> Option<&'static str> {
         .copied()
 }
 fn active() -> Option<&'static Table> {
-    *ACTIVE.read().unwrap_or_else(|e| e.into_inner())
+    with_active(|active| *active.read().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// The text for `key`, or `None` if no language has it.
@@ -300,7 +314,7 @@ pub fn set_language(code: &str, directory: Option<&Path>) {
         .filter(|_| valid_code(code))
         .and_then(|dir| std::fs::read_to_string(dir.join(format!("{code}.toml"))).ok())
         .map(|text| &*Box::leak(Box::new(parse(text.trim_start_matches('\u{feff}')))));
-    *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = table;
+    with_active(|active| *active.write().unwrap_or_else(|e| e.into_inner()) = table);
 }
 
 #[cfg(test)]

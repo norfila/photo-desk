@@ -4310,14 +4310,9 @@ fn round_shape(rect: Rect, fill: Color32) -> egui::Shape {
 }
 /// How wide `island_text` gets: `width` suits the English label; a longer
 /// translation gets the room it needs.
-fn island_text_width(ui: &egui::Ui, text: &str, width: f32) -> f32 {
-    let needed = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(12.), pal().text)
-        .size()
-        .x
-        + 14.;
-    width.max(needed)
+fn island_text_width(ctx: &Context, text: &str, width: f32) -> f32 {
+    let text = ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), FontId::proportional(12.), pal().text));
+    width.max(text.size().x + 14.)
 }
 fn island_text(
     ui: &mut egui::Ui,
@@ -4326,7 +4321,7 @@ fn island_text(
     width: f32,
     selected: bool,
 ) -> egui::Response {
-    let width = island_text_width(ui, text, width);
+    let width = island_text_width(ui.ctx(), text, width);
     let response = island_control(ui, key, width, true, selected, text);
     ui.painter().text(
         response.rect.center(),
@@ -6157,6 +6152,8 @@ mod sorting;
 mod keyword_panel;
 #[path = "map.rs"]
 mod map;
+#[path = "map_foot.rs"]
+mod map_foot;
 #[path = "map_panel.rs"]
 mod map_panel;
 #[path = "place.rs"]

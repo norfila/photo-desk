@@ -18,6 +18,10 @@ What changes from one version of Photo Desk to the next. Versions follow
 
 - Online map tiles are deleted after 30 days, as the map's note says;
   before, they stayed until the folder was deleted.
+- The line that names the source of a map can always be read in full, as the
+  maps' licenses ask. On a narrow map the number of photos lay over it, and
+  its beginning was cut off. The number now stands above it, and a long line
+  takes as many lines as it needs.
 
 ## [2.0.0] - 2026-12-14
 

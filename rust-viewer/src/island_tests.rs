@@ -2085,6 +2085,224 @@ fn a_map_marker_names_its_photo_under_the_pointer() {
     assert!(on_map(&away, app.canvas_rect).is_none());
 }
 
+/// Letters wider than those of the usual fonts: on Linux they depend on what
+/// is installed.
+fn wide_letters(ctx: &Context) {
+    let mut fonts = fonts(platform::interface_font());
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Hack".into());
+    ctx.set_fonts(fonts);
+}
+
+/// Only the map, drawn into `area`: the Map view's or the location editor's.
+fn map_in(app: &mut PhotoApp, area: Rect, editor: bool, time: f64) -> FullOutput {
+    let ctx = app.ctx.clone();
+    let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600., 900.)));
+    ctx.run_ui(RawInput { screen_rect, time: Some(time), ..Default::default() }, |ui| {
+        if editor {
+            app.as_editor(|app| app.map_canvas(ui, area));
+        } else {
+            app.map_canvas(ui, area);
+        }
+    })
+}
+
+/// Where a text is, if all of it is written inside `area`.
+fn whole_text(output: &FullOutput, expected: &str, area: Rect) -> Option<Rect> {
+    fn visit(shape: &egui::Shape, expected: &str, area: Rect) -> Option<Rect> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == expected && !text.galley.elided => {
+                Some(text.galley.rect.translate(text.pos.to_vec2())).filter(|at| area.contains_rect(*at))
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| visit(shape, expected, area)),
+            _ => None,
+        }
+    }
+    output.shapes.iter().find_map(|clipped| visit(&clipped.shape, expected, area.intersect(clipped.clip_rect)))
+}
+
+fn area_shown(app: &PhotoApp, id: &str) -> Rect {
+    app.ctx.memory(|memory| memory.area_rect(Id::unique(id))).unwrap_or_else(|| panic!("{id} is not shown"))
+}
+
+const CREDITS: [(&str, &str); 3] = [
+    ("builtin", "Natural Earth"),
+    ("streets", "© OpenStreetMap contributors"),
+    ("satellite", "Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2024)"),
+];
+
+/// Whose map it is stands on it in full, as the maps' licenses ask, however
+/// narrow the map is: beside the count of photos where both fit, else below
+/// it. Neither leaves the map or lies under its buttons. Only a map too
+/// narrow for the count's button goes without the count.
+#[test]
+fn the_maps_credit_and_the_count_of_photos_are_whole_on_every_map() {
+    for language in ["de", "en"] {
+        crate::lang::set_language(language, Some(&Path::new(env!("CARGO_MANIFEST_DIR")).join("lang")));
+        for (wide, (layer, credit)) in [false, true].into_iter().flat_map(|wide| CREDITS.map(|credit| (wide, credit))) {
+            let mut app = located_folder();
+            if wide {
+                wide_letters(&app.ctx);
+            }
+            app.settings.preferences.map_layer = layer.into();
+            app.map.stay_offline();
+            let map_of = |width: f32| Rect::from_min_size(egui::pos2(230., 84.), egui::vec2(width, 556.));
+            // Its parts have their sizes from the second frame on.
+            map_in(&mut app, map_of(600.), false, 0.);
+            // Between open panels hardly anything may be left of the map.
+            for (step, width) in [0., 1., 10., 30.].into_iter().enumerate() {
+                map_in(&mut app, map_of(width), false, 1. + step as f64);
+            }
+            for (step, width) in (60..=1300).step_by(11).enumerate() {
+                let (width, area) = (width as f32, map_of(width as f32));
+                let shown = map_in(&mut app, area, false, 10. + step as f64);
+                let case = format!("{language}, {layer}, wide letters: {wide}, a map {width} wide");
+                let credit = whole_text(&shown, credit, area).unwrap_or_else(|| panic!("the credit is cut off: {case}")).expand2(egui::vec2(5., 2.));
+                let buttons = area_shown(&app, "map-corner");
+                assert!(!buttons.intersects(credit), "the credit is under the buttons: {case}");
+                let texts = [lang::tnf("map.on_map", 3, &[("located", "2")]), tn("position.unplaced", 1), t("map.place").to_owned()];
+                if texts.iter().all(|text| find_text(&shown, text).is_none()) {
+                    assert!(width < 125., "the count is not shown: {case}");
+                    continue;
+                }
+                let count = area_shown(&app, "map-status");
+                assert!(area.contains_rect(count), "the count is {count:?} in {area:?}: {case}");
+                assert!(texts.iter().all(|text| whole_text(&shown, text, count).is_some()), "the count is cut off: {case}");
+                assert!(!count.intersects(credit), "the count {count:?} covers the credit {credit:?}: {case}");
+                assert!(!buttons.intersects(count), "the count is under the buttons: {case}");
+                // Where both fit beside each other, each in its corner.
+                if 12. + count.width() + 8. + credit.width() + 4. <= width {
+                    let corners = (count.left_bottom() - area.left_bottom(), credit.max - area.max);
+                    assert!((corners.0 - egui::vec2(12., -12.)).length() < 0.6 && (corners.1 + egui::vec2(4., 4.)).length() < 0.6, "{corners:?}: {case}");
+                }
+            }
+        }
+    }
+}
+
+/// The location editor's map has only the credit at its lower edge. With the
+/// window at its smallest and the list at its highest, the map is so low that
+/// its buttons come close.
+#[test]
+fn the_maps_credit_is_whole_in_the_smallest_location_editor() {
+    for (wide, (layer, credit)) in [false, true].into_iter().flat_map(|wide| CREDITS.map(|credit| (wide, credit))) {
+        let mut app = located_folder();
+        if wide {
+            wide_letters(&app.ctx);
+        }
+        app.settings.preferences.map_layer = layer.into();
+        app.place.map.stay_offline();
+        app.open_location_editor(vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")]);
+        for (step, size) in [(544., 184.), (544., 400.), (700., 184.), (1180., 184.)].into_iter().enumerate() {
+            let area = Rect::from_min_size(egui::pos2(0., 48.), size.into());
+            map_in(&mut app, area, true, step as f64);
+            let shown = map_in(&mut app, area, true, step as f64 + 0.5);
+            let case = format!("{layer}, wide letters: {wide}, {size:?}");
+            let credit = whole_text(&shown, credit, area).unwrap_or_else(|| panic!("the credit is cut off: {case}")).expand2(egui::vec2(5., 2.));
+            assert!(!area_shown(&app, "map-corner").intersects(credit), "under the buttons: {case}");
+        }
+    }
+}
+
+/// The satellite map with the marker of a.jpg under its credit.
+fn marker_under_the_credit() -> (PhotoApp, Rect) {
+    let mut app = on_the_map();
+    app.settings.preferences.map_layer = "satellite".into();
+    app.map.stay_offline();
+    let shown = frame(&mut app, 1280., 0.3, vec![]);
+    let credit = find_text(&shown, CREDITS[2].1).expect("the credit");
+    let (from, area) = (marker(&app, "a.jpg"), app.canvas_rect);
+    app.map.view.pan(credit.center() - from, area);
+    frame(&mut app, 1280., 0.4, vec![]);
+    assert!(marker(&app, "a.jpg").distance(credit.center()) < 1.);
+    (app, credit)
+}
+
+/// The right mouse button opens the map's menu over its credit too: that of
+/// the photo whose marker is there, else that of the place.
+#[test]
+fn the_maps_menu_opens_over_its_credit() {
+    for (beside, photo, place) in [(0., true, false), (-150., false, true)] {
+        let (mut app, credit) = marker_under_the_credit();
+        let menu = right_click(&mut app, credit.center() + egui::vec2(beside, 0.), 0.5);
+        let shows = |text: &str| find_text(&menu, text).is_some();
+        assert_eq!((shows(&tn("map.open_photos", 1)), shows(t("map.copy_place"))), (photo, place), "{beside} from the marker");
+        assert!(shows(t("map.show_all")));
+    }
+}
+
+/// The credit leads to the page of whose map it is, but not where the marker
+/// of a photo is under it: that opens its place, as elsewhere on the map.
+#[test]
+fn a_marker_under_the_maps_credit_stays_within_reach() {
+    let (mut app, credit) = marker_under_the_credit();
+    frame(&mut app, 1280., 0.5, vec![Event::PointerMoved(credit.center())]);
+    frame(&mut app, 1280., 0.51, vec![]);
+    let pointed = frame(&mut app, 1280., 0.52, vec![]);
+    assert!(find_texts(&pointed, "a.jpg").into_iter().any(|name| app.canvas_rect.contains_rect(name)), "its name beside the pointer");
+    click(&mut app, 1280., credit.center(), 0.6);
+    assert_eq!(map::PAGE_OPENED.take(), None);
+    assert_eq!(opened(&app), ["a.jpg"]);
+
+    click(&mut app, 1280., credit.left_center() + egui::vec2(20., 0.), 2.);
+    assert_eq!(map::PAGE_OPENED.take(), Some("https://s2maps.eu"));
+}
+
+/// The mouse wheel zooms the map over its credit too, which on a narrow map
+/// takes its whole width.
+#[test]
+fn the_wheel_zooms_the_map_over_its_credit() {
+    let (mut app, credit) = marker_under_the_credit();
+    let at = credit.left_center() + egui::vec2(20., 0.);
+    frame(&mut app, 1280., 0.5, vec![Event::PointerMoved(at)]);
+    frame(&mut app, 1280., 0.52, vec![]);
+    let (level, area) = (app.map.view.level(), app.canvas_rect);
+    let under = app.map.view.to_world(at, area);
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0., 1.),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut app, 1280., 0.54, vec![wheel]);
+    for step in 0..10 {
+        frame(&mut app, 1280., 0.56 + f64::from(step) * 0.02, vec![]);
+    }
+    assert!(app.map.view.level() > level + 0.05, "{} after {level}", app.map.view.level());
+    assert!(app.map.view.to_screen(under, area).distance(at) < 1., "around the pointer");
+}
+
+/// The map shows its photos clear of what stands at its lower edge, also
+/// where that is higher than usual: on a narrow map.
+#[test]
+fn the_map_fits_its_photos_above_the_count_and_the_credit() {
+    for (width, wide) in [(140., false), (330., false), (540., false), (540., true)] {
+        let mut app = located_folder();
+        if wide {
+            wide_letters(&app.ctx);
+        }
+        // One above the other, so that the map's height decides.
+        for (name, latitude) in [("a.jpg", "64.140000° N"), ("b.jpg", "64.160000° N")] {
+            let data = app.metadata.get_mut(Path::new(name)).unwrap();
+            data.insert("latitude".into(), latitude.into());
+            data.insert("longitude".into(), "21.940000° W".into());
+        }
+        app.settings.preferences.map_layer = "satellite".into();
+        app.map.stay_offline();
+        let area = Rect::from_min_size(egui::pos2(230., 84.), egui::vec2(width, 556.));
+        map_in(&mut app, area, false, 0.);
+        let shown = map_in(&mut app, area, false, 1.);
+        let credit = whole_text(&shown, CREDITS[2].1, area).expect("the credit");
+        let top = area_shown(&app, "map-status").top().min(credit.top());
+        let places = ["a.jpg", "b.jpg"].map(|name| {
+            let position = app.position_of(Path::new(name)).unwrap();
+            app.map.view.to_screen(crate::world::project(position.latitude(), position.longitude()), area)
+        });
+        assert!(places.iter().all(|at| at.y + map::PHOTO_MARKER / 2. < top && at.y > area.top() + 20.), "{places:?} above {top}, {width} wide");
+        assert!(places[0].y - places[1].y > (top - area.top()) * 0.7, "and as large as before: {places:?}");
+    }
+}
+
 /// The filmstrip scrolls with the plain mouse wheel, not only Shift+wheel.
 #[test]
 fn the_mouse_wheel_scrolls_the_filmstrip() {

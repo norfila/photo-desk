@@ -205,6 +205,27 @@ impl Default for MapUi {
     }
 }
 
+#[cfg(test)]
+impl MapUi {
+    /// The online maps' tiles never come.
+    pub fn stay_offline(&mut self) {
+        self.tiles = Some(TileLoader::idle());
+    }
+}
+
+/// Opens a web page in the browser. A test only notes which one.
+fn open_page(url: &'static str) {
+    if cfg!(not(test)) {
+        let _ = webbrowser::open(url);
+    }
+    #[cfg(test)]
+    PAGE_OPENED.set(Some(url));
+}
+#[cfg(test)]
+thread_local! {
+    pub(super) static PAGE_OPENED: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// A located photo: its place in the shown list, its world position, and
 /// whether that position waits to be written.
 pub(super) struct Located {
@@ -585,9 +606,19 @@ impl PhotoApp {
             self.map.view.clamp(rect);
             return;
         }
-        self.map.view.fit(min, max, rect, 15.);
-        self.map.view.clamp(rect);
+        self.show_places(min, max, rect, 15.);
         self.map.level_jump = true;
+    }
+    /// The map shows everything from `min` to `max`, no closer than the level
+    /// `closest`, and clear of what stands at its lower edge.
+    fn show_places(&mut self, min: [f64; 2], max: [f64; 2], area: Rect, closest: f64) {
+        let clear = self.map_foot(area).clear;
+        self.map.view.fit(min, max, clear, closest);
+        if clear != area {
+            // The view's middle is that of the whole map.
+            self.map.view.center[1] += f64::from(area.center().y - clear.center().y) / self.map.view.scale;
+            self.map.view.clamp(area);
+        }
     }
     /// In the location editor: where the other photos the filter shows
     /// were taken, drawn as dim dots to find one's way by. They cannot be
@@ -628,8 +659,7 @@ impl PhotoApp {
         }
         let before = self.map.view;
         let (min, max) = bounds(members.iter().map(|&photo| placed.located[photo].at));
-        self.map.view.fit(min, max, area, 18.);
-        self.map.view.clamp(area);
+        self.show_places(min, max, area, 18.);
         let closer = (self.map.view.level().floor().max(0.) as usize).min(world::FINEST_GROUPS);
         let first = placed.groups.group_of(closer, members[0]);
         if members.iter().all(|&photo| placed.groups.group_of(closer, photo) == first) {
@@ -652,8 +682,7 @@ impl PhotoApp {
             return;
         }
         let area = self.map.area;
-        self.map.view.fit(min, max, area, 17.);
-        self.map.view.clamp(area);
+        self.show_places(min, max, area, 17.);
         self.map.level_jump = true;
         self.map.user_moved = true;
     }
@@ -699,7 +728,7 @@ impl PhotoApp {
         if let Some(wanted) = self.map.pending_area.take() {
             let corner_a = world::project(wanted.north, wanted.west);
             let corner_b = world::project(wanted.south, wanted.east);
-            self.map.view.fit(corner_a, corner_b, area, 17.);
+            self.show_places(corner_a, corner_b, area, 17.);
             self.map.level_jump = true;
             self.map.fitted = Some((self.scan_token, placed.located.len()));
             self.map.user_moved = true;
@@ -764,7 +793,7 @@ impl PhotoApp {
             self.map.followed = self.current.clone();
             let at = self.current.as_ref().and_then(|current| placed.index.get(current)).map(|&i| placed.located[i].at);
             if let Some(at) = at {
-                if !area.shrink(24.).contains(self.map.view.to_screen(at, area)) {
+                if !self.map_foot(area).clear.shrink(24.).contains(self.map.view.to_screen(at, area)) {
                     self.map.view.center = at;
                     self.map.view.clamp(area);
                     self.map.user_moved = true;
@@ -774,7 +803,17 @@ impl PhotoApp {
 
         // Moving the map, zooming, drawing a box, and dragging a marker.
         let level = self.update_shown_level(&placed, now);
-        let response = ui.interact(area, Id::unique("map-canvas"), Sense::click_and_drag());
+        let mut response = ui.interact(area, Id::unique("map-canvas"), Sense::click_and_drag());
+        // The credit of an online map leads to a page. What the map has under
+        // it stays within reach: the two answer together.
+        let online = self.online_map();
+        let credit = online.map(|_| {
+            let link = ui.interact(self.map_foot(area).credit_rect, Id::unique("map-credit"), Sense::click());
+            link.on_hover_cursor(egui::CursorIcon::PointingHand)
+        });
+        if let Some(link) = &credit {
+            response = response.union(link.clone());
+        }
         let pointer = response.hover_pos();
         let shift = ctx.input(|i| i.modifiers.shift);
         if response.drag_started() && shift && !editing {
@@ -840,11 +879,6 @@ impl PhotoApp {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0., pal().map_ocean);
         self.paint_land(&painter, area, &ctx);
-        let online = match self.settings.preferences.map_layer.as_str() {
-            "streets" => Some(TileSource::Streets),
-            "satellite" => Some(TileSource::Satellite),
-            _ => None,
-        };
         let online_down = online.is_some_and(|source| self.paint_tiles(&painter, area, &ctx, source));
         if online.is_none() {
             for line in world::outlines(&self.map.view, area, 1.5) {
@@ -1066,6 +1100,7 @@ impl PhotoApp {
         // A click opens a group in the panel; the map stays. (In the editor
         // it comes closer, and picks the photo of a group that cannot part.)
         // A double-click comes closer, or shows a single photo alone.
+        let on_credit = hovered.is_none() && credit.as_ref().is_some_and(egui::Response::hovered);
         if response.clicked() {
             match hovered {
                 Some(marker) if editing => {
@@ -1074,7 +1109,11 @@ impl PhotoApp {
                     }
                 }
                 Some(marker) => self.open_group(&placed, level, marker.group, None, false),
-                None => {}
+                None => {
+                    if let Some(source) = online.filter(|_| credit.is_some_and(|link| link.clicked())) {
+                        open_page(source.credit_url());
+                    }
+                }
             }
         }
         // egui counts on from a click just before elsewhere (a thumbnail):
@@ -1086,6 +1125,7 @@ impl PhotoApp {
                 Some(marker) => {
                     self.zoom_to_part(&placed, level, marker.group, area);
                 }
+                None if on_credit => {}
                 None => {
                     let anchor = pointer.unwrap_or(area.center());
                     self.map.view.zoom_at(2., anchor, area);
@@ -1172,18 +1212,7 @@ impl PhotoApp {
                     });
                 });
         }
-        let place_unplaced = self.map_status(&ctx, area, &placed, editing);
-        let credit = online.map_or("Natural Earth", TileSource::attribution);
-        let galley = painter.layout_no_wrap(credit.to_owned(), FontId::proportional(theme::TINY), theme::label_text());
-        let credit_rect = Rect::from_min_size(area.max - galley.size() - egui::vec2(14., 8.), galley.size() + egui::vec2(10., 4.));
-        painter.rect_filled(credit_rect, 3., theme::label_scrim_soft());
-        painter.galley(credit_rect.min + egui::vec2(5., 2.), galley, theme::label_text_strong());
-        if let Some(source) = online {
-            let link = ui.interact(credit_rect, Id::unique("map-credit"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if link.clicked() {
-                let _ = webbrowser::open(source.credit_url());
-            }
-        }
+        let place_unplaced = self.map_foot(area).show(&ctx, &painter);
 
         if let Some(chosen) = box_area {
             self.filter_to_area(chosen);
@@ -1305,46 +1334,33 @@ impl PhotoApp {
             });
         chosen
     }
-    /// The line in the bottom-left corner: how many of the photos shown
-    /// are on the map, and how many have no position yet, with the way to
-    /// place them. Returns whether that was asked for.
-    fn map_status(&mut self, ctx: &Context, area: Rect, placed: &Placed, editing: bool) -> bool {
-        let listed = self.place.editor.as_ref().filter(|_| editing).map_or(self.visible.len(), |editor| editor.photos.len());
-        let located = placed.located.len();
+    /// The online map chosen in the preferences; none for the built-in one.
+    fn online_map(&self) -> Option<TileSource> {
+        match self.settings.preferences.map_layer.as_str() {
+            "streets" => Some(TileSource::Streets),
+            "satellite" => Some(TileSource::Satellite),
+            _ => None,
+        }
+    }
+    /// What stands at the lower edge of the map drawn into `area`: how many
+    /// of the photos shown are on it and how many have no position yet, with
+    /// the way to place them, and whose map it is.
+    fn map_foot(&mut self, area: Rect) -> map_foot::MapFoot {
+        let placed = self.placed();
+        let (located, listed) = (placed.located.len(), self.visible.len());
         // The editor's bar above the map says how many photos it has and
         // how many of them have no position.
-        if listed == 0 || editing {
-            return false;
-        }
-        let mut place = false;
-        egui::Area::new(Id::unique("map-status"))
-            .order(egui::Order::Middle)
-            .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(area.left_bottom() + egui::vec2(12., -12.))
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).corner_radius(16).inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.;
-                        let on_map = if located == listed {
-                            tn("map.all_on_map", listed)
-                        } else {
-                            tnf("map.on_map", listed, &[("located", &lang::count(located))])
-                        };
-                        // A fixed height, the same with the button and without.
-                        ui.allocate_exact_size(egui::vec2(0., 28.), Sense::hover());
-                        ui.label(RichText::new(on_map).size(theme::SMALL).color(pal().text_soft));
-                        // The editor's list says it for its photos.
-                        if !editing && !placed.unplaced.is_empty() {
-                            ui.label(RichText::new("·").size(theme::SMALL).color(pal().muted));
-                            ui.label(RichText::new(tn("position.unplaced", placed.unplaced.len())).size(theme::SMALL).color(pal().text_soft));
-                            if island_text(ui, "map-place", t("map.place"), 60., false).on_hover_text(t("map.place_hint")).clicked() {
-                                place = true;
-                            }
-                        }
-                    });
-                });
-            });
-        place
+        let count = (listed > 0 && !self.location_editing()).then(|| {
+            let on_map = if located == listed {
+                tn("map.all_on_map", listed)
+            } else {
+                tnf("map.on_map", listed, &[("located", &lang::count(located))])
+            };
+            let unplaced = placed.unplaced.len();
+            (on_map, (unplaced > 0).then(|| tn("position.unplaced", unplaced)))
+        });
+        let credit = self.online_map().map_or("Natural Earth", TileSource::attribution);
+        map_foot::MapFoot::new(&self.ctx, area, credit, count)
     }
 
     /// The built-in land, rendered for the view once it settles; while the
