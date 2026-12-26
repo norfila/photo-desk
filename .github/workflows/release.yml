@@ -141,16 +141,17 @@ jobs:
           ditto "image/Photo Desk.app" "Photo Desk.app"
           codesign --verify --deep --strict "Photo Desk.app"
           python3 scripts/try-app.py "Photo Desk.app/Contents/MacOS/photo-desk" pictures
-      # In systems with nothing else in them, so that a package it needs and does not ask for is noticed. The screen is a pretended one.
+      # In systems with nothing else in them, so that a package it needs and does not ask for is noticed. The screen is a pretended one,
+      # which never tells a process number 1 that it is ready. With --init another program has that number.
       - if: runner.os == 'Linux'
         run: |
           for image in ubuntu:24.04 ubuntu:26.04 debian:13; do
             echo "::group::$image"
-            docker run --rm --volume "$PWD:/here:ro" --volume "$PWD/pictures/${image/:/-}:/pictures" --env DEBIAN_FRONTEND=noninteractive "$image" bash -ec '
+            docker run --init --rm --volume "$PWD:/here:ro" --volume "$PWD/pictures/${image/:/-}:/pictures" --env DEBIAN_FRONTEND=noninteractive "$image" bash -ec '
               apt-get update
               apt-get install -y --no-install-recommends /here/files/*.deb desktop-file-utils python3 xauth xvfb
               desktop-file-validate /usr/share/applications/photo-desk.desktop
-              xvfb-run -a -s "-screen 0 1920x1200x24" python3 /here/scripts/try-app.py photo-desk /pictures'
+              timeout --verbose 1200 xvfb-run -a -s "-screen 0 1920x1200x24" python3 /here/scripts/try-app.py photo-desk /pictures'
             echo "::endgroup::"
           done
       # For somebody to look at.
