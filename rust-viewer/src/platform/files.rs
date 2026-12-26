@@ -28,7 +28,7 @@ pub fn save(file: &Path, bytes: &[u8], exists: bool) -> io::Result<()> {
     let file = &fs::canonicalize(file)?;
     // Refused for a photo that is write-protected or locked and on a disk
     // that is. To replace it, the folder's consent alone would do.
-    drop(File::options().write(true).open(file)?);
+    drop(File::options().write(true).open(file).map_err(protected)?);
     let mut temporary = Temporary::beside(file);
     // Nobody else reads it before it has the photo's own rights.
     write(File::options().write(true).create_new(true).mode(0o600).open(&temporary.path)?, bytes)?;
@@ -37,6 +37,13 @@ pub fn save(file: &Path, bytes: &[u8], exists: bool) -> io::Result<()> {
     fs::rename(&temporary.path, file)?;
     temporary.named = true;
     Ok(())
+}
+/// The same error, and what it means for a photo that is there.
+fn protected(error: io::Error) -> io::Error {
+    if error.kind() != io::ErrorKind::PermissionDenied {
+        return error;
+    }
+    io::Error::new(error.kind(), crate::lang::t("error.write_protected"))
 }
 fn write(mut file: File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;

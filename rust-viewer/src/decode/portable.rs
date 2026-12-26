@@ -20,7 +20,7 @@ pub(super) fn decode_file(path: &Path, max_edge: Option<u32>, metadata: &mut Met
         let (pixels, width, height, original) = heif::decode(path, max_edge, metadata)?;
         return Ok((pixels, width, height, original, 1));
     }
-    picture(ImageReader::open(path).map_err(|error| error.to_string())?, max_edge, metadata)
+    picture(ImageReader::open(path).map_err(|error| crate::platform::reason(&error))?, max_edge, metadata)
 }
 #[cfg(not(target_os = "macos"))]
 pub(super) fn decode_memory(bytes: &[u8], max_edge: Option<u32>, metadata: &mut Metadata) -> Result<Pixels, String> {
@@ -29,7 +29,7 @@ pub(super) fn decode_memory(bytes: &[u8], max_edge: Option<u32>, metadata: &mut 
 
 fn picture<R: BufRead + Seek>(reader: ImageReader<R>, max_edge: Option<u32>, metadata: &mut Metadata) -> Result<Pixels, String> {
     let text = |error: image::ImageError| error.to_string();
-    let mut reader = reader.with_guessed_format().map_err(|error| error.to_string())?;
+    let mut reader = reader.with_guessed_format().map_err(|error| crate::platform::reason(&error))?;
     // Enough for 16 bits in 300 megapixels, and an end to what a damaged file
     // may ask for.
     let mut limits = image::Limits::default();

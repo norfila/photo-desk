@@ -1052,7 +1052,7 @@ impl PhotoApp {
         match self.settings.change_presets(change) {
             Ok(value) => Some(value),
             Err(error) => {
-                self.notice(error.to_string());
+                self.notice(platform::reason(&error));
                 None
             }
         }
@@ -1285,7 +1285,7 @@ impl PhotoApp {
             .and_then(|bytes| library::atomic_write(&path, &bytes));
         match written {
             Ok(()) => self.notice(if settings { t("settings.exported") } else { t("preset.exported") }),
-            Err(error) => self.notice(error.to_string()),
+            Err(error) => self.notice(platform::reason(&error)),
         }
     }
     /// Read presets (or all settings) from a file the user chooses.
@@ -1298,7 +1298,7 @@ impl PhotoApp {
         };
         match std::fs::read(&path) {
             Ok(bytes) => self.import_bytes(&bytes, settings),
-            Err(error) => self.notice(error.to_string()),
+            Err(error) => self.notice(platform::reason(&error)),
         }
     }
     pub(super) fn import_bytes(&mut self, bytes: &[u8], settings: bool) {

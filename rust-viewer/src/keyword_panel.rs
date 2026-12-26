@@ -238,7 +238,7 @@ impl PhotoApp {
     }
     fn save_keyword_list(&mut self) {
         if let Err(error) = self.kw.list.save() {
-            self.notice(tf("keywords.list_not_saved", &[("error", &error.to_string())]));
+            self.notice(tf("keywords.list_not_saved", &[("error", &platform::reason(&error))]));
         }
     }
     fn send_keywords(&self, path: &Path, change: Change) {

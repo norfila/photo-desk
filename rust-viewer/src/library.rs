@@ -314,7 +314,7 @@ impl ReviewStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return store,
             Err(e) => {
                 store.load_failed = true;
-                store.load_warning = Some(crate::lang::tf("error.review_access", &[("error", &e.to_string())]));
+                store.load_warning = Some(crate::lang::tf("error.review_access", &[("error", &crate::platform::reason(&e))]));
                 return store;
             }
         };

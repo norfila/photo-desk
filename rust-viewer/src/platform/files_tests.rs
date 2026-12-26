@@ -63,7 +63,7 @@ fn picture_data(path: &Path) -> Vec<u8> {
 }
 fn rate(path: &Path, rating: u8) -> Result<(), String> {
     let (_, failed) = review_xmp::write_parts(path, &Edit { review: Some((rating, "pick".into())), ..Default::default() });
-    failed.first().map_or(Ok(()), |(_, error)| Err(error.to_string()))
+    failed.first().map_or(Ok(()), |(_, error)| Err(crate::platform::reason(error)))
 }
 fn rating(path: &Path) -> Option<u8> {
     review_xmp::read_file(path).unwrap().0.rating
@@ -240,8 +240,8 @@ fn a_protected_photo_stays_as_it_is() {
     let photo = folder.join("a.jpg");
     picture(&photo);
     let before = fs::read(&photo).unwrap();
-    let unchanged = |what: &str| {
-        assert!(rate(&photo, 5).is_err(), "{what}");
+    let unchanged = |what: &str, why: &str| {
+        assert_eq!(rate(&photo, 5), Err(crate::lang::t(why).to_owned()), "{what}");
         assert_eq!(fs::read(&photo).unwrap(), before, "{what}");
         assert_eq!(names(&folder), ["a.jpg"], "{what}");
     };
@@ -251,16 +251,16 @@ fn a_protected_photo_stays_as_it_is() {
         return;
     }
     fs::set_permissions(&photo, fs::Permissions::from_mode(0o444)).unwrap();
-    unchanged("write-protected");
+    unchanged("write-protected", "error.write_protected");
     assert_eq!(fs::metadata(&photo).unwrap().permissions().mode() & 0o777, 0o444);
     fs::set_permissions(&photo, fs::Permissions::from_mode(0o644)).unwrap();
     fs::set_permissions(&*folder, fs::Permissions::from_mode(0o555)).unwrap();
-    unchanged("in a folder nothing can be added to");
+    unchanged("in a folder nothing can be added to", "error.no_permission");
     fs::set_permissions(&*folder, fs::Permissions::from_mode(0o755)).unwrap();
     #[cfg(target_os = "macos")]
     {
         run("/usr/bin/chflags", &["uchg"], &photo);
-        unchanged("locked in the Finder");
+        unchanged("locked in the Finder", "error.write_protected");
         run("/usr/bin/chflags", &["nouchg"], &photo);
     }
     rate(&photo, 5).unwrap();
@@ -640,11 +640,12 @@ mod disks {
             }
         }
         let names_before = names(&full);
-        assert!(rate(&photo, 5).is_err(), "no room");
+        assert_eq!(rate(&photo, 5), Err(crate::lang::t("error.disk_full").to_owned()));
         assert_eq!(fs::read(&photo).unwrap(), before);
         for mode in [Mode::Copy, Mode::Move] {
             let report = transfer::run(mode, &[incoming.clone()], &full);
             assert_eq!((report.done.len(), report.failed.len()), (0, 1), "{report:?}");
+            assert_eq!(report.failed[0].1, crate::lang::t("error.disk_full"));
             assert_eq!(fs::metadata(&incoming).unwrap().len(), 2_000_000);
         }
         assert_eq!(names(&full), names_before, "nothing half written");

@@ -1178,6 +1178,12 @@ pub fn open_alone(path: &Path) -> io::Result<std::fs::File> {
     std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(path)
 }
 
+/// What a person reads about an error with a file. Windows has its texts in
+/// the user's language.
+pub fn reason(error: &io::Error) -> String {
+    error.to_string()
+}
+
 /// Puts `replacement` in the place of the photo `destination`, which keeps
 /// its creation time, attributes, and permissions.
 pub fn replace_existing(destination: &Path, replacement: &Path) -> io::Result<()> {

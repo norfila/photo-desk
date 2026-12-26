@@ -381,6 +381,12 @@ decode_heif-linux = "Dieses HEIF/AVIF-Bild konnte nicht dekodiert werden: {error
 # Nur unter Linux: Der Decoder kommt vom System.
 heif_missing = "HEIC- und AVIF-Fotos brauchen das Paket libheif1 und seine Decoder ({error})"
 read_file = "{path} konnte nicht gelesen werden: {error}"
+# Nur unter macOS und Linux: Windows sagt das selbst, in der eigenen Sprache.
+write_protected = "Die Datei ist schreibgeschützt"
+no_permission = "Photo Desk hat dafür keine Berechtigung"
+disk_write_protected = "Der Datenträger ist schreibgeschützt"
+disk_full = "Auf dem Datenträger ist kein Platz mehr"
+gone = "Nicht mehr vorhanden"
 raw_missing = "Der mitgelieferte RAW-Decoder fehlt (codecs/raw_r.dll). Bitte den vollständigen Photo-Desk-Ordner wiederherstellen."
 raw_missing-macos = "Der RAW-Decoder, der zu Photo Desk gehört, fehlt. Bitte die App aus dem Download neu installieren."
 raw_missing-linux = "Der RAW-Decoder, der zu Photo Desk gehört, fehlt. Bitte das Paket neu installieren."

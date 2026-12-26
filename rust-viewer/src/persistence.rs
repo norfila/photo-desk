@@ -477,7 +477,7 @@ impl SettingsStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return store,
             Err(error) => {
                 store.load_failed = true;
-                store.load_warning = Some(crate::lang::tf("error.settings_access", &[("error", &error.to_string())]));
+                store.load_warning = Some(crate::lang::tf("error.settings_access", &[("error", &crate::platform::reason(&error))]));
                 return store;
             }
         };
@@ -627,7 +627,7 @@ impl SettingsStore {
         }
         if let Err(error) = self.save() {
             (self.preferences, self.presets) = previous;
-            return Err(error.to_string());
+            return Err(crate::platform::reason(&error));
         }
         Ok(())
     }

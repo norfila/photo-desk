@@ -87,7 +87,7 @@ pub fn run(mode: Mode, photos: &[PathBuf], destination: &Path) -> Report {
                 report.done.push((photo.clone(), target));
             }
             Err(error) if is_exists(&error) => report.skipped.push(photo.clone()),
-            Err(error) => report.failed.push((photo.clone(), error.to_string())),
+            Err(error) => report.failed.push((photo.clone(), crate::platform::reason(&error))),
         }
     }
     report

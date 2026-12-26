@@ -34,7 +34,7 @@ pub use menu_bar::choose_in_menu;
 pub use menu_bar::{Chosen, MenuEntry, MenuLine, PROGRAM_MENU, chosen_in_menu, menus_answered_by, no_window_in_front, show_menu_bar};
 pub use system::*;
 #[cfg(not(windows))]
-pub use unix::{counter, counter_frequency, open_alone, wakes};
+pub use unix::{counter, counter_frequency, open_alone, reason, wakes};
 
 /// The folder with the app's other files, its texts and licences: the one the
 /// program is in, and in a Mac app the one macOS has for them.

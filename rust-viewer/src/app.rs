@@ -390,7 +390,7 @@ impl PhotoApp {
                             .into_iter()
                             .map(|(part, error)| WriteFailure {
                                 part,
-                                text: error.to_string(),
+                                text: platform::reason(&error),
                                 refusal: review_xmp::refusal(&error),
                             })
                             .collect();
@@ -621,7 +621,7 @@ impl PhotoApp {
     }
     fn save_settings(&mut self) {
         if let Err(e) = self.settings.save() {
-            self.notice(tf("notice.preferences_failed", &[("error", &e.to_string())]));
+            self.notice(tf("notice.preferences_failed", &[("error", &platform::reason(&e))]));
         }
     }
     fn open_dialog(&mut self, folder: bool) {
@@ -746,15 +746,15 @@ impl PhotoApp {
                 if paths.len() == 1 {
                     if first.is_dir() {
                         files =
-                            library::discover_images(&first, inside).map_err(|e| e.to_string())?;
+                            library::discover_images(&first, inside).map_err(|e| platform::reason(&e))?;
                     } else {
-                        files = library::discover_siblings(&first).map_err(|e| e.to_string())?;
+                        files = library::discover_siblings(&first).map_err(|e| platform::reason(&e))?;
                     }
                 } else {
                     for p in paths {
                         if p.is_dir() {
                             files.extend(
-                                library::discover_images(&p, inside).map_err(|e| e.to_string())?,
+                                library::discover_images(&p, inside).map_err(|e| platform::reason(&e))?,
                             );
                         } else if library::is_image(&p) {
                             files.push(p);
@@ -1150,7 +1150,7 @@ impl PhotoApp {
         // also those a replaced pass took in.
         if !self.record_pass && std::mem::take(&mut self.review_import_changed) {
             if let Err(error) = self.reviews.persist() {
-                self.notice(tf("notice.import_failed", &[("error", &error.to_string())]));
+                self.notice(tf("notice.import_failed", &[("error", &platform::reason(&error))]));
             }
             if self.filter.active() {
                 self.apply_filter(None);
@@ -1560,7 +1560,7 @@ impl PhotoApp {
                     self.review_changed(photo);
                 }
                 Err(e) => {
-                    self.notice(tf("notice.rating_failed", &[("error", &e.to_string())]));
+                    self.notice(tf("notice.rating_failed", &[("error", &platform::reason(&e))]));
                     return;
                 }
             }
@@ -1581,7 +1581,7 @@ impl PhotoApp {
                     self.review_changed(photo);
                 }
                 Err(e) => {
-                    self.notice(tf("notice.flag_failed", &[("error", &e.to_string())]));
+                    self.notice(tf("notice.flag_failed", &[("error", &platform::reason(&e))]));
                     return;
                 }
             }
@@ -1661,7 +1661,7 @@ impl PhotoApp {
         match platform::save_csv_path() {
             Ok(Some(path)) => match self.reviews.export_csv(&self.paths, &path) {
                 Ok(()) => self.notice(t("notice.exported")),
-                Err(e) => self.notice(e.to_string()),
+                Err(e) => self.notice(platform::reason(&e)),
             },
             Ok(None) => (),
             Err(e) => self.notice(e),
@@ -1747,7 +1747,7 @@ impl PhotoApp {
         }
         if carried {
             if let Err(error) = self.reviews.persist() {
-                self.notice(tf("notice.rating_failed", &[("error", &error.to_string())]));
+                self.notice(tf("notice.rating_failed", &[("error", &platform::reason(&error))]));
             }
         }
         if moving && !report.done.is_empty() {

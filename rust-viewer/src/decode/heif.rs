@@ -129,7 +129,7 @@ fn api() -> Result<&'static Api, String> {
 #[cfg(not(windows))]
 pub(super) fn dimensions(path: &Path) -> Result<[u32; 2], String> {
     let api = api()?;
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(path).map_err(|e| crate::platform::reason(&e))?;
     unsafe {
         let context = Owner { pointer: (api.alloc)(), release: api.free, _api: api };
         if context.pointer.is_null() {
@@ -152,7 +152,7 @@ pub(super) fn decode(
     metadata: &mut Metadata,
 ) -> Result<(Vec<u8>, u32, u32, [u32; 2]), String> {
     let api = api()?;
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(path).map_err(|e| crate::platform::reason(&e))?;
     unsafe {
         let context = Owner {
             pointer: (api.alloc)(),

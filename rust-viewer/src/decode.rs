@@ -260,7 +260,7 @@ fn decode_other(
     let mut profile = None;
     let image = match extension(path).as_str() {
         "jp2" | "j2k" | "jpf" | "jpx" => {
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let bytes = std::fs::read(path).map_err(|e| crate::platform::reason(&e))?;
             profile = jp2_profile(&bytes);
             let jpeg = jpeg2k::Image::from_bytes(&bytes).map_err(|e| e.to_string())?;
             if let Some(component) = jpeg.components().first() {
@@ -269,7 +269,7 @@ fn decode_other(
             DynamicImage::try_from(&jpeg).map_err(|e| e.to_string())?
         }
         "psd" => {
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let bytes = std::fs::read(path).map_err(|e| crate::platform::reason(&e))?;
             profile = psd_profile(&bytes);
             let psd = psd::Psd::from_bytes(&bytes).map_err(|e| e.to_string())?;
             if !matches!(
@@ -296,7 +296,7 @@ fn decode_other(
         }
         _ => ImageReader::open(path)
             .and_then(|r| r.with_guessed_format())
-            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::platform::reason(&e))?
             .decode()
             .map_err(|e| e.to_string())?,
     };
@@ -527,7 +527,7 @@ pub(crate) fn sample_histogram(pixels: &[u8], width: usize, height: usize) -> [[
 
 fn metadata_and_orientation(path: &Path, expanded: bool) -> Result<(Metadata, u32), String> {
     let stat =
-        std::fs::metadata(path).map_err(|e| crate::lang::tf("error.read_file", &[("path", &path.display().to_string()), ("error", &e.to_string())]))?;
+        std::fs::metadata(path).map_err(|e| crate::lang::tf("error.read_file", &[("path", &path.display().to_string()), ("error", &crate::platform::reason(&e))]))?;
     let mut result = Metadata::new();
     result.insert(
         "file_name".into(),

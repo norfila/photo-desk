@@ -28,7 +28,7 @@ pub(super) fn dimensions(path: &Path) -> Result<[u32; 2], String> {
 pub(super) fn decode_file(path: &Path, max_edge: Option<u32>, metadata: &mut Metadata) -> Result<Pixels, String> {
     // Read here and not by the system: when a disk is gone in the middle of a
     // photo, that shows the rest in black and reports no error.
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let bytes = std::fs::read(path).map_err(|error| crate::platform::reason(&error))?;
     decode_bytes(&bytes, max_edge, metadata, is_heif(path))
 }
 pub(super) fn decode_memory(bytes: &[u8], max_edge: Option<u32>, metadata: &mut Metadata) -> Result<Pixels, String> {

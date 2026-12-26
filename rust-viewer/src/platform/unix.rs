@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::lang::t;
 use eframe::egui::Context;
 
 /// Opens a file, new if there is none, and holds it for this program until it
@@ -20,6 +21,21 @@ pub fn open_alone(path: &Path) -> io::Result<File> {
     let file = File::options().read(true).write(true).create(true).truncate(false).open(path)?;
     file.try_lock()?;
     Ok(file)
+}
+
+/// What a person reads about an error with a file. These systems have their
+/// texts in English only, so the common ones are the app's own.
+pub fn reason(error: &io::Error) -> String {
+    use io::ErrorKind as Kind;
+    match error.kind() {
+        // One that came with a text of its own says it already.
+        _ if error.get_ref().is_some() => error.to_string(),
+        Kind::PermissionDenied => t("error.no_permission").into(),
+        Kind::ReadOnlyFilesystem => t("error.disk_write_protected").into(),
+        Kind::StorageFull | Kind::QuotaExceeded => t("error.disk_full").into(),
+        Kind::NotFound => t("error.gone").into(),
+        _ => error.to_string(),
+    }
 }
 
 /// A clock for measurements that every program on the computer reads alike.
@@ -151,6 +167,26 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("pd-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         folder
+    }
+
+    /// The common errors in the app's language, and nothing of the system's
+    /// beside them; what the app says itself, and rare ones, as they are.
+    #[test]
+    fn an_error_with_a_file_has_a_text_a_person_can_read() {
+        use rustix::io::Errno;
+        for (number, key) in [
+            (Errno::ACCESS, "error.no_permission"),
+            (Errno::PERM, "error.no_permission"),
+            (Errno::ROFS, "error.disk_write_protected"),
+            (Errno::NOSPC, "error.disk_full"),
+            (Errno::DQUOT, "error.disk_full"),
+            (Errno::NOENT, "error.gone"),
+        ] {
+            assert_eq!(reason(&number.into()), t(key), "{number:?}");
+        }
+        assert_eq!(reason(&io::Error::new(io::ErrorKind::PermissionDenied, "as the app says it")), "as the app says it");
+        let rare = io::Error::from(Errno::IO);
+        assert_eq!(reason(&rare), rare.to_string());
     }
 
     #[test]
