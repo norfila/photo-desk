@@ -24,7 +24,9 @@ need **fn**.
 
 ## Open the viewer
 
-On Windows, extract the downloaded **photo-desk-<version>-windows-x64.zip** completely, then
+On Windows, open Photo Desk from the start menu if you installed it with
+**photo-desk-<version>-windows-x64-setup.exe**. Otherwise extract the downloaded
+**photo-desk-<version>-windows-x64-portable.zip** completely, then
 open **Photo Desk\Photo Desk.exe**. Keep the executable, `codecs` folder,
 runtime DLLs, and `licenses` folder together when moving the portable app. On a Mac open
 Photo Desk from the Applications folder, on Linux from the list of programs; the
@@ -112,7 +114,9 @@ executable accepts `--new-window` for the same behavior.
 On Windows, open **File → Preferences… → System** and
 choose **Set up double-click opening…**. Choose Photo Desk in Windows Default apps for the
 image types you want. Registration applies to your account and leaves Windows'
-default-app choice under your control. Keep the portable folder at its final location
+default-app choice under your control. The installer does the registration unless you clear
+**Offer Photo Desk for photos under "Open with" in Explorer**, and removing the app takes
+it back; the choice in Default apps is still yours. Keep the portable folder at its final location
 before registering it. The executable also accepts `--setup-defaults` for this setup.
 If the registered executable was moved, or the registration opens photos through a
 script launcher (which briefly shows a terminal window), the viewer points that
@@ -1039,13 +1043,15 @@ The default build uses the local Cargo dependency cache and does not download or
 install toolchains. On a new development machine, install the toolchain yourself and
 use `-Online` for the first Cargo dependency download. The build stages the portable
 folder at `dist\Photo Desk` and optionally creates
-`dist\photo-desk-<version>-windows-x64.zip`. `setup.cmd` is a compatibility entry for an
+`dist\photo-desk-<version>-windows-x64-portable.zip` and, if
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) is there, the installer beside it.
+`setup.cmd` is a compatibility entry for an
 explicit, hidden offline build, with failures recorded in the temporary build log.
 `build.cmd` builds and packages Rust from a development terminal.
 
 Native codec DLLs and their license texts come from `rust-viewer\assets\codecs`. See [Rust build notes](../rust-viewer/README.md) and
 [native component notices](../rust-viewer/THIRD_PARTY_NOTICES.md) for dependencies and
-redistribution details. This is an unsigned portable build, with no automatic updater.
+redistribution details. The files are unsigned, and there is no automatic updater.
 
 ### On macOS and Linux
 

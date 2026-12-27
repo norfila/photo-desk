@@ -81,7 +81,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build-rust.ps1 -Test -Package
 The default build is offline and uses already downloaded Cargo dependencies. Use
 `-Online` for the initial dependency download on a new development machine. The
 release is staged in `dist/Photo Desk`, and `-Package` creates
-`dist/photo-desk-<version>-windows-x64.zip`.
+`dist/photo-desk-<version>-windows-x64-portable.zip` and,
+if Inno Setup 6 is there, the installer beside it.
 
 The packaging script copies the native LibRaw and libheif codec DLLs and their license
 texts from `rust-viewer/assets/codecs`. LibRaw and libheif can instead be

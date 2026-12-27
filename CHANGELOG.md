@@ -12,6 +12,9 @@ What changes from one version of Photo Desk to the next. Versions follow
   Windows, except for a second window. On a Mac the menus are at the top of the
   screen; on Linux the menus and the window's buttons share the top row, so the
   window needs no title bar.
+- An installer for Windows, for one user account and without an administrator. The
+  zip is still there, now with `portable` in its name; both use the same settings.
+  Removing the app also takes back its entries under "Open with" in Explorer.
 - The environment variable `PHOTO_DESK_DATA_DIR` names another folder for the
   settings, for instance to try something out.
 

@@ -5939,6 +5939,11 @@ pub fn run() {
         }
         return;
     }
+    // For the uninstaller, which nobody may be watching: it says nothing.
+    #[cfg(windows)]
+    if arguments.first().is_some_and(|a| a == "--unregister") {
+        std::process::exit(i32::from(platform::unregister_default_viewer().is_err()));
+    }
     // `--measure-grid <record.json> <folder>`: a timed run of the grid.
     let grid_mode = arguments.first().is_some_and(|a| a == "--measure-grid");
     // `--probe-caption <record.json>`: a check of the merged title bar.

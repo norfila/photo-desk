@@ -101,9 +101,9 @@ foreach ($crate in $metadata.packages) {
 $metadata.packages | Select-Object name, version, license, repository |
     ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $licenses 'cargo-dependencies.json') -Encoding utf8
 if ($Package) {
-    # Named with the version from Cargo.toml, e.g. photo-desk-2.0.0-windows-x64.zip.
+    # Named with the version from Cargo.toml, e.g. photo-desk-2.1.0-windows-x64-portable.zip.
     $version = (Select-String -LiteralPath $manifest -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-    $archive = Join-Path (Split-Path -Parent $output) "photo-desk-$version-windows-x64.zip"
+    $archive = Join-Path (Split-Path -Parent $output) "photo-desk-$version-windows-x64-portable.zip"
     # Cargo archives use reproducible Unix-epoch timestamps; ZIP starts in 1980.
     # Normalize only the staged copies, preserving upstream source metadata.
     $zipMinimum = [datetime]'1980-01-02T00:00:00Z'
@@ -114,6 +114,15 @@ if ($Package) {
     }
     Compress-Archive -LiteralPath $output -DestinationPath $archive -Force -CompressionLevel Optimal
     Write-Output "Portable archive: $archive"
+    # The installer has the same files in it.
+    $compiler = @((Get-Command iscc.exe -ErrorAction SilentlyContinue).Source, "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") |
+        Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if ($compiler) {
+        & $compiler /Q "/DVersion=$version" "/DSource=$output" "/DOutput=$(Split-Path -Parent $output)" (Join-Path $PSScriptRoot 'windows-installer.iss')
+        if ($LASTEXITCODE -ne 0) { throw 'Could not make the installer.' }
+        Write-Output "Installer: $(Join-Path (Split-Path -Parent $output) "photo-desk-$version-windows-x64-setup.exe")"
+    }
+    else { Write-Warning 'No installer was made: that needs Inno Setup 6 (https://jrsoftware.org/isinfo.php).' }
 }
 $built = Get-Item -LiteralPath (Join-Path $output 'Photo Desk.exe')
 if ($output -eq [IO.Path]::GetFullPath((Join-Path $projectRoot 'dist\Photo Desk'))) {

@@ -95,7 +95,7 @@ jobs:
         run: |
           ./scripts/build-rust.ps1 -Package -OutputDirectory "$env:RUNNER_TEMP\Photo Desk"
           New-Item -ItemType Directory dist
-          Move-Item "$env:RUNNER_TEMP\photo-desk-*.zip" dist
+          Move-Item "$env:RUNNER_TEMP\photo-desk-*-portable.zip", "$env:RUNNER_TEMP\photo-desk-*-setup.exe" dist
       - if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin && python3 scripts/package.py
       - if: runner.os == 'Linux'
@@ -132,8 +132,10 @@ jobs:
       - if: runner.os == 'Windows'
         shell: powershell
         run: |
-          Expand-Archive (Get-Item files\*.zip).FullName files
+          Expand-Archive (Get-Item files\*-portable.zip).FullName files
           python scripts/try-app.py "files\Photo Desk\Photo Desk.exe" pictures --no-window
+          if ($LASTEXITCODE) { exit 1 }
+          ./scripts/try-installer.ps1 (Get-Item files\*-setup.exe).FullName pictures
       - if: runner.os == 'macOS'
         run: |
           mkdir image

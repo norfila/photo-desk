@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    BOOL, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, HWND,
+    ERROR_FILE_NOT_FOUND, BOOL, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, HWND,
     INVALID_HANDLE_VALUE, LPARAM, LocalFree,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_CLOAK, DWMWA_TEXT_COLOR, DwmSetWindowAttribute};
@@ -32,7 +32,7 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_NONE, REG_OPTION_NON_VOLATILE, REG_ROUTINE_FLAGS,
-    REG_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
+    REG_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW,
     RegGetValueW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
@@ -893,6 +893,50 @@ pub fn register_default_viewer() -> Result<(), String> {
     Ok(())
 }
 
+/// What takes back `registration_values`: keys with all that is in them, and
+/// single values (with a name) where a key is not this app's alone.
+fn registration_removals() -> Vec<(String, Option<&'static str>)> {
+    let mut removals = vec![
+        (r"Software\RegisteredApplications".to_string(), Some(REGISTERED_NAME)),
+        (CAPABILITIES.to_string(), None),
+        (format!(r"Software\Classes\{PROG_ID}"), None),
+    ];
+    for extension in EXTENSIONS {
+        removals.push((format!(r"Software\Classes\SystemFileAssociations\.{extension}\shell\{NEW_WINDOW_VERB}"), None));
+        removals.push((format!(r"Software\Classes\.{extension}\OpenWithProgids"), Some(PROG_ID)));
+    }
+    removals
+}
+
+/// Take back this user's Open With entries, for the uninstaller. Entries of
+/// another copy of the app, for instance from the zip, stay.
+pub fn unregister_default_viewer() -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    if !registered_open_command().is_some_and(|command| opens(&command, &executable)) {
+        return Ok(());
+    }
+    let mut result = Ok(());
+    for (path, name) in registration_removals() {
+        let path = wide(path);
+        let path = PCWSTR(path.as_ptr());
+        let status = match name {
+            Some(name) => {
+                let name = wide(name);
+                unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, path, PCWSTR(name.as_ptr())) }
+            }
+            None => unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path) },
+        };
+        if status != ERROR_FILE_NOT_FOUND {
+            result = result.and(status.ok().map_err(|e| e.to_string()));
+        }
+    }
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None) };
+    result
+}
+fn opens(command: &str, executable: &Path) -> bool {
+    command_target(command).to_lowercase() == executable.to_string_lossy().to_lowercase()
+}
+
 /// The command Explorer runs for this app's file type, when one is registered.
 fn registered_open_command() -> Option<String> {
     read_default_value(&format!(r"Software\Classes\{PROG_ID}\shell\open\command"))
@@ -1345,6 +1389,22 @@ mod tests {
                 "\"C:\\Photo Desk\\Photo Desk.exe\" --new-window \"%1\""
             );
         }
+    }
+
+    #[test]
+    fn all_that_is_registered_can_be_taken_back() {
+        let removals = registration_removals();
+        for (key, name, _, _) in registration_values(Path::new(r"C:\Photo Desk\Photo Desk.exe")) {
+            assert!(
+                removals.iter().any(|(path, value)| match value {
+                    Some(value) => *path == key && *value == name,
+                    None => key == *path || key.starts_with(&format!(r"{path}\")),
+                }),
+                "{key} {name} stays"
+            );
+        }
+        assert!(opens(r#""C:\Apps\Photo Desk.exe" "%1""#, Path::new(r"c:\apps\Photo Desk.exe")));
+        assert!(!opens(r#""D:\Zip\Photo Desk.exe" "%1""#, Path::new(r"C:\Apps\Photo Desk.exe")));
     }
 
     #[test]

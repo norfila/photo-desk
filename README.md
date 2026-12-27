@@ -53,10 +53,16 @@ macOS and Linux come with a later version.
 
 **Windows** (10 and 11, 64-bit):
 
-1. Download `photo-desk-<version>-windows-x64.zip`, extract it completely and open
-   **Photo Desk\Photo Desk.exe**. Keep the executable, the `codecs` and `licenses`
-   folders and the runtime DLLs together when you move it.
-2. The build is unsigned, so Windows may warn the first time.
+1. Download one of the two. They hold the same app and use the same settings.
+   - **Installer**, `photo-desk-<version>-windows-x64-setup.exe`: run it. It installs
+     for your user account only and needs no administrator. A newer version goes over
+     the old one; remove the app in Windows' settings under Apps.
+   - **Portable**, `photo-desk-<version>-windows-x64-portable.zip`: extract it completely
+     and open **Photo Desk\Photo Desk.exe**. Keep the executable, the `codecs` and
+     `licenses` folders and the runtime DLLs together when you move it. The settings are
+     in your user profile, not in this folder.
+2. The files are unsigned, so Windows may warn the first time: choose **More info**, then
+   **Run anyway**.
 3. To open photos by double-click in Explorer, use **File → Preferences… → System →
    Set up double-click opening…**.
 
@@ -99,8 +105,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1 -Test
 ```
 
 It stages the portable folder in `dist\Photo Desk` and, with `-Package`, creates
-`dist\photo-desk-<version>-windows-x64.zip`. `build.cmd` builds and packages from a
-development terminal. The native codec DLLs (LibRaw, libheif) and their license texts
+`dist\photo-desk-<version>-windows-x64-portable.zip` and, if
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) is there, the installer beside it.
+`build.cmd` builds and packages from a development terminal. The native codec DLLs (LibRaw, libheif) and their license texts
 come from `rust-viewer\assets\codecs`.
 
 **macOS and Linux**: Rust stable, Python 3 and a C++ compiler (Xcode's command line
