@@ -48,8 +48,7 @@ needs an AV1 codec there.
 ## Install
 
 From the [latest release](https://github.com/norfila/photo-desk/releases/latest).
-There is no automatic updater. Version 2.0.0 is for Windows only; the downloads for
-macOS and Linux come with a later version.
+There is no automatic updater.
 
 **Windows** (10 and 11, 64-bit):
 
@@ -89,7 +88,7 @@ an older macOS.
 - To open photos by double-click, use **File → Preferences… → System → Set up
   double-click opening**.
 
-It has not been tried on a Linux desktop yet.
+It was tried on Ubuntu 24.04 with an ARM processor, in a virtual machine.
 
 ## Build from source
 

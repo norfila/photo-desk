@@ -3,7 +3,7 @@
 What changes from one version of Photo Desk to the next. Versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.1.0] - 2026-12-27
 
 ### Added
 
@@ -72,4 +72,5 @@ earlier Python version, now under the name Photo Desk.
   index and the photo store. If double-click opening in Explorer was set up
   for the old program, it is moved to Photo Desk on that start too.
 
+[2.1.0]: https://github.com/norfila/photo-desk/releases/tag/v2.1.0
 [2.0.0]: https://github.com/norfila/photo-desk/releases/tag/v2.0.0
