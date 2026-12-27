@@ -5569,6 +5569,55 @@ fn keywords_show_under_the_thumbnails_when_asked_for() {
     assert!(line.top() >= name.bottom() - 1. && (line.left() - name.left()).abs() < 2., "under the name: {line:?} {name:?}");
 }
 
+/// A name ends inside its tile, however narrow the strip's height makes it and
+/// whatever the letters' width; resting the pointer on a cut one tells it
+/// whole. In the grid's large tiles a long name has the room it needs.
+#[test]
+fn a_long_file_name_ends_inside_its_tile() {
+    let long = "panorama-midnight-sun-over-the-bay-0123.jpg";
+    let mut app = grid_folder(6);
+    app.paths[1] = long.into();
+    app.visible = app.paths.clone();
+    app.settings.browsing.tile = crate::persistence::GRID_TILE.1;
+    let output = frame(&mut app, 1280., 0.1, vec![]);
+    assert!(whole_text(&output, long, app.canvas_rect).is_some(), "whole in a large tile of the grid");
+
+    app.run_command(Command::Photo);
+    let mut time = 0.2;
+    for wide in [false, true] {
+        if wide {
+            wide_letters(&app.ctx);
+        }
+        for (keywords, height) in [(false, 120.), (false, 150.), (true, 150.), (true, 300.)] {
+            app.settings.preferences.tile_keywords = keywords;
+            app.settings.preferences.filmstrip_height = height;
+            for _ in 0..3 {
+                frame(&mut app, 1280., time, vec![Event::PointerGone]);
+                time += 0.1;
+            }
+            let output = frame(&mut app, 1280., time, vec![]);
+            let strip = app.filmstrip_rect.expect("the filmstrip");
+            let at = |name: &str| find_texts(&output, name).into_iter().find(|rect| strip.contains_rect(*rect)).expect("the tile's name");
+            let (name, next) = (at(long), at("g002.jpg"));
+            // Between the two names are the margins of both tiles.
+            assert!(name.right() <= next.left() - 16., "keywords {keywords}, height {height}, wide {wide}: {name:?} {next:?}");
+            let whole = whole_text(&output, long, strip).is_some();
+            assert!(whole || name.right() > next.left() - 40., "uses the room there is: {name:?} {next:?}");
+            time += 0.1;
+        }
+    }
+    app.settings.preferences.filmstrip_height = 150.;
+    frame(&mut app, 1280., time, vec![]);
+    let output = frame(&mut app, 1280., time + 0.1, vec![]);
+    let strip = app.filmstrip_rect.expect("the filmstrip");
+    let name = find_texts(&output, long).into_iter().find(|rect| strip.contains_rect(*rect)).expect("the tile's name");
+    assert!(whole_text(&output, long, Rect::EVERYTHING).is_none(), "cut");
+    frame(&mut app, 1280., time + 0.2, vec![Event::PointerMoved(name.center())]);
+    frame(&mut app, 1280., time + 1.5, vec![]);
+    let output = frame(&mut app, 1280., time + 1.6, vec![]);
+    assert!(whole_text(&output, long, Rect::EVERYTHING).is_some(), "whole beside the pointer");
+}
+
 /// The side panel keeps its width while the Keywords tab shows: no row of
 /// the tab is wider than the room it is given.
 #[test]
