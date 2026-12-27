@@ -270,8 +270,11 @@ mod tests {
         assert_eq!(open_alone(&path).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert!(held(&path));
         drop(first);
-        assert!(!held(&path));
-        assert!(open_alone(&path).is_ok());
+        // A program that another test starts at this moment has the file open
+        // too, until it runs.
+        let free = |check: &dyn Fn() -> bool| (0..200).any(|_| check() || { std::thread::sleep(std::time::Duration::from_millis(10)); false });
+        assert!(free(&|| !held(&path)));
+        assert!(free(&|| open_alone(&path).is_ok()));
         let _ = fs::remove_dir_all(&folder);
     }
 }
