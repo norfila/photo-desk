@@ -5126,6 +5126,38 @@ fn the_merged_top_row_keeps_a_stretch_to_move_the_window_by() {
     assert!(!app.merged());
 }
 
+/// The row's buttons and its empty stretch are where they are drawn, also
+/// with a question open, and what they take does not reach the app.
+#[cfg(not(windows))]
+#[test]
+fn the_merged_top_row_closes_and_moves_the_window() {
+    let mut app = strip_folder();
+    app.ctx.add_plugin(crate::caption::Frames::default());
+    app.settings.preferences.merge_title_bar = true;
+    frame(&mut app, 1280., 0., vec![]);
+    let asked = |app: &mut PhotoApp, time: f64, events: Vec<Event>| {
+        frame(app, 1280., time, events).viewport_output[&egui::ViewportId::ROOT].commands.clone()
+    };
+    let mouse = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let close = egui::pos2(1280. - 23., 22.);
+    let (from, to) = app.caption_gap.expect("the row's empty stretch");
+    let free = egui::pos2((from + to) / 2., 22.);
+    let pull = |time: f64| (time, vec![Event::PointerMoved(free), mouse(free, true), Event::PointerMoved(free + egui::vec2(9., 0.))]);
+    let (time, events) = pull(1.);
+    assert!(asked(&mut app, time, events).contains(&egui::ViewportCommand::StartDrag));
+    assert!(!app.ctx.input(|input| input.pointer.any_down()), "the desktop has the mouse now");
+    assert!(asked(&mut app, 2., vec![mouse(close, true), mouse(close, false)]).contains(&egui::ViewportCommand::Close));
+    // In the focused view the strip has them, higher up.
+    app.focused = true;
+    asked(&mut app, 3., vec![]);
+    let close = egui::pos2(close.x, 16.);
+    assert!(asked(&mut app, 4., vec![mouse(close, true), mouse(close, false)]).contains(&egui::ViewportCommand::Close));
+    // In fullscreen there is no row, and the corner is the photo's.
+    app.set_window_fullscreen(true);
+    asked(&mut app, 5., vec![]);
+    assert!(!asked(&mut app, 6., vec![mouse(close, true), mouse(close, false)]).contains(&egui::ViewportCommand::Close));
+}
+
 /// A keyword's row in the tree: the lowest place its name is drawn (the
 /// chips above the tree name the photo's keywords too).
 fn tree_name(output: &FullOutput, name: &str) -> Rect {

@@ -3,7 +3,7 @@ mod app;
 #[cfg(windows)]
 mod caption;
 #[cfg(not(windows))]
-#[path = "caption_none.rs"]
+#[path = "caption_own.rs"]
 mod caption;
 mod charts;
 mod chrome;

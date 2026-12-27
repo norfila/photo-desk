@@ -14,6 +14,7 @@
 //! filmstrip and the grid: its list stays as it was opened, whatever the
 //! filter shows by now.
 
+use super::caption_bar::{OWN_FRAME, STRIP};
 use super::*;
 use crate::dialogs::{button, primary};
 use crate::gps::Position;
@@ -254,7 +255,8 @@ impl PhotoApp {
         let mut builder = egui::ViewportBuilder::default()
             .with_title(t("position.window_title"))
             .with_inner_size(self.place.opened_size.unwrap_or(WINDOW))
-            .with_min_inner_size(WINDOW_SMALLEST);
+            .with_min_inner_size(WINDOW_SMALLEST + egui::vec2(0., if OWN_FRAME { STRIP } else { 0. }))
+            .with_decorations(!OWN_FRAME);
         if let Some(at) = self.place.opened_at {
             builder = builder.with_position(at);
         }
@@ -279,6 +281,9 @@ impl PhotoApp {
                 app.end_typing(true);
                 app.escape_from_typing();
                 app.editor_keyboard();
+                if OWN_FRAME {
+                    app.title_strip(ui, t("position.window_title").to_owned());
+                }
                 app.editor_ui(ui);
                 if app.place.ask == Some(place::After::Leave) {
                     app.positions_dialog(&ctx);

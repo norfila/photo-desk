@@ -14,7 +14,7 @@ The guide names keys and places as they are on Windows. What is different elsewh
 | **File → Preferences…**, **Help → About Photo Desk** | both in the menu **Photo Desk**, the first one | the same |
 | **Preferences → System → Set up double-click opening…** | asks once for each kind of photo ([how](#open-photos-by-double-click)) | sets all kinds at once |
 | a second window | not there | not there |
-| **Top row in place of the title bar (trial)** | not there | not there |
+| **Top row in place of the title bar (trial)** | not there | always so, without a setting |
 
 The menus on a Mac follow the window in front: while the location editor is, they select
 its rows, and while a question or the preferences are open, nothing in them can be chosen.
@@ -76,6 +76,8 @@ one switch for what the folder view shows: **Grid**, **Photo**, **Compare**,
 information and, with a photo shown, the zoom number. The window's title bar names
 the photo and its folder. With nothing open, the toolbar leaves out the position, the
 filter and the zoom, and the window offers **Open a folder** and **Choose photos**.
+On Linux there is no title bar: minimize, maximize and close are at the right end of the
+toolbar, and the window is moved by the toolbar's empty stretch.
 
 The zoom number opens **Size and rotation**: zoom in and out, **Fit entire photo**,
 **Fill viewing area**, **Actual pixels (100%)** (the size in use is ticked), and the
@@ -156,7 +158,7 @@ wheel) returns to the whole photo. **F** shows only the photo, fullscreen (Light
 full-screen preview). **F11** makes the window itself fullscreen, as in browsers and
 Explorer, and keeps whatever layout you are in, such as the folder view with its
 filmstrip and panels. **Esc** steps back one level at a time. Double-click the
-window's title bar to maximize it. The window reopens the way you left it, including
+window's title bar (on Linux the toolbar's empty stretch) to maximize it. The window reopens the way you left it, including
 maximized, on the same monitor. A compact floating toolbar sits at the
 top center of the photo. It overlays the image without reserving a full-width strip
 or reducing the canvas. Wider windows add the filename, camera, and available

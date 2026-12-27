@@ -4946,6 +4946,8 @@ impl egui::Plugin for ControlClick {
 fn configure(ctx: &Context, appearance: &str) {
     #[cfg(target_os = "macos")]
     ctx.add_plugin(ControlClick::default());
+    #[cfg(target_os = "linux")]
+    ctx.add_plugin(crate::caption::Frames::default());
     // A mouse wheel notch scrolls lists and the grid as far as Windows'
     // mouse settings say, not egui's shorter step.
     let line = platform::wheel_scroll_lines() * POINTS_PER_WHEEL_LINE;
@@ -6012,7 +6014,8 @@ pub fn run() {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Photo Desk")
         .with_inner_size(size)
-        .with_min_inner_size([960., 640.]);
+        .with_min_inner_size([960., 640.])
+        .with_decorations(!caption_bar::OWN_FRAME);
     // Reopen where the window was, if that place is still on a connected monitor.
     if let Some([x, y]) = settings.window_position {
         let scale = settings.window_scale.clamp(0.5, 4.);
