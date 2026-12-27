@@ -412,7 +412,7 @@ mod tests {
     /// every system.
     #[test]
     fn no_system_shows_the_words_of_another() {
-        let windows_only = ["preferences.windows", "preferences.windows_hint", "preferences.windows_setup", "error.default_apps"];
+        let windows_only = ["error.default_apps"];
         let about_a_field = ["tiff_iptc", "exif_keywords"];
         for source in [ENGLISH, include_str!("../lang/de.toml")] {
             for (system, foreign) in [

@@ -2,7 +2,7 @@
 //! bar, the web, and photos opened from outside. The menu bar has a file of
 //! its own.
 
-use super::unix;
+use super::unix::{self, MadeDefault};
 use crate::lang::t;
 use crate::library::{OTHER_EXTENSIONS, RAW_EXTENSIONS};
 use block2::RcBlock;
@@ -16,7 +16,7 @@ use objc2_app_kit::{
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGError, CGGetDisplaysWithPoint};
 use objc2_foundation::{
-    NSArray, NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNotification, NSNotificationCenter, NSNumber, NSString, NSURL,
+    NSArray, NSBundle, NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNotification, NSNotificationCenter, NSNumber, NSString, NSURL,
     NSURLIsPackageKey, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
 };
 use objc2_uniform_type_identifiers::UTType;
@@ -210,6 +210,55 @@ pub fn open_in_file_manager(folder: &Path) {
     if let Some(url) = NSURL::from_directory_path(folder) {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }
+}
+
+/// The kinds of file the button in the preferences is about: what cameras and
+/// phones save, and the RAW kinds in `raw`. Not everything the app can open,
+/// because macOS asks about each kind by itself.
+fn everyday_kinds(raw: &[String]) -> Vec<Retained<UTType>> {
+    let mut kinds: Vec<Retained<UTType>> = Vec::new();
+    for ending in ["jpg", "heic", "png", "tif"].into_iter().chain(raw.iter().map(String::as_str)) {
+        let kind = UTType::typeWithFilenameExtension(&NSString::from_str(ending));
+        // One without a name of its own stands for an ending nobody declared.
+        if let Some(kind) = kind.filter(|kind| !kind.isDynamic() && !kinds.contains(kind)) {
+            kinds.push(kind);
+        }
+    }
+    kinds
+}
+/// Whether an app in this place will still be there later: not on the disk
+/// image it came on, nor where macOS puts a download that was never moved.
+fn stays(app: &Path) -> bool {
+    app.extension().is_some_and(|ending| ending == "app") && !app.starts_with("/Volumes") && !app.components().any(|part| part.as_os_str() == "AppTranslocation")
+}
+/// Makes the app the one that opens photos on a double-click, and says later
+/// how it went. macOS asks the user about each kind of file.
+pub fn become_default(raw: Vec<String>, report: impl FnOnce(MadeDefault) + Send + 'static) {
+    let work = move || {
+        autoreleasepool(|_| {
+            let app = NSBundle::mainBundle().bundleURL();
+            let Some(place) = app.to_file_path().filter(|place| stays(place)) else {
+                return MadeDefault::WrongPlace;
+            };
+            let workspace = NSWorkspace::sharedWorkspace();
+            let ours = |kind: &UTType| workspace.URLForApplicationToOpenContentType(kind).and_then(|url| url.to_file_path()).is_some_and(|other| other == place);
+            let kinds = everyday_kinds(&raw);
+            for kind in kinds.iter().filter(|kind| !ours(kind)) {
+                let (tx, answered) = mpsc::channel();
+                let done = RcBlock::new(move |_: *mut NSError| {
+                    let _ = tx.send(());
+                });
+                workspace.setDefaultApplicationAtURL_toOpenContentType_completionHandler(&app, kind, Some(&done));
+                // The question stays open for as long as the user likes.
+                let _ = answered.recv();
+            }
+            match kinds.iter().filter(|kind| ours(kind)).count() {
+                0 => MadeDefault::Failed,
+                done => MadeDefault::Kinds(done, kinds.len()),
+            }
+        })
+    };
+    let _ = std::thread::Builder::new().name("default-app".into()).spawn(move || report(work()));
 }
 
 /// Whether the Finder shows this folder as if it were a file: an app, the
@@ -439,6 +488,23 @@ fn extend_delegate(app: &NSApplication) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_default_is_asked_for_everyday_photos_and_the_raw_kinds_at_hand() {
+        let names = |raw: &[&str]| -> Vec<String> {
+            let raw: Vec<String> = raw.iter().map(|ending| (*ending).to_owned()).collect();
+            everyday_kinds(&raw).iter().map(|kind| kind.identifier().to_string()).collect()
+        };
+        assert_eq!(names(&[]), ["public.jpeg", "public.heic", "public.png", "public.tiff"]);
+        assert_eq!(names(&["arw", "nobody-knows-this"])[4..], ["com.sony.arw-raw-image"]);
+        for (app, there_later) in [
+            ("/Applications/Photo Desk.app", true),
+            ("/Volumes/Photo Desk/Photo Desk.app", false),
+            ("/private/var/folders/x/T/AppTranslocation/1/d/Photo Desk.app", false),
+            ("/usr/local/bin", false),
+        ] {
+            assert_eq!(stays(Path::new(app)), there_later, "{app}");
+        }
+    }
     #[test]
     fn files_come_from_the_web() {
         super::super::web_tests::downloads_as_the_map_needs_them(download_within);

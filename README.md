@@ -67,8 +67,8 @@ macOS and Linux come with a later version.
    Apple. Click **Done**, not **Move to Trash**.
 3. Open System Settings → Privacy & Security, scroll down and click **Open Anyway**.
    This is needed once for each version you download.
-4. To open photos by double-click, select a photo in the Finder, choose **File → Get
-   Info**, pick Photo Desk under **Open with** and click **Change All…**.
+4. To open photos by double-click, open a folder with your photos and use **Photo Desk →
+   Preferences… → System → Set up double-click opening…**.
 
 The menus are in the menu bar at the top of the screen; on Windows and Linux they are
 in the window. It was tried on macOS 27 with Apple silicon, but not on an Intel Mac or
@@ -80,6 +80,8 @@ an older macOS.
   processor.
 - Install it from the folder it is in, for example:
   `sudo apt install ./photo-desk-<version>-linux-x64.deb`
+- To open photos by double-click, use **File → Preferences… → System → Set up
+  double-click opening**.
 
 It has not been tried on a Linux desktop yet.
 

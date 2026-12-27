@@ -14,6 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub use super::unix::{start_instance, try_forward};
+use super::unix::MadeDefault;
 
 /// Keeps a new window out of sight until it has drawn, which eframe does by
 /// itself here.
@@ -160,6 +161,27 @@ pub fn open_in_file_manager(folder: &Path) {
         let _ = quietly(&mut Command::new("xdg-open")).arg(folder).status();
     });
 }
+/// The entry the package puts into the menu of apps. It lists the kinds of
+/// file the app opens.
+const ENTRY: &str = "photo-desk.desktop";
+fn kinds_in(entry: &str) -> Vec<&str> {
+    let kinds = entry.lines().find_map(|line| line.strip_prefix("MimeType="));
+    kinds.unwrap_or_default().split(';').filter(|kind| !kind.is_empty()).collect()
+}
+/// Makes the app the one that opens photos on a double-click, and says later
+/// how it went. `_raw` is for a Mac; here all kinds are set at once.
+pub fn become_default(_raw: Vec<String>, report: impl FnOnce(MadeDefault) + Send + 'static) {
+    in_passing(move || {
+        let Ok(entry) = std::fs::read_to_string(Path::new("/usr/share/applications").join(ENTRY)) else {
+            return report(MadeDefault::WrongPlace);
+        };
+        let kinds = kinds_in(&entry);
+        let set = quietly(&mut Command::new("xdg-mime")).args(["default", ENTRY]).args(&kinds).status();
+        let asked = Command::new("xdg-mime").args(["query", "default", "image/jpeg"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        let ours = asked.is_ok_and(|answer| String::from_utf8_lossy(&answer.stdout).trim() == ENTRY);
+        report(if set.is_ok_and(|status| status.success()) && ours { MadeDefault::Kinds(kinds.len(), kinds.len()) } else { MadeDefault::Failed });
+    });
+}
 /// Waits for another program without keeping the window waiting.
 fn in_passing(work: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name("file-manager".into()).spawn(work);
@@ -231,6 +253,11 @@ pub fn point_on_monitor(x: f32, y: f32, _scale: f32) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_kinds_of_photos_come_from_the_menu_entry() {
+        assert_eq!(kinds_in("[Desktop Entry]\nExec=photo-desk %F\nMimeType=image/jpeg;image/x-sony-arw;\nIcon=a"), ["image/jpeg", "image/x-sony-arw"]);
+        assert!(kinds_in("[Desktop Entry]\nExec=photo-desk").is_empty());
+    }
     #[test]
     fn a_file_address_holds_any_name() {
         assert_eq!(file_address(Path::new("/home/a/Größe, 100 %.jpg")), "file:///home/a/Gr%C3%B6%C3%9Fe%2C%20100%20%25.jpg");

@@ -38,6 +38,16 @@ pub fn reason(error: &io::Error) -> String {
     }
 }
 
+/// How making the app the default for photos went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MadeDefault {
+    /// This many of the kinds open in the app now, and so many were meant.
+    Kinds(usize, usize),
+    /// The app is somewhere it cannot be found again later.
+    WrongPlace,
+    Failed,
+}
+
 /// A clock for measurements that every program on the computer reads alike.
 pub fn counter() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos() as i64)

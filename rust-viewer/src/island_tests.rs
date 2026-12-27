@@ -16,6 +16,11 @@ const fn on(windows: &'static str, a_mac: &'static str, linux: &'static str) -> 
     }
 }
 const SHOW_IN_FOLDER: &str = on("Show in Explorer", "Show in Finder", "Show in folder");
+/// The setting that makes the app the default for photos, and its button.
+const OPEN_BY_DOUBLE_CLICK: (&str, &str) = (
+    on("Open from Windows", "Open photos with Photo Desk", "Open photos with Photo Desk"),
+    on("Set up double-click opening…", "Set up double-click opening…", "Set up double-click opening"),
+);
 const TURN_FILTER_OFF: &str = on("Turn filter off · Ctrl+L", "Turn filter off · ⌘L", "Turn filter off · Ctrl+L");
 const EXTERNAL_FOCUSED: &str = on(
     "Show photos opened from Windows in the photo-only view",
@@ -4623,7 +4628,10 @@ fn until(app: &mut PhotoApp, clock: &mut f64, what: &str, done: impl Fn(&PhotoAp
 /// A row of the folder tree by its name: where its arrow is, and its name.
 fn tree_row(output: &FullOutput, name: &str) -> (Pos2, Pos2) {
     let text = find_text(output, name).unwrap_or_else(|| panic!("{name} in the tree"));
-    (egui::pos2(text.left() - 31., text.center().y), text.center())
+    let arrows = [icons::CHEVRON_RIGHT, icons::CHEVRON_DOWN].map(|icon| find_texts(output, &icon.to_string()));
+    let in_row = |arrow: &Rect| arrow.left() > text.left() && arrow.left() < 480. && (arrow.center().y - text.center().y).abs() < 8.;
+    let arrow = arrows.iter().flatten().find(|arrow| in_row(arrow)).map_or(Pos2::ZERO, Rect::center);
+    (arrow, text.center())
 }
 
 /// The tree lists a folder's subfolders when it is opened in the tree, shows
@@ -5335,7 +5343,7 @@ fn preferences_are_grouped_in_sections_and_saved() {
         ("Viewing", &["Photo sizing", "Start photos in fullscreen", EXTERNAL_FOCUSED, "Keep the shown photo in the middle of the filmstrip", "Slideshow interval"]),
         ("Info overlay", &["Position", "Set 1", "Set 2"]),
         ("Keyboard", &["Keyboard shortcuts", "Change…"]),
-        ("System", &["Open from Windows", "Set up double-click opening…", "Export…", "Import…"]),
+        ("System", &[OPEN_BY_DOUBLE_CLICK.0, OPEN_BY_DOUBLE_CLICK.1, "Export…", "Import…"]),
         ("Files", &["Save ratings, flags, keywords and positions in the photo files", "Develop RAW sensor data when zooming past the camera preview"]),
     ];
     let mut time = 0.6;
@@ -5344,8 +5352,8 @@ fn preferences_are_grouped_in_sections_and_saved() {
         click(&mut app, 1280., find_texts(&output, section)[0].center(), time + 0.05);
         let output = frame(&mut app, 1280., time + 0.1, vec![]);
         for setting in settings {
-            // These two exist on Windows only.
-            let elsewhere = setting.contains("title bar") || ["Open from Windows", "Set up double-click opening…"].contains(setting);
+            // This one exists on Windows only.
+            let elsewhere = setting.contains("title bar");
             assert_eq!(find_text(&output, setting).is_some(), cfg!(windows) || !elsewhere, "{setting} under {section}");
         }
         time += 0.2;

@@ -12,7 +12,7 @@ The guide names keys and places as they are on Windows. What is different elsewh
 | Explorer, **Show in Explorer** | the Finder, **Show in Finder** | the file manager, **Show in folder** |
 | the menus **File**, **Edit**, **View**, **Photos** and **Help** in the window | in the menu bar at the top of the screen | in the window |
 | **File → Preferences…**, **Help → About Photo Desk** | both in the menu **Photo Desk**, the first one | the same |
-| **Preferences → System → Set up double-click opening…** | chosen in the Finder ([how](#open-photos-by-double-click)) | chosen in the file manager |
+| **Preferences → System → Set up double-click opening…** | asks once for each kind of photo ([how](#open-photos-by-double-click)) | sets all kinds at once |
 | a second window | not there | not there |
 | **Top row in place of the title bar (trial)** | not there | not there |
 
@@ -117,13 +117,17 @@ script launcher (which briefly shows a terminal window), the viewer points that
 existing registration back at itself the next time it starts, and
 adds the **Open in new Photo Desk window** entry if it is missing.
 
-On a Mac, select a photo in the Finder, choose **File → Get Info**, pick Photo Desk under
-**Open with** and click **Change All…**. That counts for this kind of file, so JPEG, HEIC
-and RAW photos are chosen one after the other. For a single photo, right-click it and
-choose **Open With**.
+On a Mac, open a folder with your photos, then **Photo Desk → Preferences… → System** and
+choose **Set up double-click opening…**. It is about JPEG, HEIC, PNG and TIFF and the RAW
+kinds in the open folder; newer versions of macOS ask once for each kind. Photo Desk has
+to be in the Applications folder. For any other kind, select a photo in the Finder, choose
+**File → Get Info**, pick Photo Desk under **Open with** and click **Change All…**; that is
+also the way back to another app. For a single photo, right-click it and choose **Open
+With**.
 
-On Linux, right-click a photo in the file manager, choose **Open With…** and make Photo
-Desk the default for this kind of file. The system has no name for the RAW files of some
+On Linux, open **File → Preferences… → System** and choose **Set up double-click
+opening**. To go back, right-click a photo in the file manager, choose **Open With…** and
+make another app the default for this kind of file. The system has no name for the RAW files of some
 cameras; open these from inside Photo Desk.
 
 ## Viewing and reviewing photographs
@@ -262,8 +266,8 @@ photo does not jump away while you are culling.
 
 **Ctrl+B** or the button at the left end of the top row shows
 a panel of folders on the left. Add the folder that holds your photos with the folder
-button at the top right of the panel; its subfolders appear under it, and lines link
-each folder to the one it is in. The arrow in front of a folder (or a double-click)
+button at the top right of the panel; its subfolders appear under it, and a thin line
+shows how far each folder reaches. The arrow at the right end of a folder (or a double-click)
 opens and closes it in the tree, a click on its name shows its photos, with those of
 its subfolders while the subfolder switch beside the folder button (the small tree
 icon) is lit (the folders that are shown along are tinted). **Ctrl+click** adds another

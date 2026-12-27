@@ -14,6 +14,12 @@ What changes from one version of Photo Desk to the next. Versions follow
 - The environment variable `PHOTO_DESK_DATA_DIR` names another folder for the
   settings, for instance to try something out.
 
+### Changed
+
+- The folder tree and the keyword tree are calmer: the arrow that opens an entry
+  is at the right edge, one thin line shows each level, and the shown folder and
+  what is in it are one block.
+
 ### Fixed
 
 - Online map tiles are deleted after 30 days, as the map's note says;

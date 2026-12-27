@@ -14,10 +14,10 @@ use crate::persistence::FOLDERS_WIDTH;
 use crate::tree_lines;
 
 const ROW: f32 = 26.;
-const INDENT: f32 = 16.;
-/// The arrow's room at a row's indented left edge; the folder follows it.
-/// One indent on, a subfolder's arrow sits under the folder's icon.
-const ARROW: f32 = 16.;
+/// Where, from a row's indented left edge, the middle of the folder's icon is
+/// and the name begins. A subfolder's line runs under the icon's middle.
+const ICON: f32 = 13.;
+const NAME: f32 = 26.;
 
 /// A folder inside a folder of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,8 +119,6 @@ struct Row {
     depth: usize,
     root: bool,
     arrow: Arrow,
-    /// For each level down to this row: whether its tree line runs on below.
-    more: Vec<bool>,
 }
 enum Act {
     Show(PathBuf),
@@ -374,11 +372,7 @@ impl PhotoApp {
                 (false, _) if parent => Arrow::Closed,
                 (false, _) => Arrow::None,
             };
-            rows.push(Row { path, name, depth, root, arrow, more: Vec::new() });
-        }
-        let depths: Vec<usize> = rows.iter().map(|row| row.depth).collect();
-        for (row, more) in rows.iter_mut().zip(tree_lines::continuing(&depths)) {
-            row.more = more;
+            rows.push(Row { path, name, depth, root, arrow });
         }
         rows
     }
@@ -453,7 +447,11 @@ impl PhotoApp {
                 ui.spacing_mut().item_spacing.y = 0.;
                 area.show_rows(ui, ROW, rows.len(), |ui, range| {
                     for (index, row) in rows.iter().enumerate().take(range.end).skip(range.start) {
-                        self.folder_row(ui, index, row, &mut act);
+                        // The shown folders are one block: rounded only
+                        // where it begins and ends.
+                        let shown = |row: Option<&Row>| row.is_some_and(|row| self.folder_shown(&row.path));
+                        let joined = (index > 0 && shown(rows.get(index - 1)), shown(rows.get(index + 1)));
+                        self.folder_row(ui, index, row, joined, &mut act);
                     }
                 });
             });
@@ -488,7 +486,8 @@ impl PhotoApp {
             None => (),
         }
     }
-    fn folder_row(&self, ui: &mut egui::Ui, index: usize, row: &Row, act: &mut Option<Act>) {
+    /// `joined` says whether the row above and the one below are shown too.
+    fn folder_row(&self, ui: &mut egui::Ui, index: usize, row: &Row, joined: (bool, bool), act: &mut Option<Act>) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::hover());
         // By its place: a folder added to the tree that also lies inside
         // another one added to it has two rows.
@@ -498,28 +497,22 @@ impl PhotoApp {
         // it (or one around it) was left out.
         let shown = self.folder_shown(&row.path);
         let inside = !current && shown;
-        let fill = if current {
-            pal().accent_tint(40)
-        } else if response.hovered() {
-            pal().tint(18)
-        } else if inside {
-            pal().accent_tint(14)
-        } else {
-            Color32::TRANSPARENT
-        };
         let painter = ui.painter();
-        painter.rect_filled(rect.shrink2(egui::vec2(0., 1.)), 6., fill);
-        if response.has_focus() {
-            painter.rect_stroke(rect.shrink2(egui::vec2(0., 1.)), 6., Stroke::new(1.0_f32, pal().accent), egui::StrokeKind::Inside);
+        if shown {
+            let round = |joined: bool| if joined { 0 } else { 6 };
+            let (top, bottom) = (round(joined.0), round(joined.1));
+            let corners = egui::CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
+            painter.rect_filled(rect, corners, pal().accent_tint(if inside { 14 } else { 40 }));
         }
-        let left = rect.left() + 2. + row.depth as f32 * INDENT;
-        let arrow = Rect::from_min_size(egui::pos2(left, rect.top()), egui::vec2(ARROW, ROW));
-        // The line ends a little before the arrow (so the two do not read
-        // as one arrow), or at the folder where there is none.
-        // The line ends just before the folder.
-        let reach = arrow.right() + 1.;
-        let geometry = tree_lines::Geometry { left: rect.left() + 2., indent: INDENT, arrow: ARROW / 2. };
-        tree_lines::paint(painter, rect, &geometry, &row.more, row.arrow != Arrow::None, reach, tree_lines::stroke());
+        if response.hovered() && !current {
+            painter.rect_filled(rect, 6., pal().tint(18));
+        }
+        if response.has_focus() {
+            painter.rect_stroke(rect, 6., Stroke::new(1.0_f32, pal().accent), egui::StrokeKind::Inside);
+        }
+        let left = rect.left() + row.depth as f32 * tree_lines::INDENT;
+        let arrow = tree_lines::arrow(rect);
+        tree_lines::paint(painter, rect, rect.left() + ICON, row.depth);
         let soft = if row.arrow == Arrow::Failed { pal().disabled } else { pal().muted };
         match row.arrow {
             Arrow::Closed => icons::paint(painter, arrow.center(), icons::CHEVRON_RIGHT, 12., soft),
@@ -536,16 +529,22 @@ impl PhotoApp {
         } else {
             pal().text
         };
-        icons::paint(painter, egui::pos2(arrow.right() + 9.5, rect.center().y), icons::FOLDER, 15., if current { pal().accent } else { soft });
-        let text = arrow.right() + 21.;
+        let folder = egui::pos2(left + ICON, rect.center().y);
+        let tone = if current { pal().accent } else { soft };
+        if row.arrow == Arrow::Open {
+            icons::paint_open_folder(painter, folder, 16., tone);
+        } else {
+            icons::paint(painter, folder, icons::FOLDER, 16., tone);
+        }
+        let text = left + NAME;
         let mut job = egui::text::LayoutJob::simple_singleline(row.name.clone(), FontId::proportional(12.5), color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - text - 6.).max(20.));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((if row.arrow == Arrow::None { rect.right() - 6. } else { arrow.left() } - text).max(20.));
         let galley = painter.layout_job(job);
         painter.galley(egui::pos2(text, rect.center().y - galley.size().y / 2.), galley, color);
 
         // The arrow opens and closes the folder in the tree, as a
         // double-click anywhere on the row does; a click shows its photos.
-        let on_arrow = row.arrow != Arrow::None && response.interact_pointer_pos().is_some_and(|pointer| arrow.expand2(egui::vec2(3., 0.)).contains(pointer));
+        let on_arrow = row.arrow != Arrow::None && response.interact_pointer_pos().is_some_and(|pointer| arrow.contains(pointer));
         if response.double_clicked() && row.arrow != Arrow::None && !on_arrow {
             *act = Some(Act::Toggle(row.path.clone()));
         } else if response.clicked() {

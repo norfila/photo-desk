@@ -27,6 +27,8 @@ mod curl;
 mod web_tests;
 
 #[cfg(not(windows))]
+pub use unix::MadeDefault;
+#[cfg(not(windows))]
 pub use files::{can_leave, copy_file, discard, move_file, replace, save, sync};
 #[cfg(all(target_os = "macos", test))]
 pub use menu_bar::choose_in_menu;

@@ -14,8 +14,7 @@ pub enum Action {
     ExportSettings,
     /// Read them from a file exported on another computer.
     ImportSettings,
-    /// Windows only: elsewhere the system's own settings do it.
-    #[cfg(windows)]
+    /// Make the app the one that opens photos on a double-click.
     SetupDefaults,
     EditShortcuts,
     OpenLicenses,
@@ -227,7 +226,6 @@ impl Dialogs {
                 });
             }
             Section::System => {
-                #[cfg(windows)]
                 setting_row(ui, t("preferences.windows"), Some(t("preferences.windows_hint")), CONTROL, |ui| {
                     if ui.add(button(t("preferences.windows_setup"))).clicked() {
                         actions.push(Action::SetupDefaults);

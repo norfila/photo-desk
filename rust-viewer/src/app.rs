@@ -270,6 +270,9 @@ pub struct PhotoApp {
     selection: Selection,
     /// What the open filmstrip right-click menu acts on.
     menu_targets: Vec<PathBuf>,
+    /// Waits for the system to make the app the default for photos.
+    #[cfg(not(windows))]
+    becoming_default: Option<Receiver<platform::MadeDefault>>,
     transfer_tx: Sender<TransferResult>,
     transfer_rx: Receiver<TransferResult>,
     /// A copy or move is running in the background; for a move, the photos
@@ -454,6 +457,8 @@ impl PhotoApp {
             map: map::MapUi::default(),
             selection: Selection::default(),
             menu_targets: Vec::new(),
+            #[cfg(not(windows))]
+            becoming_default: None,
             transfer_tx,
             transfer_rx,
             transferring: None,
@@ -1193,6 +1198,15 @@ impl PhotoApp {
                 self.movie_due =
                     Instant::now() + Duration::from_millis(frame.delay_ms.max(10) as u64);
             }
+        }
+        #[cfg(not(windows))]
+        match self.becoming_default.as_ref().map(Receiver::try_recv) {
+            Some(Ok(made)) => {
+                self.becoming_default = None;
+                self.became_default(made);
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.becoming_default = None,
+            _ => (),
         }
         while let Ok((mode, destination, report)) = self.transfer_rx.try_recv() {
             self.transferring = None;
@@ -3827,8 +3841,36 @@ impl PhotoApp {
                     }
                     Err(e) => self.notice(e),
                 },
+                #[cfg(not(windows))]
+                Action::SetupDefaults => self.become_default(),
             }
         }
+    }
+    /// Asks the system to open photos in this app. The answer can take as long
+    /// as the user takes to give theirs; until then a second click does nothing.
+    #[cfg(not(windows))]
+    fn become_default(&mut self) {
+        if self.becoming_default.is_some() {
+            return;
+        }
+        let raw: BTreeSet<String> = self.paths.iter().filter(|path| library::is_raw(path)).map(|path| library::extension(path)).collect();
+        let (tx, rx) = mpsc::channel();
+        self.becoming_default = Some(rx);
+        let ctx = self.ctx.clone();
+        platform::become_default(raw.into_iter().collect(), move |made| {
+            let _ = tx.send(made);
+            ctx.request_repaint();
+        });
+    }
+    #[cfg(not(windows))]
+    fn became_default(&mut self, made: platform::MadeDefault) {
+        use platform::MadeDefault;
+        self.notice(match made {
+            MadeDefault::Kinds(done, meant) if done == meant => t("notice.default_app").to_owned(),
+            MadeDefault::Kinds(done, meant) => tf("notice.default_app_some", &[("done", &lang::count(done)), ("all", &lang::count(meant))]),
+            MadeDefault::WrongPlace => t("error.default_app_place").to_owned(),
+            MadeDefault::Failed => t("error.default_app").to_owned(),
+        });
     }
     /// Maximize the starting window if it was maximized last time, and show it
     /// once it has drawn at its final size.
