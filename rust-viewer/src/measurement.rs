@@ -2,7 +2,7 @@
 //! confirms a rendered framebuffer. The time is taken in the frame after the
 //! screenshot arrived, so it also includes an extra event-loop/readback delay,
 //! and it does not measure the physical monitor's presentation latency.
-use crate::{loading::Stage, types::Decoded};
+use crate::{loading::Stage, platform::{self, counter}, types::Decoded};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{
@@ -11,19 +11,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn QueryPerformanceCounter(value: *mut i64) -> i32;
-    fn QueryPerformanceFrequency(value: *mut i64) -> i32;
-}
-
-fn counter() -> i64 {
-    let mut value = 0;
-    unsafe {
-        QueryPerformanceCounter(&mut value);
-    }
-    value
-}
 
 #[derive(Clone)]
 struct Snapshot {
@@ -60,14 +47,10 @@ pub struct Measurement {
 
 impl Measurement {
     pub fn new(output: PathBuf) -> Self {
-        let mut frequency = 0;
-        unsafe {
-            QueryPerformanceFrequency(&mut frequency);
-        }
         Self {
             output,
             started: Instant::now(),
-            frequency,
+            frequency: platform::counter_frequency(),
             first_frame: None,
             first_image: None,
             refined: None,
@@ -124,6 +107,7 @@ impl Measurement {
     fn finish(&mut self, ctx: &egui::Context, error: Option<&str>) {
         let first = self.first_image.as_ref();
         let refined = self.refined.as_ref();
+        let clock = if cfg!(windows) { "Windows QPC" } else { "System clock" };
         let record = serde_json::json!({
             "ok": error.is_none() && self.frequency > 0,
             "error": error,
@@ -137,7 +121,7 @@ impl Measurement {
             "display_size": refined.or(first).map(|(_, snapshot)| snapshot.display_size),
             "format": refined.or(first).map(|(_, snapshot)| &snapshot.format),
             "decode_ms": refined.or(first).map(|(_, snapshot)| snapshot.decode_ms),
-            "method": "Windows QPC; eframe framebuffer screenshot-completion event; includes readback/event-loop delay"
+            "method": format!("{clock}; eframe framebuffer screenshot-completion event; includes readback/event-loop delay")
         });
         if let Some(parent) = self.output.parent() {
             let _ = std::fs::create_dir_all(parent);

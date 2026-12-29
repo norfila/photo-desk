@@ -98,6 +98,18 @@ pub fn paint(painter: &egui::Painter, center: Pos2, icon: char, size: f32, color
     painter.galley(center - middle, galley, color);
 }
 
+/// An open folder, in the shape and line of the font's `FOLDER`. It is drawn
+/// here because the font does not hold it.
+pub fn paint_open_folder(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let scale = size / 24.;
+    let at = |&(x, y): &(f32, f32)| center + egui::vec2(x - 12., y - 12.) * scale;
+    let stroke = egui::Stroke::new(2. * scale, color);
+    let back = [(19., 8.5), (19., 8.), (18.4, 6.6), (17., 6.), (10., 6.), (7., 3.), (4.9, 3.), (3.6, 3.6), (3., 5.), (3., 16.5), (3.6, 18.4), (5., 19.)];
+    let front = [(5., 19.), (7.8, 11.6), (8.7, 11.), (21., 11.), (21.8, 11.4), (22., 12.2), (21., 17.4), (20.3, 18.6), (19., 19.)];
+    painter.add(egui::Shape::line(back.iter().map(at).collect(), stroke));
+    painter.add(egui::Shape::closed_line(front.iter().map(at).collect(), stroke));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

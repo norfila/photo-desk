@@ -6,6 +6,7 @@
 //! then deletes, keeping the file's modified date, as Explorer does.
 
 use crate::library::path_key;
+use crate::platform::{can_leave, copy_file, discard, move_file};
 use crate::review_xmp::{self, Storage};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -52,7 +53,9 @@ pub fn run(mode: Mode, photos: &[PathBuf], destination: &Path) -> Report {
             .then(|| review_xmp::sidecar_path(photo))
             .filter(|s| !carried.contains(s) && s.is_file());
         let sidecar_target = sidecar.as_ref().and_then(|s| s.file_name()).map(|n| destination.join(n));
-        if target.exists() || sidecar_target.as_ref().is_some_and(|t| t.exists()) {
+        // A sidecar there may have its ending in the other letters.
+        let taken = |t: &PathBuf| t.exists() || (cfg!(not(windows)) && review_xmp::sidecar_path(&target).exists());
+        if target.exists() || sidecar_target.as_ref().is_some_and(taken) {
             report.skipped.push(photo.clone());
             continue;
         }
@@ -62,6 +65,11 @@ pub fn run(mode: Mode, photos: &[PathBuf], destination: &Path) -> Report {
             && sidecar
                 .as_ref()
                 .is_some_and(|s| siblings.shares_sidecar(photo, s, &moving));
+        // Found out before the photo is gone.
+        if mode == Mode::Move && !shared && sidecar.as_ref().is_some_and(|sidecar| !can_leave(sidecar)) {
+            report.failed.push((photo.clone(), crate::lang::t("transfer.original_kept").into()));
+            continue;
+        }
         let result = transfer_one(mode, photo, &target).and_then(|()| {
             let (Some(sidecar), Some(sidecar_target)) = (&sidecar, &sidecar_target) else {
                 return Ok(());
@@ -70,7 +78,7 @@ pub fn run(mode: Mode, photos: &[PathBuf], destination: &Path) -> Report {
             transfer_one(carry, sidecar, sidecar_target).map_err(|error| {
                 // Without its sidecar the photo would lose its rating: undo.
                 let _ = match mode {
-                    Mode::Copy => std::fs::remove_file(&target),
+                    Mode::Copy => discard(&target),
                     Mode::Move => transfer_one(Mode::Move, &target, photo),
                 };
                 error
@@ -84,7 +92,7 @@ pub fn run(mode: Mode, photos: &[PathBuf], destination: &Path) -> Report {
                 report.done.push((photo.clone(), target));
             }
             Err(error) if is_exists(&error) => report.skipped.push(photo.clone()),
-            Err(error) => report.failed.push((photo.clone(), error.to_string())),
+            Err(error) => report.failed.push((photo.clone(), crate::platform::reason(&error))),
         }
     }
     report
@@ -107,7 +115,7 @@ fn transfer_one(mode: Mode, from: &Path, to: &Path) -> io::Result<()> {
             Ok(()) if mode == Mode::Move && from.exists() => {
                 // Across drives Windows copies, then deletes; a file it could
                 // not delete is still there. Keep one copy only.
-                let _ = std::fs::remove_file(to);
+                let _ = discard(to);
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, crate::lang::t("transfer.original_kept")));
             }
             other => return other,
@@ -117,56 +125,11 @@ fn transfer_one(mode: Mode, from: &Path, to: &Path) -> io::Result<()> {
 
 fn is_exists(error: &io::Error) -> bool {
     // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS
-    error.kind() == io::ErrorKind::AlreadyExists || matches!(error.raw_os_error(), Some(80 | 183))
+    error.kind() == io::ErrorKind::AlreadyExists || (cfg!(windows) && matches!(error.raw_os_error(), Some(80 | 183)))
 }
 fn is_busy(error: &io::Error) -> bool {
     // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
-    matches!(error.raw_os_error(), Some(32 | 33))
-}
-
-#[cfg(windows)]
-fn wide(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
-}
-#[cfg(windows)]
-fn win32(result: windows::core::Result<()>) -> io::Result<()> {
-    result.map_err(|error| match error.code().0 as u32 {
-        // HRESULT_FROM_WIN32: the Win32 code is the low word.
-        code if code & 0xFFFF_0000 == 0x8007_0000 => io::Error::from_raw_os_error((code & 0xFFFF) as i32),
-        _ => io::Error::other(error.message()),
-    })
-}
-/// `std::fs::copy` would replace an existing file; this fails instead, and
-/// keeps the file's modified date and attributes.
-#[cfg(windows)]
-fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
-    use windows::Win32::Storage::FileSystem::CopyFileW;
-    use windows::core::PCWSTR;
-    let (from, to) = (wide(from), wide(to));
-    win32(unsafe { CopyFileW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), windows::Win32::Foundation::BOOL(1)) })
-}
-/// `std::fs::rename` would replace an existing file and cannot cross drives.
-#[cfg(windows)]
-fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    use windows::Win32::Storage::FileSystem::{MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH, MoveFileExW};
-    use windows::core::PCWSTR;
-    let (from, to) = (wide(from), wide(to));
-    win32(unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH) })
-}
-#[cfg(not(windows))]
-fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
-    if to.exists() {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    std::fs::copy(from, to).map(|_| ())
-}
-#[cfg(not(windows))]
-fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    if to.exists() {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    std::fs::rename(from, to)
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
 }
 
 /// The photos beside each source photo that use a sidecar, read once per folder.
@@ -243,6 +206,27 @@ mod tests {
         assert!(!from.join("a.cr2").exists() && !from.join("a.xmp").exists());
         assert_eq!(read(&to.join("c.jpg")), "old c", "an existing file is never replaced");
         assert_eq!(read(&from.join("c.jpg")), "new c", "and the skipped photo stays");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Some programs write a sidecar's ending in capitals. It goes along as it
+    /// is, and meets the one at the destination whatever its letters are.
+    #[test]
+    fn a_sidecar_in_capitals_goes_along() {
+        let root = folder("capitals");
+        let (from, to) = (root.join("from"), root.join("to"));
+        write(&from.join("a.cr2"), "raw a");
+        write(&from.join("a.XMP"), "rating a");
+        write(&from.join("b.cr2"), "raw b");
+        write(&from.join("b.XMP"), "rating b");
+        write(&to.join("b.xmp"), "another rating");
+        let report = run(Mode::Move, &[from.join("a.cr2"), from.join("b.cr2")], &to);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.done, vec![(from.join("a.cr2"), to.join("a.cr2"))]);
+        assert_eq!(report.skipped, vec![from.join("b.cr2")]);
+        assert_eq!(read(&to.join("a.XMP")), "rating a");
+        assert!(!from.join("a.XMP").exists());
+        assert_eq!((read(&from.join("b.XMP")), read(&to.join("b.xmp"))), ("rating b".into(), "another rating".into()));
         std::fs::remove_dir_all(root).unwrap();
     }
 

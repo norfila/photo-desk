@@ -252,7 +252,7 @@ impl PhotoApp {
             ui.set_min_width(250.);
             let targets = self.menu_targets.clone();
             let clicked = targets.iter().find(|photo| self.current.as_ref() == Some(*photo)).or(targets.first()).cloned();
-            match self.photo_entries(ui, clicked.as_deref(), &targets) {
+            match self.photo_entries(&mut menus::Menu::Drawn(ui), clicked.as_deref(), &targets) {
                 Some(menus::PhotoAsk::Command(command)) => events.command = Some(command),
                 Some(menus::PhotoAsk::Rate(stars)) => events.review = Some(Review::Rate(stars)),
                 Some(menus::PhotoAsk::Flag(flag)) => events.review = Some(Review::Flag(flag)),
@@ -313,7 +313,7 @@ impl PhotoApp {
         }
         if events.reveal {
             if let Some(path) = self.menu_targets.first() {
-                reveal_in_explorer(path);
+                platform::show_in_folder(path);
             }
         }
     }

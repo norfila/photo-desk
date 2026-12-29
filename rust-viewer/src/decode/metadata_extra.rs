@@ -374,14 +374,14 @@ mod tests {
     #[test]fn fields_after_an_element_closed_in_its_own_tag_keep_their_names(){
         // As Lightroom writes a sidecar, with the position this program adds
         // in a description of its own at the end.
-        let mut metadata=Metadata::new();parse_xmp(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#" xmp:Rating="4"><exif:Flash exif:Fired="False" exif:RedEyeMode="False"/><xmpMM:History><rdf:Seq><rdf:li stEvt:action="saved" stEvt:changed="/metadata"/></rdf:Seq></xmpMM:History><dc:subject><rdf:Bag><rdf:li>beach</rdf:li></rdf:Bag></dc:subject></rdf:Description><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="4,17.422464S" exif:GPSLongitude="55,42.119286E"/></rdf:RDF></x:xmpmeta>"#,&mut metadata);
+        let mut metadata=Metadata::new();parse_xmp(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#" xmp:Rating="4"><exif:Flash exif:Fired="False" exif:RedEyeMode="False"/><xmpMM:History><rdf:Seq><rdf:li stEvt:action="saved" stEvt:changed="/metadata"/></rdf:Seq></xmpMM:History><dc:subject><rdf:Bag><rdf:li>beach</rdf:li></rdf:Bag></dc:subject></rdf:Description><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="10,30.000000S" exif:GPSLongitude="20,15.000000E"/></rdf:RDF></x:xmpmeta>"#,&mut metadata);
         assert_eq!(metadata.get("XMP/exif:Flash/@exif:RedEyeMode").map(String::as_str),Some("False"));
         assert_eq!(metadata.get("XMP/xmpMM:History/rdf:li[1]/@stEvt:action").map(String::as_str),Some("saved"));
         assert_eq!(metadata.get("XMP/dc:subject/rdf:li[1]").map(String::as_str),Some("beach"));
-        assert_eq!(metadata.get("XMP/exif:GPSLatitude").map(String::as_str),Some("4,17.422464S"));
-        assert_eq!(metadata.get("XMP/exif:GPSLongitude").map(String::as_str),Some("55,42.119286E"));
+        assert_eq!(metadata.get("XMP/exif:GPSLatitude").map(String::as_str),Some("10,30.000000S"));
+        assert_eq!(metadata.get("XMP/exif:GPSLongitude").map(String::as_str),Some("20,15.000000E"));
         summarize_embedded(&mut metadata);
-        assert_eq!(metadata.get("latitude").map(String::as_str),Some("4.290374° S"));
+        assert_eq!(metadata.get("latitude").map(String::as_str),Some("10.500000° S"));
         assert_eq!(metadata.get("keywords").map(String::as_str),Some("beach"));
     }
     #[test]fn byte_counts_are_grouped(){assert_eq!(grouped(0),"0");assert_eq!(grouped(999),"999");assert_eq!(grouped(1_000),"1,000");assert_eq!(grouped(12_345_678),"12,345,678");}

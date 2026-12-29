@@ -1,5 +1,9 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod app;
+#[cfg(windows)]
+mod caption;
+#[cfg(not(windows))]
+#[path = "caption_own.rs"]
 mod caption;
 mod charts;
 mod chrome;

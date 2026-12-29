@@ -267,9 +267,15 @@ impl Kept {
         }
     }
 }
+/// Photos no thumbnail could be made of, with what their files were like.
+/// A view asks for what it lacks at each drawing, and each answer asks for
+/// a drawing: without this, one damaged photo in view would never let the
+/// window rest.
+type Failed = Arc<Mutex<HashMap<PathBuf, Signature>>>;
 pub struct Loader {
     queues: Vec<Arc<Queue>>,
     thumbs: Arc<Mutex<Cache>>,
+    failed: Failed,
     kept: Kept,
     previews: Arc<Mutex<Cache>>,
     display_edge: Arc<AtomicU32>,
@@ -285,6 +291,7 @@ impl Loader {
         // at screen size (a 2880 × 1920 preview is about 22 MB).
         let previews = Arc::new(Mutex::new(Cache::new(320 * 1024 * 1024)));
         let display_edge = Arc::new(AtomicU32::new(DEFAULT_DISPLAY_EDGE));
+        let failed = Failed::default();
         let (writer, written) = mpsc::channel::<ThumbWrite>();
         let waiting = Arc::new(AtomicUsize::new(0));
         let left = waiting.clone();
@@ -313,9 +320,10 @@ impl Loader {
             let p = previews.clone();
             let edge = display_edge.clone();
             let k = kept.clone();
+            let f = failed.clone();
             thread::Builder::new()
                 .name(format!("photo-decode-{lane}"))
-                .spawn(move || worker(queue, tx, context, t, p, edge, k))
+                .spawn(move || worker(queue, tx, context, t, p, edge, k, f))
                 .expect("image worker");
         }
         // Lane 6: the grid's thumbnails, shared by several workers.
@@ -323,15 +331,16 @@ impl Loader {
         queues.push(grid.clone());
         for number in 0..GRID_WORKERS {
             let (queue, tx, context) = (grid.clone(), sender.clone(), ctx.clone());
-            let (t, p, edge, k) = (thumbs.clone(), previews.clone(), display_edge.clone(), kept.clone());
+            let (t, p, edge, k, f) = (thumbs.clone(), previews.clone(), display_edge.clone(), kept.clone(), failed.clone());
             thread::Builder::new()
                 .name(format!("photo-decode-grid-{number}"))
-                .spawn(move || worker(queue, tx, context, t, p, edge, k))
+                .spawn(move || worker(queue, tx, context, t, p, edge, k, f))
                 .expect("image worker");
         }
         Self {
             queues,
             thumbs,
+            failed,
             kept,
             previews,
             display_edge,
@@ -460,10 +469,18 @@ impl Loader {
             quick: false,
         }]);
     }
+    /// A folder is opened or read again: a photo that could not be read may
+    /// be there now. It may have been on a drive that was out of reach, which
+    /// changes neither its date nor its size.
+    pub fn try_failed_again(&self) {
+        self.failed.lock().unwrap().clear();
+    }
     /// A filmstrip thumbnail; `quick`: nothing is shown for it yet, so the
-    /// embedded picture is wanted first.
+    /// embedded picture is wanted first. One that could not be made is tried
+    /// again once the file is another one, or see `try_failed_again`.
     pub fn request_thumbnail(&self, path: &Path, quick: bool) {
-        if self.thumbnail(path).is_none() {
+        let failed = |path: &Path| self.failed.lock().unwrap().get(path).is_some_and(|before| *before == signature(path));
+        if self.thumbnail(path).is_none() && !failed(path) {
             let job = |quick| Job { path: path.into(), token: 0, stage: Stage::Thumbnail, quick };
             if quick && decode::quick::worth_trying(path) {
                 self.queues[3].append(job(true));
@@ -519,6 +536,7 @@ fn worker(
     previews: Arc<Mutex<Cache>>,
     display_edge: Arc<AtomicU32>,
     kept: Kept,
+    failed: Failed,
 ) {
     while let Some(job) = queue.pop() {
         if job.quick {
@@ -566,6 +584,8 @@ fn worker(
         // Taken before decoding: a photo changed meanwhile is not kept with
         // its newer stamp.
         let made = (job.stage == Stage::Thumbnail && cached.is_none()).then(|| kept.key(&job.path)).flatten();
+        // The Windows version draws all the time and tries again each time.
+        let before = (!cfg!(windows) && job.stage == Stage::Thumbnail && cached.is_none()).then(|| signature(&job.path));
         let result = cached.map(Ok).unwrap_or_else(|| {
             decode::decode(
                 &job.path,
@@ -581,6 +601,13 @@ fn worker(
         queue.done(&job);
         if queue.closed.load(Ordering::Relaxed) {
             break;
+        }
+        if let Some(before) = before {
+            let mut failed = failed.lock().unwrap();
+            match &result {
+                Ok(_) => failed.remove(&job.path),
+                Err(_) => failed.insert(job.path.clone(), before),
+            };
         }
         if let Ok(data) = &result {
             if let Some(made) = made {
@@ -739,5 +766,33 @@ mod tests {
         }]);
         q.close();
         assert!(q.pop().is_none());
+    }
+
+    /// A view asks at each drawing for the thumbnails it lacks, and each
+    /// answer asks for a drawing. For a damaged photo that ends after one
+    /// attempt, until its file has changed or its folder is read again.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_damaged_photo_is_tried_once_until_its_file_changes() {
+        let folder = std::env::temp_dir().join(format!("photo-desk-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let photo = folder.join("damaged.jpg");
+        std::fs::write(&photo, b"no picture").unwrap();
+        let loader = Loader::new(egui::Context::default());
+        let patience = std::time::Duration::from_secs(10);
+        let nothing = std::time::Duration::from_millis(200);
+        loader.request_thumbnail(&photo, false);
+        assert!(loader.receiver.recv_timeout(patience).unwrap().result.is_err());
+        loader.request_thumbnail(&photo, false);
+        assert!(loader.receiver.recv_timeout(nothing).is_err(), "not again");
+        loader.try_failed_again();
+        loader.request_thumbnail(&photo, false);
+        assert!(loader.receiver.recv_timeout(patience).unwrap().result.is_err(), "its folder is read again");
+        loader.request_thumbnail(&photo, false);
+        assert!(loader.receiver.recv_timeout(nothing).is_err(), "and not again");
+        image::RgbImage::new(8, 6).save(&photo).unwrap();
+        loader.request_thumbnail(&photo, false);
+        assert!(loader.receiver.recv_timeout(patience).unwrap().result.is_ok(), "now it is one");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

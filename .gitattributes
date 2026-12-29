@@ -7,5 +7,6 @@
 *.dll binary
 *.bin binary
 *.ico binary
+*.icns binary
 *.png binary
 *.ttf binary

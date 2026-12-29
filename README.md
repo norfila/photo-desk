@@ -1,8 +1,8 @@
 # Photo Desk
 
-A native Windows photo viewer written in Rust, for browsing a shoot quickly and
-culling it the way Lightroom Classic does. Ratings and flags are saved with the
-photos as Lightroom saves them; image data is never changed.
+A native photo viewer for Windows, macOS and Linux, written in Rust, for browsing
+a shoot quickly and culling it the way Lightroom Classic does. Ratings and flags are
+saved with the photos as Lightroom saves them; image data is never changed.
 
 ![Folder tree, a photo with its information panel, and the filmstrip with keywords and ratings](docs/screenshots/main.png)
 
@@ -41,54 +41,110 @@ The screenshots show made-up example pictures.
 
 How everything works in detail: [docs/USER-GUIDE.md](docs/USER-GUIDE.md)
 
-Besides the usual formats, the viewer reads HEIC/HEIF, JPEG 2000, PSD composites,
-PCX, QOI and anything a Windows imaging codec provides. AVIF needs a Windows AV1
-codec.
+Besides the usual formats, the viewer reads HEIC/HEIF, AVIF, JPEG 2000, PSD
+composites, PCX and QOI, and on Windows anything an imaging codec provides. AVIF
+needs an AV1 codec there.
 
 ## Install
 
-Download `photo-desk-<version>-windows-x64.zip` from the
-[latest release](https://github.com/norfila/photo-desk/releases/latest), extract it
-completely and open **Photo Desk\Photo Desk.exe**. Keep the executable, the `codecs`
-and `licenses` folders and the runtime DLLs together when you move it. You can also
-build it from source (below).
+From the [latest release](https://github.com/norfila/photo-desk/releases/latest).
+There is no automatic updater.
 
-Runs on 64-bit Windows 10 and 11. The build is unsigned, so Windows may warn the
-first time, and it has no automatic updater. To open photos by double-click in
-Explorer, use **File → Preferences… → System → Set up double-click opening…**.
+**Windows** (10 and 11, 64-bit):
+
+1. Download one of the two. They hold the same app and use the same settings.
+   - **Installer**, `photo-desk-<version>-windows-x64-setup.exe`: run it. It installs
+     for your user account only and needs no administrator. A newer version goes over
+     the old one; remove the app in Windows' settings under Apps.
+   - **Portable**, `photo-desk-<version>-windows-x64-portable.zip`: extract it completely
+     and open **Photo Desk\Photo Desk.exe**. Keep the executable, the `codecs` and
+     `licenses` folders and the runtime DLLs together when you move it. The settings are
+     in your user profile, not in this folder.
+2. The files are unsigned, so Windows may warn the first time: choose **More info**, then
+   **Run anyway**.
+3. To open photos by double-click in Explorer, use **File → Preferences… → System →
+   Set up double-click opening…**.
+
+**macOS** (13 or newer, Apple silicon and Intel):
+
+1. Open the `.dmg` and drag Photo Desk into the Applications folder.
+2. Start it. macOS blocks the first start, because the app is not registered with
+   Apple. Click **Done**, not **Move to Trash**.
+3. Open System Settings → Privacy & Security, scroll down and click **Open Anyway**.
+   This is needed once for each version you download.
+4. To open photos by double-click, open a folder with your photos and use **Photo Desk →
+   Preferences… → System → Set up double-click opening…**.
+
+The menus are in the menu bar at the top of the screen; on Windows and Linux they are
+in the window. It was tried on macOS 27 with Apple silicon, but not on an Intel Mac or
+an older macOS.
+
+**Linux** (Ubuntu 24.04, Debian 13 or newer):
+
+- `-linux-x64.deb` is for most computers, `-linux-arm64.deb` for those with an ARM
+  processor.
+- Install it from the folder it is in, for example:
+  `sudo apt install ./photo-desk-<version>-linux-x64.deb`
+- To open photos by double-click, use **File → Preferences… → System → Set up
+  double-click opening**.
+
+It was tried on Ubuntu 24.04 with an ARM processor, in a virtual machine.
 
 ## Build from source
 
-Requirements: 64-bit Windows 10/11, Rust stable with the Microsoft (MSVC) toolchain
+Every system builds its own download. Dependency versions are pinned in
+`rust-viewer/Cargo.lock`. More details are in the
+[Rust build notes](rust-viewer/README.md).
+
+**Windows**: 64-bit Windows 10/11, Rust stable with the Microsoft (MSVC) toolchain
 and its C++ build tools, and a Windows resource compiler (`rc.exe` or Zig).
-Dependency versions are pinned in `rust-viewer\Cargo.lock`.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1 -Test -Package
 ```
 
-The build is offline by default and uses the local Cargo cache; add `-Online` for the
-first dependency download on a new machine. It stages the portable folder in
-`dist\Photo Desk` and, with `-Package`, creates `dist\photo-desk-<version>-windows-x64.zip`.
-`build.cmd` builds and packages from a development terminal.
+It stages the portable folder in `dist\Photo Desk` and, with `-Package`, creates
+`dist\photo-desk-<version>-windows-x64-portable.zip` and, if
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) is there, the installer beside it.
+`build.cmd` builds and packages from a development terminal. The native codec DLLs (LibRaw, libheif) and their license texts
+come from `rust-viewer\assets\codecs`.
 
-The native codec DLLs (LibRaw, libheif) and their license texts come from
-`rust-viewer\assets\codecs`. More
-build details, including a plain `cargo build`, are in the
-[Rust build notes](rust-viewer/README.md).
+**macOS and Linux**: Rust stable, Python 3 and a C++ compiler (Xcode's command line
+tools on a Mac; `build-essential`, `zlib1g-dev` and `curl` on Ubuntu and Debian). A Mac
+needs Rust for both kinds of processor:
+`rustup target add aarch64-apple-darwin x86_64-apple-darwin`.
+
+```sh
+python3 scripts/package.py
+```
+
+It creates `dist/photo-desk-<version>-macos-universal.dmg` on a Mac and
+`dist/photo-desk-<version>-linux-x64.deb` or `-arm64.deb` on Linux. The first time it
+downloads the source code of LibRaw and libjpeg-turbo and builds them.
+
+Cargo works offline by default and uses the packages that are there. For the first
+build on a new computer add `-Online` on Windows, `--online` on macOS and Linux.
 
 ## Settings and data
 
-- Preferences and filter presets: `%LOCALAPPDATA%\Photo Desk\settings.json`
-- Review index for fast filtering: `%LOCALAPPDATA%\Photo Desk\reviews.json`
-- What was read from the photos (details, keywords, the ratings and flags in the files) and their
-  thumbnails, per photo folder, so a folder seen before is ready at once:
-  `%LOCALAPPDATA%\Photo Desk\store`, at most 1 GB. It is safe to delete; both are then made again.
-- Keyword lists for the tree and the type-ahead: `%LOCALAPPDATA%\Photo Desk\keywords.json`
-- Map tiles, when street or satellite view is on: `%LOCALAPPDATA%\Photo Desk\map-tiles`
+Photo Desk keeps its files in one folder:
 
-Photo Desk was called Photo viewer before version 2.0.0. At its first start it takes
-over the folder `%LOCALAPPDATA%\Photo viewer` with everything in it.
+- Windows: `%LOCALAPPDATA%\Photo Desk`
+- macOS: `~/Library/Application Support/Photo Desk`
+- Linux: `~/.local/share/Photo Desk`
+
+In it are:
+
+- `settings.json`: preferences and filter presets
+- `reviews.json`: the review index for fast filtering
+- `store`: what was read from the photos (details, keywords, the ratings and flags in the files)
+  and their thumbnails, per photo folder, so a folder seen before is ready at once; at most 1 GB.
+  It is safe to delete; both are then made again.
+- `keywords.json`: keyword lists for the tree and the type-ahead
+- `map-tiles`: map tiles, when street or satellite view is on
+
+Photo Desk was called Photo viewer before version 2.0.0. At its first start on Windows
+it takes over the folder `%LOCALAPPDATA%\Photo viewer` with everything in it.
 
 Photo Desk has no accounts, analytics or update check; it goes online only for
 map tiles, when street or satellite view is switched on. Details are in the
@@ -108,5 +164,5 @@ Bundled libraries, map data and their licenses are listed in
 
 Photo Desk's own code is licensed under the [MIT License](LICENSE).
 The libraries bundled with the built app keep their own licenses. The HEIC
-support includes x265, which is under GPLv2; see the third-party notices for
-its source code.
+support in the Windows download includes x265, which is under GPLv2; see the
+third-party notices for its source code.

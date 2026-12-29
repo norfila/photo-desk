@@ -4,7 +4,8 @@
 //!
 //! Files use a small subset of TOML: `[section]` headers, `key = "text"`
 //! lines, and `#` comments. Placeholders are written `{name}`; counted texts
-//! have a `.one` and an `.other` form.
+//! have a `.one` and an `.other` form. Where another system has another word,
+//! `key-macos` or `key-linux` says it, and replaces `key` there.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,11 +19,51 @@ fn english() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| parse(ENGLISH))
 }
+#[cfg(not(test))]
 static ACTIVE: RwLock<Option<&'static Table>> = RwLock::new(None);
+// Tests run side by side in one process: each gets a language of its own.
+#[cfg(test)]
+thread_local! {
+    static ACTIVE: RwLock<Option<&'static Table>> = const { RwLock::new(None) };
+}
+#[cfg(not(test))]
+fn with_active<T>(work: impl FnOnce(&RwLock<Option<&'static Table>>) -> T) -> T {
+    work(&ACTIVE)
+}
+#[cfg(test)]
+fn with_active<T>(work: impl FnOnce(&RwLock<Option<&'static Table>>) -> T) -> T {
+    ACTIVE.with(work)
+}
 
+/// The endings of keys whose text is only for one system.
+const SYSTEMS: [&str; 2] = ["-macos", "-linux"];
+const THIS_SYSTEM: Option<&str> = if cfg!(target_os = "macos") {
+    Some(SYSTEMS[0])
+} else if cfg!(target_os = "linux") {
+    Some(SYSTEMS[1])
+} else {
+    None
+};
+
+/// The texts of a language file, as this system has them.
+pub fn parse(source: &str) -> Table {
+    for_system(lines(source), THIS_SYSTEM)
+}
+fn for_system(mut table: Table, system: Option<&str>) -> Table {
+    for ending in SYSTEMS {
+        let keys: Vec<String> = table.keys().filter(|key| key.ends_with(ending)).cloned().collect();
+        for key in keys {
+            let text = table.remove(&key);
+            if let (true, Some(general), Some(text)) = (system == Some(ending), key.strip_suffix(ending), text) {
+                table.insert(general.to_owned(), text);
+            }
+        }
+    }
+    table
+}
 /// Read `key = "text"` lines. Texts live for the rest of the program, so
 /// lookups can hand out plain `&'static str`.
-pub fn parse(source: &str) -> Table {
+fn lines(source: &str) -> Table {
     let mut table = Table::new();
     let mut section = String::new();
     for line in source.lines() {
@@ -78,7 +119,7 @@ fn lookup(active: Option<&Table>, key: &str) -> Option<&'static str> {
         .copied()
 }
 fn active() -> Option<&'static Table> {
-    *ACTIVE.read().unwrap_or_else(|e| e.into_inner())
+    with_active(|active| *active.read().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// The text for `key`, or `None` if no language has it.
@@ -236,11 +277,10 @@ pub fn number_example(choice: &str) -> String {
     }
 }
 
-/// Where language files are looked for: `lang` beside the program.
+/// Where language files are looked for: `lang` beside the program, and on a
+/// Mac among the app's resources.
 pub fn directory() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("lang")))
+    Some(crate::platform::resources()?.join("lang"))
 }
 fn valid_code(code: &str) -> bool {
     !code.is_empty() && code.len() <= 16 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -274,7 +314,7 @@ pub fn set_language(code: &str, directory: Option<&Path>) {
         .filter(|_| valid_code(code))
         .and_then(|dir| std::fs::read_to_string(dir.join(format!("{code}.toml"))).ok())
         .map(|text| &*Box::leak(Box::new(parse(text.trim_start_matches('\u{feff}')))));
-    *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = table;
+    with_active(|active| *active.write().unwrap_or_else(|e| e.into_inner()) = table);
 }
 
 #[cfg(test)]
@@ -336,6 +376,59 @@ mod tests {
         assert_eq!(date_with(chosen_date("YYYY-MM-DD").unwrap(), "2026-11-12"), "2026-11-12");
     }
 
+    #[test]
+    fn a_text_for_one_system_replaces_the_general_one_only_there() {
+        let source = "[menu]\nexplorer = \"Explorer\"\nexplorer-macos = \"Finder\"\nexplorer-linux = \"Folder\"\nkeys = \"Ctrl\"\nkeys-macos = \"⌘\"\n";
+        for (system, explorer, keys) in [(None, "Explorer", "Ctrl"), (Some("-macos"), "Finder", "⌘"), (Some("-linux"), "Folder", "Ctrl")] {
+            let table = for_system(lines(source), system);
+            assert_eq!((table["menu.explorer"], table["menu.keys"], table.len()), (explorer, keys, 2), "{system:?}");
+        }
+    }
+
+    /// A desktop may have none of the fonts the app knows. The ones that come
+    /// along then draw every letter, also of what the program writes itself.
+    #[test]
+    #[cfg(not(windows))]
+    fn a_text_on_linux_needs_no_font_of_the_system() {
+        use eframe::egui;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::app::fonts(Err(std::io::ErrorKind::NotFound.into())));
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let font = egui::FontId::proportional(12.5);
+        let missing = |text: &str| -> String {
+            ctx.fonts_mut(|fonts| text.chars().filter(|letter| !letter.is_whitespace() && !fonts.has_glyph(&font, *letter)).collect())
+        };
+        for source in [ENGLISH, include_str!("../lang/de.toml")] {
+            for (key, text) in for_system(lines(source), Some("-linux")) {
+                assert_eq!(missing(&text), "", "{key}");
+            }
+        }
+        assert_eq!(missing("→ ↔ − ≠ ≤ ≥ ★ • · … – — “ ” ’ ′ ″ × ° ©"), "");
+        assert_eq!(missing("a\u{E000}"), "\u{E000}", "the test tells a missing one");
+    }
+
+    /// No text of another system is left where it would be wrong. The two
+    /// names in the list belong to a field of a photo, which is what it is on
+    /// every system.
+    #[test]
+    fn no_system_shows_the_words_of_another() {
+        let windows_only = ["error.default_apps"];
+        let about_a_field = ["tiff_iptc", "exif_keywords"];
+        for source in [ENGLISH, include_str!("../lang/de.toml")] {
+            for (system, foreign) in [
+                (None, &["Finder", "macOS", "⌘", "Linux"][..]),
+                (Some("-macos"), &["Windows", "Explorer", "Ctrl", "Strg", ".dll", ".exe", "Linux", "press Enter", "then Enter", "; Enter", "PageUp", "Bild auf"]),
+                (Some("-linux"), &["Windows", "Explorer", "Finder", "macOS", "⌘", ".dll", ".exe"]),
+            ] {
+                for (key, text) in for_system(lines(source), system) {
+                    let expected = windows_only.contains(&key.as_str()) || about_a_field.iter().any(|field| key.ends_with(field));
+                    let word = foreign.iter().find(|word| text.contains(**word));
+                    assert!(expected || word.is_none(), "{system:?}: {key} says {text}");
+                }
+            }
+        }
+    }
+
     /// Every language file beside the English one uses known keys and keeps
     /// the placeholders of the text it translates.
     #[test]
@@ -350,20 +443,21 @@ mod tests {
             names
         };
         for (code, source) in [("de", include_str!("../lang/de.toml"))] {
-            let table = parse(source);
+            // As written, with the texts for every system.
+            let (table, english) = (lines(source), lines(ENGLISH));
             assert!(table.contains_key("language.name"), "{code} names itself");
             for (key, text) in &table {
-                let english = english().get(key).unwrap_or_else(|| panic!("{code}: unknown key {key}"));
+                let english = english.get(key).unwrap_or_else(|| panic!("{code}: unknown key {key}"));
                 assert_eq!(placeholders(text), placeholders(english), "{code}: {key}");
             }
             // The languages shipped with the program are complete.
-            for key in english().keys() {
+            for key in english.keys() {
                 assert!(table.contains_key(key), "{code}: {key} is not translated");
             }
             for list in ["calendar.months", "calendar.weekdays"] {
                 assert_eq!(
                     table[list].split_whitespace().count(),
-                    english()[list].split_whitespace().count(),
+                    english[list].split_whitespace().count(),
                     "{code}: {list}"
                 );
             }
@@ -385,7 +479,13 @@ mod tests {
             include_str!("metadata.rs"),
             include_str!("library.rs"),
             include_str!("platform.rs"),
+            include_str!("platform/files.rs"),
+            include_str!("platform/linux.rs"),
+            include_str!("platform/macos.rs"),
+            include_str!("platform/unix.rs"),
+            include_str!("platform/windows.rs"),
             include_str!("decode.rs"),
+            include_str!("decode/heif.rs"),
             include_str!("decode/raw.rs"),
             include_str!("compare.rs"),
             include_str!("stats.rs"),

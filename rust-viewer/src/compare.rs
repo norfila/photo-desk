@@ -442,7 +442,7 @@ impl PhotoApp {
             }
         }
         let active = compare.active;
-        let zoom = zoom_delta(&ctx, self.wheel_in_lines);
+        let zoom = zoom_factor(&ctx, self.wheel_in_lines, 0.002);
         let mut activate = None;
         let mut double_click = None;
         for (index, side) in [Side::Select, Side::Candidate].into_iter().enumerate() {
@@ -472,10 +472,9 @@ impl PhotoApp {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             }
             if response.hovered() {
-                let delta = zoom;
-                if delta.abs() > 0.1 {
+                if let Some(factor) = zoom {
                     let pointer = ctx.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center());
-                    view.set_zoom(view.zoom * (delta * 0.002).exp(), rect, pointer);
+                    view.set_zoom(view.zoom * factor as f32, rect, pointer);
                     activate = Some(side);
                 }
             }
@@ -510,7 +509,7 @@ impl PhotoApp {
             }
             response.context_menu(|ui| {
                 ui.set_min_width(250.);
-                self.shown_photo_menu(ui)
+                self.shown_photo_menu(&mut menus::Menu::Drawn(ui))
             });
             let path = match side {
                 Side::Select => self.current.clone(),

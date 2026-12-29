@@ -41,7 +41,7 @@ If Not files.FileExists(executable) Then
     MsgBox "Photo Desk has not been built yet." & vbCrLf & vbCrLf & _
         "Build it with:" & vbCrLf & _
         "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-rust.ps1" & _
-        vbCrLf & vbCrLf & "Or extract the complete photo-desk-<version>-windows-x64.zip portable release.", _
+        vbCrLf & vbCrLf & "Or extract the complete photo-desk-<version>-windows-x64-portable.zip.", _
         vbInformation, "Photo Desk"
     WScript.Quit 1
 End If

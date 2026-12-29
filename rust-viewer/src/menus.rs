@@ -6,17 +6,75 @@
 //! The Photos menu, the photo's right-click menu and the thumbnail's
 //! right-click menu are one list (`photo_entries`). Every entry is a
 //! `menu_line`: its icon or tick, its name, its key.
+//!
+//! On a Mac the menu bar is not in the window but at the top of the screen,
+//! where macOS draws it (`mac_menus.rs`).
 
 use super::*;
 
-/// The menus of the top row, in order: popup, key, title.
-const MENUS: [(&str, &str, &str); 5] = [
+/// The menus of the menu bar, in order: popup, key, title.
+pub(super) const MENUS: [(&str, &str, &str); 5] = [
     (FILE_POPUP, "bar-file", "menu.file"),
     (EDIT_POPUP, "bar-edit", "menu.edit"),
     (VIEW_POPUP, "bar-view", "menu.view"),
     (PHOTOS_POPUP, "bar-photos", "menu.photos"),
     (HELP_POPUP, "bar-help", "menu.help"),
 ];
+
+/// Where the entries of a menu go. What a menu holds is written down once,
+/// for every place it is shown in.
+pub(super) enum Menu<'a> {
+    /// Drawn in the window.
+    Drawn(&'a mut egui::Ui),
+    /// Taken down for the menu bar of a Mac.
+    #[cfg(target_os = "macos")]
+    Listed(&'a mut mac_menus::Listed),
+}
+impl Menu<'_> {
+    /// An entry: its mark, its name, and the key of `command`. Returns
+    /// whether it was chosen.
+    pub(super) fn entry(&mut self, app: &PhotoApp, mark: Mark, label: &str, command: Option<Command>, enabled: bool, hint: Option<&str>) -> bool {
+        match self {
+            Self::Drawn(ui) => app.menu_line(ui, mark, label, command, enabled, hint),
+            #[cfg(target_os = "macos")]
+            Self::Listed(menu) => menu.entry(app, mark, label, command, enabled, hint),
+        }
+    }
+    /// An entry with a menu of its own beside it. Returns what `add` does,
+    /// while that menu is shown.
+    pub(super) fn below<R>(&mut self, app: &PhotoApp, mark: Mark, label: &str, enabled: bool, add: impl FnOnce(&mut Menu) -> R) -> Option<R> {
+        match self {
+            Self::Drawn(ui) => app.submenu_line(ui, mark, label, enabled, |ui| add(&mut Menu::Drawn(ui))),
+            #[cfg(target_os = "macos")]
+            Self::Listed(menu) => menu.below(label, enabled, add),
+        }
+    }
+    /// A line between two groups of entries.
+    pub(super) fn line(&mut self) {
+        match self {
+            Self::Drawn(ui) => {
+                ui.separator();
+            }
+            #[cfg(target_os = "macos")]
+            Self::Listed(menu) => menu.line(),
+        }
+    }
+    /// What the menu is about, above its entries.
+    fn title(&mut self, text: &str) {
+        match self {
+            Self::Drawn(ui) => {
+                ui.add(egui::Label::new(RichText::new(text).size(theme::SMALL).color(pal().muted)).truncate());
+            }
+            #[cfg(target_os = "macos")]
+            Self::Listed(menu) => menu.title(text),
+        }
+    }
+    /// Whether the preferences and About are in this menu bar's File and
+    /// Help. A Mac has them in a menu of its own, the program's.
+    fn holds_the_program(&self) -> bool {
+        matches!(self, Self::Drawn(_))
+    }
+}
 
 /// What an entry of the photo list asks for. The caller carries it out,
 /// for the photos it means.
@@ -58,99 +116,119 @@ impl PhotoApp {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 // One that is taller than the window scrolls.
                 let room = (ctx.content_rect().bottom() - response.rect.bottom() - 16.).max(120.);
-                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| match popup {
-                    FILE_POPUP => self.file_menu(ui),
-                    EDIT_POPUP => self.edit_menu(ui),
-                    VIEW_POPUP => self.view_menu(ui),
-                    PHOTOS_POPUP => self.shown_photo_menu(ui),
-                    _ => self.help_menu(ui),
-                });
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| self.fill_menu(popup, &mut Menu::Drawn(ui)));
             });
         }
     }
-    /// Opening, the recent folders, export and the preferences.
-    fn file_menu(&mut self, ui: &mut egui::Ui) {
-        if !self.settings.last_folder.is_empty() {
-            ui.add(egui::Label::new(RichText::new(&self.settings.last_folder).size(theme::SMALL).color(pal().muted)).truncate());
-            ui.separator();
+    /// What one of the menus holds.
+    pub(super) fn fill_menu(&mut self, popup: &str, menu: &mut Menu) {
+        match popup {
+            FILE_POPUP => self.file_menu(menu),
+            EDIT_POPUP => self.edit_menu(menu),
+            VIEW_POPUP => self.view_menu(menu),
+            PHOTOS_POPUP => self.shown_photo_menu(menu),
+            #[cfg(target_os = "macos")]
+            platform::PROGRAM_MENU => self.program_menu(menu),
+            _ => self.help_menu(menu),
         }
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Folder), t("command.open-folder"), Some(Command::OpenFolder), true, None) {
+    }
+    /// What the app has in the first menu of a Mac, the one that has its name.
+    #[cfg(target_os = "macos")]
+    fn program_menu(&mut self, menu: &mut Menu) {
+        if menu.entry(self, Mark::None, t("about.menu"), None, true, None) {
+            self.about = true;
+        }
+        menu.line();
+        if menu.entry(self, Mark::None, t("command.preferences"), Some(Command::Preferences), true, None) {
+            self.open_preferences();
+        }
+    }
+    /// Opening, the recent folders, export and the preferences.
+    fn file_menu(&mut self, menu: &mut Menu) {
+        if !self.settings.last_folder.is_empty() {
+            menu.title(&self.settings.last_folder);
+            menu.line();
+        }
+        if menu.entry(self, Mark::Icon(IslandIcon::Folder), t("command.open-folder"), Some(Command::OpenFolder), true, None) {
             self.open_dialog(true);
         }
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Photo), t("command.open-images"), Some(Command::OpenImages), true, None) {
+        if menu.entry(self, Mark::Icon(IslandIcon::Photo), t("command.open-images"), Some(Command::OpenImages), true, None) {
             self.open_dialog(false);
         }
         let recent: Vec<String> = self
             .settings
             .recent_folders
             .iter()
-            .filter(|f| !f.eq_ignore_ascii_case(&self.settings.last_folder))
+            .filter(|f| !library::same_place(f, &self.settings.last_folder))
             .filter(|f| Path::new(f).is_dir())
             .cloned()
             .collect();
-        let chosen = self
-            .submenu_line(ui, Mark::Icon(IslandIcon::History), t("toolbar.recent"), !recent.is_empty(), |ui| {
-                let mut chosen = None;
-                for folder in &recent {
-                    let name = Path::new(folder).file_name().map_or_else(|| folder.clone(), |n| n.to_string_lossy().into_owned());
-                    if self.menu_line(ui, Mark::None, &name, None, true, Some(folder)) {
-                        chosen = Some(folder.clone());
-                    }
+        let chosen = menu.below(self, Mark::Icon(IslandIcon::History), t("toolbar.recent"), !recent.is_empty(), |menu| {
+            let mut chosen = None;
+            for folder in &recent {
+                let name = Path::new(folder).file_name().map_or_else(|| folder.clone(), |n| n.to_string_lossy().into_owned());
+                if menu.entry(self, Mark::None, &name, None, true, Some(folder)) {
+                    chosen = Some(folder.clone());
                 }
-                chosen
-            })
-            .flatten();
-        if let Some(folder) = chosen {
+            }
+            chosen
+        });
+        if let Some(folder) = chosen.flatten() {
             self.browser();
             self.open_paths(vec![PathBuf::from(folder)], false);
         }
-        ui.separator();
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Export), t("menu.export"), Some(Command::Export), true, None) {
+        menu.line();
+        if menu.entry(self, Mark::Icon(IslandIcon::Export), t("menu.export"), Some(Command::Export), true, None) {
             self.export();
         }
-        ui.separator();
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Settings), t("command.preferences"), Some(Command::Preferences), true, None) {
-            self.dialogs.open_preferences(&self.settings.preferences);
+        if menu.holds_the_program() {
+            menu.line();
+            if menu.entry(self, Mark::Icon(IslandIcon::Settings), t("command.preferences"), Some(Command::Preferences), true, None) {
+                self.dialogs.open_preferences(&self.settings.preferences);
+            }
         }
     }
     /// The last keyword change, and the selection.
-    fn edit_menu(&mut self, ui: &mut egui::Ui) {
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Undo), t("command.undo-keywords"), Some(Command::UndoKeywords), self.can_undo_keywords(), None) {
+    fn edit_menu(&mut self, menu: &mut Menu) {
+        if menu.entry(self, Mark::Icon(IslandIcon::Undo), t("command.undo-keywords"), Some(Command::UndoKeywords), self.can_undo_keywords(), None) {
             self.run_command(Command::UndoKeywords);
         }
-        ui.separator();
+        menu.line();
         let photos = !self.visible.is_empty() && !self.comparing();
-        if self.menu_line(ui, Mark::Icon(IslandIcon::SelectAll), t("command.select-all"), Some(Command::SelectAll), photos, None) {
+        if menu.entry(self, Mark::Icon(IslandIcon::SelectAll), t("command.select-all"), Some(Command::SelectAll), photos, None) {
             self.run_command(Command::SelectAll);
         }
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Deselect), t("command.select-none"), Some(Command::SelectNone), photos, None) {
+        if menu.entry(self, Mark::Icon(IslandIcon::Deselect), t("command.select-none"), Some(Command::SelectNone), photos, None) {
             self.run_command(Command::SelectNone);
         }
     }
     /// The window: the photo alone, the panels, fullscreen, the slideshow,
     /// the info overlay and what the thumbnails show. The views, the
     /// panels and the zoom have their buttons in the top row.
-    fn view_menu(&mut self, ui: &mut egui::Ui) {
+    fn view_menu(&mut self, menu: &mut Menu) {
         let photo = self.current.is_some();
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Photo), t("menu.photo_only"), Some(Command::Loupe), photo, None) {
+        // With the photo alone there is no menu bar in the window. That of a
+        // Mac stays.
+        let panels = !self.focused && !self.fullscreen;
+        if menu.entry(self, Mark::Icon(IslandIcon::Photo), t("menu.photo_only"), Some(Command::Loupe), photo && !self.focused, None) {
             self.run_command(Command::Loupe);
         }
-        if self.menu_line(ui, Mark::Tick(self.distraction), t("menu.hide_panels"), Some(Command::TogglePanels), true, None) {
+        if menu.entry(self, Mark::Tick(self.distraction), t("menu.hide_panels"), Some(Command::TogglePanels), panels, None) {
             self.distraction = !self.distraction;
         }
-        if self.menu_line(ui, Mark::Tick(self.window_fullscreen), t("menu.window_fullscreen"), Some(Command::WindowFullscreen), true, None) {
+        if menu.entry(self, Mark::Tick(self.window_fullscreen), t("menu.window_fullscreen"), Some(Command::WindowFullscreen), true, None) {
             self.set_window_fullscreen(!self.window_fullscreen);
         }
         let slideshow = if self.slideshow { t("menu.slideshow_stop") } else { t("menu.slideshow_start") };
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Play(true)), slideshow, Some(Command::Play), photo, None) {
+        if menu.entry(self, Mark::Icon(IslandIcon::Play(true)), slideshow, Some(Command::Play), photo, None) {
             self.start_or_stop_slideshow();
         }
-        ui.separator();
+        menu.line();
         let shown = self.settings.preferences.overlay.shown;
-        let overlay = self.submenu_line(ui, Mark::Icon(IslandIcon::Overlay), t("menu.overlay"), true, |ui| {
+        let overlay = menu.below(self, Mark::Icon(IslandIcon::Overlay), t("menu.overlay"), true, |menu| {
             let mut chosen = None;
             for (set, label) in [t("menu.overlay_off"), t("overlay.set1"), t("overlay.set2")].into_iter().enumerate() {
-                if self.menu_line(ui, Mark::Tick(shown as usize == set), label, None, true, (set == 0).then(|| t("menu.overlay_hint"))) {
+                if menu.entry(self, Mark::Tick(shown as usize == set), label, None, true, (set == 0).then(|| t("menu.overlay_hint"))) {
                     chosen = Some(set as u8);
                 }
             }
@@ -161,10 +239,10 @@ impl PhotoApp {
             self.save_settings();
         }
         let (badges, keywords) = (self.settings.preferences.gps_markers, self.settings.preferences.tile_keywords);
-        let thumbnails = self.submenu_line(ui, Mark::Icon(IslandIcon::Grid), t("menu.thumbnails"), true, |ui| {
-            if self.menu_line(ui, Mark::Tick(badges), t("command.gps-markers"), Some(Command::GpsMarkers), true, None) {
+        let thumbnails = menu.below(self, Mark::Icon(IslandIcon::Grid), t("menu.thumbnails"), true, |menu| {
+            if menu.entry(self, Mark::Tick(badges), t("command.gps-markers"), Some(Command::GpsMarkers), true, None) {
                 Some(Command::GpsMarkers)
-            } else if self.menu_line(ui, Mark::Tick(keywords), t("command.tile-keywords"), Some(Command::TileKeywords), true, None) {
+            } else if menu.entry(self, Mark::Tick(keywords), t("command.tile-keywords"), Some(Command::TileKeywords), true, None) {
                 Some(Command::TileKeywords)
             } else {
                 None
@@ -174,22 +252,24 @@ impl PhotoApp {
             self.run_command(command);
         }
     }
-    fn help_menu(&mut self, ui: &mut egui::Ui) {
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Keyboard), t("command.help"), Some(Command::Help), true, None) {
+    fn help_menu(&mut self, menu: &mut Menu) {
+        if menu.entry(self, Mark::Icon(IslandIcon::Keyboard), t("command.help"), Some(Command::Help), true, None) {
             self.help = true;
         }
-        ui.separator();
-        // The licences are in the About window.
-        if self.menu_line(ui, Mark::None, t("about.menu"), None, true, None) {
-            self.about = true;
+        if menu.holds_the_program() {
+            menu.line();
+            // The licences are in the About window.
+            if menu.entry(self, Mark::None, t("about.menu"), None, true, None) {
+                self.about = true;
+            }
         }
     }
     /// The photo list for the photo shown (or the active side while
     /// comparing): the Photos menu and the photo's right-click menu.
-    pub(super) fn shown_photo_menu(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn shown_photo_menu(&mut self, menu: &mut Menu) {
         let photo = self.review_target();
         let targets = self.transfer_targets();
-        if let Some(ask) = self.photo_entries(ui, photo.as_deref(), &targets) {
+        if let Some(ask) = self.photo_entries(menu, photo.as_deref(), &targets) {
             self.photo_asked(ask);
         }
     }
@@ -203,7 +283,7 @@ impl PhotoApp {
             PhotoAsk::Location => self.open_location_editor(Vec::new()),
             PhotoAsk::Reveal => {
                 if let Some(photo) = self.review_target() {
-                    reveal_in_explorer(&photo);
+                    platform::show_in_folder(&photo);
                 }
             }
             PhotoAsk::Position(ask) => {
@@ -222,7 +302,7 @@ impl PhotoApp {
     /// or the photo alone), the keywords and location of `photo`, and copy,
     /// move or show `targets`. The same list, in the same order, wherever it
     /// is shown.
-    pub(super) fn photo_entries(&self, ui: &mut egui::Ui, photo: Option<&Path>, targets: &[PathBuf]) -> Option<PhotoAsk> {
+    pub(super) fn photo_entries(&self, menu: &mut Menu, photo: Option<&Path>, targets: &[PathBuf]) -> Option<PhotoAsk> {
         let mut ask = None;
         let enabled = photo.is_some();
         let rated: Vec<&Path> = if targets.is_empty() { photo.into_iter().collect() } else { targets.iter().map(PathBuf::as_path).collect() };
@@ -232,7 +312,7 @@ impl PhotoApp {
         let titled = |key: &str| {
             if rated.len() > 1 { format!("{} · {}", t(key), tn("filter.photos", rated.len())) } else { t(key).to_owned() }
         };
-        let rating = self.submenu_line(ui, Mark::Star, &titled("menu.rating"), enabled, |ui| {
+        let rating = menu.below(self, Mark::Star, &titled("menu.rating"), enabled, |menu| {
             let mut chosen = None;
             for stars in 0..=5u8 {
                 let label = if stars == 0 { t("menu.no_rating").to_owned() } else { tn("rating.stars", stars as usize) };
@@ -240,13 +320,13 @@ impl PhotoApp {
                 // The key rates the photo in view only, so it is not shown
                 // as this entry's key when the entry rates several.
                 let key = (rated.len() == 1).then_some(Command::Rate(stars));
-                if self.menu_line(ui, Mark::Tick(on), &label, key, true, None) {
+                if menu.entry(self, Mark::Tick(on), &label, key, true, None) {
                     chosen = Some(PhotoAsk::Rate(stars));
                 }
             }
             chosen
         });
-        let flag = self.submenu_line(ui, Mark::Flag("pick"), &titled("menu.flag"), enabled, |ui| {
+        let flag = menu.below(self, Mark::Flag("pick"), &titled("menu.flag"), enabled, |menu| {
             let mut chosen = None;
             for (value, label, command) in [
                 ("pick", t("review.pick"), Command::Pick),
@@ -258,7 +338,7 @@ impl PhotoApp {
                     (if flag.is_empty() { "none" } else { flag }) == value
                 });
                 let key = (rated.len() == 1).then_some(command);
-                if self.menu_line(ui, Mark::Tick(on), label, key, true, None) {
+                if menu.entry(self, Mark::Tick(on), label, key, true, None) {
                     chosen = Some(PhotoAsk::Flag(value));
                 }
             }
@@ -267,26 +347,26 @@ impl PhotoApp {
         if let Some(chosen) = rating.flatten().or(flag.flatten()) {
             ask = Some(chosen);
         }
-        ui.separator();
-        if self.menu_line(ui, Mark::Icon(IslandIcon::TagPlus), t("menu.keywords"), Some(Command::Keywords), enabled, None) {
+        menu.line();
+        if menu.entry(self, Mark::Icon(IslandIcon::TagPlus), t("menu.keywords"), Some(Command::Keywords), enabled, None) {
             ask = Some(PhotoAsk::Command(Command::Keywords));
         }
-        if self.menu_line(ui, Mark::Icon(IslandIcon::MapPin), t("command.location"), Some(Command::Location), enabled, None) {
+        if menu.entry(self, Mark::Icon(IslandIcon::MapPin), t("command.location"), Some(Command::Location), enabled, None) {
             ask = Some(PhotoAsk::Location);
         }
-        let position = self.submenu_line(ui, Mark::Icon(IslandIcon::Coordinates), t("menu.position"), enabled, |ui| photo.and_then(|photo| self.coordinates_menu(ui, photo, targets)));
+        let position = menu.below(self, Mark::Icon(IslandIcon::Coordinates), t("menu.position"), enabled, |menu| photo.and_then(|photo| self.coordinates_menu(menu, photo, targets)));
         if let Some(position) = position.flatten() {
             ask = Some(PhotoAsk::Position(position));
         }
-        ui.separator();
+        menu.line();
         let some = !targets.is_empty();
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Copy), t("command.copy-to-folder"), Some(Command::CopyToFolder), some, None) {
+        if menu.entry(self, Mark::Icon(IslandIcon::Copy), t("command.copy-to-folder"), Some(Command::CopyToFolder), some, None) {
             ask = Some(PhotoAsk::Transfer(transfer::Mode::Copy));
         }
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Move), t("command.move-to-folder"), Some(Command::MoveToFolder), some, None) {
+        if menu.entry(self, Mark::Icon(IslandIcon::Move), t("command.move-to-folder"), Some(Command::MoveToFolder), some, None) {
             ask = Some(PhotoAsk::Transfer(transfer::Mode::Move));
         }
-        if self.menu_line(ui, Mark::Icon(IslandIcon::Explorer), t("menu.explorer"), None, some, None) {
+        if menu.entry(self, Mark::Icon(IslandIcon::Explorer), t("menu.explorer"), None, some, None) {
             ask = Some(PhotoAsk::Reveal);
         }
         ask
@@ -369,7 +449,7 @@ impl PhotoApp {
             self.start_or_stop_slideshow();
         }
         ui.separator();
-        self.shown_photo_menu(ui);
+        self.shown_photo_menu(&mut Menu::Drawn(ui));
         ui.separator();
         for (mark, label, command) in [
             (Mark::Icon(IslandIcon::Photo), t("command.open-images"), Command::OpenImages),

@@ -311,14 +311,45 @@ use record_store::key;
 /// Whether the folder with the key `folder` is the one with the key `root`
 /// or lies inside it, by whole names: `d:\photos 2` is not inside `d:\photos`.
 fn inside(folder: &str, root: &str) -> bool {
-    folder.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+    folder.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with(std::path::MAIN_SEPARATOR))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::os::windows::fs::OpenOptionsExt;
+
+    /// A folder's path on this system: `Z:\Photos\A`, or `/z/Photos/A`.
+    fn at(folder: &str) -> &'static str {
+        let path = if cfg!(windows) { format!("Z:\\{}", folder.replace('/', "\\")) } else { format!("/z/{folder}") };
+        Box::leak(path.into_boxed_str())
+    }
+    /// The same folder as another program may write it: Windows takes any
+    /// letters' case and both slashes, the others only a slash at the end.
+    fn spelled(windows: &'static str, other: &'static str) -> &'static Path {
+        Path::new(if cfg!(windows) { windows } else { other })
+    }
+    /// Keeps a file from being deleted until the result is dropped: held open
+    /// without sharing, as another program may do it on Windows. Elsewhere an
+    /// open file can be deleted, but none in a folder that is write-protected.
+    #[cfg(windows)]
+    fn hold(file: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::File::options().read(true).share_mode(0).open(file).unwrap()
+    }
+    #[cfg(not(windows))]
+    fn hold(file: &Path) -> impl Drop {
+        use std::os::unix::fs::PermissionsExt;
+        struct Protected(PathBuf);
+        impl Drop for Protected {
+            fn drop(&mut self) {
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        let folder = file.parent().unwrap().to_path_buf();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        Protected(folder)
+    }
 
     fn store(name: &str) -> PathBuf {
         let store = std::env::temp_dir().join(format!("photo-desk-keeper-{name}-{}", std::process::id()));
@@ -368,18 +399,18 @@ mod tests {
         let store = store("usage");
         // Named and dated by its folder.txt.
         let a_used = days_ago(3);
-        let a_bytes = kept(&store, "Z:\\Photos\\A", 1000, a_used);
+        let a_bytes = kept(&store, at("Photos/A"), 1000, a_used);
         // From before folder.txt: named by its records, dated by its newest file.
-        let b = Path::new("Z:\\Photos\\B");
+        let b = Path::new(at("Photos/B"));
         let b_records = records(&store, b);
         set_time(&b_records, days_ago(9));
-        let b_thumb = thumb(&dir_of(&store, "Z:\\Photos\\B"), "b", 500);
+        let b_thumb = thumb(&dir_of(&store, at("Photos/B")), "b", 500);
         let b_used = days_ago(4);
         set_time(&b_thumb, b_used);
         // A blank folder.txt: named by its records all the same, dated by the folder.txt.
-        let c = Path::new("Z:\\Photos\\C");
+        let c = Path::new(at("Photos/C"));
         let c_records = records(&store, c);
-        let c_mark = dir_of(&store, "Z:\\Photos\\C").join(MARK);
+        let c_mark = dir_of(&store, at("Photos/C")).join(MARK);
         fs::write(&c_mark, "").unwrap();
         let c_used = days_ago(6);
         set_time(&c_mark, c_used);
@@ -392,12 +423,12 @@ mod tests {
 
         let usage = usage(&store);
         let find = |dir: &Path| usage.folders.iter().find(|folder| folder.dir == dir).unwrap();
-        let a = find(&dir_of(&store, "Z:\\Photos\\A"));
-        assert_eq!((a.folder.as_deref(), a.bytes, a.used), (Some(Path::new("Z:\\Photos\\A")), a_bytes, a_used));
-        let b_usage = find(&dir_of(&store, "Z:\\Photos\\B"));
+        let a = find(&dir_of(&store, at("Photos/A")));
+        assert_eq!((a.folder.as_deref(), a.bytes, a.used), (Some(Path::new(at("Photos/A"))), a_bytes, a_used));
+        let b_usage = find(&dir_of(&store, at("Photos/B")));
         assert_eq!((b_usage.folder.as_deref(), b_usage.used), (Some(b), b_used));
         assert_eq!(b_usage.bytes, size_of(&b_records) + 500);
-        let c_usage = find(&dir_of(&store, "Z:\\Photos\\C"));
+        let c_usage = find(&dir_of(&store, at("Photos/C")));
         assert_eq!((c_usage.folder.as_deref(), c_usage.bytes, c_usage.used), (Some(c), size_of(&c_records), c_used));
         let d_usage = find(&d);
         assert_eq!((d_usage.folder.as_deref(), d_usage.bytes), (None, 14));
@@ -412,10 +443,10 @@ mod tests {
     #[test]
     fn a_use_moves_the_time_forward_and_a_folder_only_known_counts_as_never_used() {
         let store = store("marks");
-        let folder = Path::new("Z:\\Photos\\New");
-        let file = dir_of(&store, "Z:\\Photos\\New").join(MARK);
+        let folder = Path::new(at("Photos/New"));
+        let file = dir_of(&store, at("Photos/New")).join(MARK);
         mark_known(&store, folder).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "Z:\\Photos\\New");
+        assert_eq!(fs::read_to_string(&file).unwrap(), at("Photos/New"));
         assert_eq!(time_of(&file), SystemTime::UNIX_EPOCH, "known, never used");
 
         let before = SystemTime::now();
@@ -432,19 +463,19 @@ mod tests {
         assert!(used > ahead);
         mark_known(&store, folder).unwrap();
         assert_eq!(time_of(&file), used, "known again: the use stays");
-        assert_eq!(fs::read_to_string(&file).unwrap(), "Z:\\Photos\\New");
+        assert_eq!(fs::read_to_string(&file).unwrap(), at("Photos/New"));
         let _ = fs::remove_dir_all(store);
     }
 
     #[test]
     fn trimming_goes_down_to_nine_tenths_taking_folders_outside_the_tree_first_least_recently_used_first() {
         let store = store("trim");
-        let in_tree = |folder: &Path| folder.starts_with("Z:\\Photos");
+        let in_tree = |folder: &Path| folder.starts_with(at("Photos"));
         let none = HashSet::new();
-        let old = kept(&store, "Z:\\Elsewhere\\Old", 3000, days_ago(5));
-        let new = kept(&store, "Z:\\Elsewhere\\New", 3000, days_ago(1));
-        let oldest = kept(&store, "Z:\\Photos\\Oldest", 3000, days_ago(10));
-        let recent = kept(&store, "Z:\\Photos\\Recent", 3000, days_ago(2));
+        let old = kept(&store, at("Elsewhere/Old"), 3000, days_ago(5));
+        let new = kept(&store, at("Elsewhere/New"), 3000, days_ago(1));
+        let oldest = kept(&store, at("Photos/Oldest"), 3000, days_ago(10));
+        let recent = kept(&store, at("Photos/Recent"), 3000, days_ago(2));
         let total = old + new + oldest + recent;
         assert_eq!(trim(&store, total, &in_tree, &none), Trimmed { freed: 0, bytes: total, full: false }, "at the limit");
 
@@ -453,12 +484,12 @@ mod tests {
         // yet at nine tenths of it.
         assert!(total - old < 10_000 && total - old > 9_000);
         assert_eq!(trim(&store, 10_000, &in_tree, &none), Trimmed { freed: old + new, bytes: oldest + recent, full: false });
-        assert!(!dir_of(&store, "Z:\\Elsewhere\\Old").exists() && !dir_of(&store, "Z:\\Elsewhere\\New").exists());
-        assert!(dir_of(&store, "Z:\\Photos\\Oldest").exists() && dir_of(&store, "Z:\\Photos\\Recent").exists());
+        assert!(!dir_of(&store, at("Elsewhere/Old")).exists() && !dir_of(&store, at("Elsewhere/New")).exists());
+        assert!(dir_of(&store, at("Photos/Oldest")).exists() && dir_of(&store, at("Photos/Recent")).exists());
 
         // Only tree folders left: the least recently used goes, and the store is full.
         assert_eq!(trim(&store, 6_000, &in_tree, &none), Trimmed { freed: oldest, bytes: recent, full: true });
-        assert!(!dir_of(&store, "Z:\\Photos\\Oldest").exists() && dir_of(&store, "Z:\\Photos\\Recent").exists());
+        assert!(!dir_of(&store, at("Photos/Oldest")).exists() && dir_of(&store, at("Photos/Recent")).exists());
         let _ = fs::remove_dir_all(store);
     }
 
@@ -468,7 +499,7 @@ mod tests {
         let in_tree = |_: &Path| false;
         let none = HashSet::new();
         // Both ways round, so that it is the time that decides, not the names.
-        for (older, newer) in [("Z:\\One", "Z:\\Two"), ("Z:\\Two", "Z:\\One")] {
+        for (older, newer) in [(at("One"), at("Two")), (at("Two"), at("One"))] {
             empty(&store);
             let old = kept(&store, older, 1000, days_ago(3));
             let new = kept(&store, newer, 1000, days_ago(1));
@@ -481,67 +512,72 @@ mod tests {
     #[test]
     fn trimming_never_takes_an_open_folder() {
         let store = store("open");
-        let in_tree = |folder: &Path| folder.starts_with("Z:\\Photos");
+        let in_tree = |folder: &Path| folder.starts_with(at("Photos"));
         // Outside the tree and the least recently used of all, but shown.
-        let shown = kept(&store, "Z:\\Shown", 2000, days_ago(30));
+        let shown = kept(&store, at("Shown"), 2000, days_ago(30));
         // Opened a moment ago: thumbnails written, but nothing names the folder yet.
-        let opened = dir_of(&store, "Z:\\Photos\\Opened");
+        let opened = dir_of(&store, at("Photos/Opened"));
         let opened_thumb = thumb(&opened, "a", 300);
         set_time(&opened_thumb, days_ago(50));
         // Unknown and not open: it goes first.
         let unknown = store.join("0000000000000000");
         set_time(&thumb(&unknown, "x", 500), days_ago(1));
-        let tree = kept(&store, "Z:\\Photos\\A", 1000, days_ago(40));
+        let tree = kept(&store, at("Photos/A"), 1000, days_ago(40));
 
-        let open = HashSet::from([PathBuf::from("z:/shown/"), PathBuf::from("Z:\\Photos\\Opened")]);
+        let open = HashSet::from([spelled("z:/shown/", "/z/Shown/").to_path_buf(), PathBuf::from(at("Photos/Opened"))]);
         let trimmed = trim(&store, 1000, &in_tree, &open);
         assert_eq!(trimmed, Trimmed { freed: 500 + tree, bytes: shown + 300, full: true });
-        assert!(dir_of(&store, "Z:\\Shown").exists() && opened_thumb.exists());
-        assert!(!unknown.exists() && !dir_of(&store, "Z:\\Photos\\A").exists());
+        assert!(dir_of(&store, at("Shown")).exists() && opened_thumb.exists());
+        assert!(!unknown.exists() && !dir_of(&store, at("Photos/A")).exists());
         let _ = fs::remove_dir_all(store);
     }
 
     #[test]
     fn removing_a_folder_takes_the_folders_inside_it_but_not_those_kept() {
         let store = store("remove");
-        let folders = ["Z:\\Photos", "Z:\\Photos\\2024", "Z:\\Photos\\2024\\Rome", "Z:\\Photos\\Keep", "Z:\\Photos 2", "Z:\\Other"];
+        let folders = [at("Photos"), at("Photos/2024"), at("Photos/2024/Rome"), at("Photos/Keep"), at("Photos 2"), at("Other")];
         let bytes: HashMap<&str, u64> = folders.iter().map(|folder| (*folder, kept(&store, folder, 1000, days_ago(1)))).collect();
         // From before folder.txt: found by its records.
-        let legacy = Path::new("Z:\\Photos\\Legacy");
+        let legacy = Path::new(at("Photos/Legacy"));
         let legacy_bytes = size_of(&records(&store, legacy));
         let gone = |folder: &str| !dir_of(&store, folder).exists();
 
         let nothing = |_: &Path| false;
-        let freed = remove_folders(&store, Path::new("z:/photos/2024/"), &nothing);
-        assert_eq!(freed, bytes["Z:\\Photos\\2024"] + bytes["Z:\\Photos\\2024\\Rome"]);
-        assert!(gone("Z:\\Photos\\2024") && gone("Z:\\Photos\\2024\\Rome") && !gone("Z:\\Photos"), "a folder inside the tree");
+        if cfg!(not(windows)) {
+            assert_eq!(remove_folders(&store, Path::new("/z/photos/2024"), &nothing), 0, "another folder there");
+        }
+        let freed = remove_folders(&store, spelled("z:/photos/2024/", "/z/Photos/2024/"), &nothing);
+        assert_eq!(freed, bytes[at("Photos/2024")] + bytes[at("Photos/2024/Rome")]);
+        assert!(gone(at("Photos/2024")) && gone(at("Photos/2024/Rome")) && !gone(at("Photos")), "a folder inside the tree");
 
         let keep = |folder: &Path| folder.ends_with("Keep");
-        assert_eq!(remove_folders(&store, Path::new("Z:\\PHOTOS"), &keep), bytes["Z:\\Photos"] + legacy_bytes);
-        assert!(gone("Z:\\Photos") && gone("Z:\\Photos\\Legacy"));
-        assert!(!gone("Z:\\Photos\\Keep"), "kept for another tree folder");
-        assert!(!gone("Z:\\Photos 2") && !gone("Z:\\Other"), "beside it, not inside");
+        assert_eq!(remove_folders(&store, spelled("Z:\\PHOTOS", "/z/Photos"), &keep), bytes[at("Photos")] + legacy_bytes);
+        assert!(gone(at("Photos")) && gone(at("Photos/Legacy")));
+        assert!(!gone(at("Photos/Keep")), "kept for another tree folder");
+        assert!(!gone(at("Photos 2")) && !gone(at("Other")), "beside it, not inside");
         let _ = fs::remove_dir_all(store);
     }
 
     #[test]
     fn emptying_deletes_everything_but_files_in_use() {
         let store = store("empty");
-        let a = kept(&store, "Z:\\Photos\\A", 1000, days_ago(1));
-        let b = kept(&store, "Z:\\Photos\\B", 2000, days_ago(2));
-        let held = thumb(&dir_of(&store, "Z:\\Photos\\B"), "held", 400);
+        let a = kept(&store, at("Photos/A"), 1000, days_ago(1));
+        let b = kept(&store, at("Photos/B"), 2000, days_ago(2));
+        let held = thumb(&dir_of(&store, at("Photos/B")), "held", 400);
         fs::write(store.join("stray.tmp"), [0; 50]).unwrap();
         let total = usage(&store).bytes;
         assert_eq!(total, a + b + 400 + 50);
+        // Beside the thumbnail that cannot be deleted lies another one: on
+        // Windows that one goes, a protected folder keeps both.
+        let kept_bytes = if cfg!(windows) { 400 } else { 2400 };
         {
-            // Open without sharing, as another program may hold a file.
-            let _in_use = fs::File::options().read(true).share_mode(0).open(&held).unwrap();
-            assert_eq!(empty(&store), total - 400);
+            let _in_use = hold(&held);
+            assert_eq!(empty(&store), total - kept_bytes);
             let left = usage(&store);
-            assert_eq!((left.bytes, left.folders.len()), (400, 1));
+            assert_eq!((left.bytes, left.folders.len()), (kept_bytes, 1));
             assert!(held.exists());
         }
-        assert_eq!(empty(&store), 400);
+        assert_eq!(empty(&store), kept_bytes);
         let left = usage(&store);
         assert!(left.bytes == 0 && left.folders.is_empty() && store.exists());
         let _ = fs::remove_dir_all(store);
@@ -549,17 +585,27 @@ mod tests {
 
     #[test]
     fn folders_compare_as_record_store_names_their_directories() {
-        let store = Path::new("C:\\store");
-        for folder in ["D:\\Photos\\Camera", "d:/photos/CAMERA/", "D:\\", "\\\\server\\share\\Pictures"] {
+        let store = Path::new("store");
+        let named = |folder: &Path| store.join(format!("{:016x}", record_store::hash(&key(folder))));
+        let (folders, photos, itself, inner, beside, around) = if cfg!(windows) {
+            let folders: &[&str] = &["D:\\Photos\\Camera", "d:/photos/CAMERA/", "D:\\", "\\\\server\\share\\Pictures"];
+            (folders, "D:\\Photos", "d:/photos/", "D:\\Photos\\2024\\Rome", "D:\\Photos 2", "D:\\")
+        } else {
+            let folders: &[&str] = &["/media/Photos/Camera", "/media/Photos/Camera/", "/", "/Volumes/share/Pictures"];
+            (folders, "/media/Photos", "/media/Photos/", "/media/Photos/2024/Rome", "/media/Photos 2", "/")
+        };
+        for folder in folders {
             let folder = Path::new(folder);
-            let named = store.join(format!("{:016x}", record_store::hash(&key(folder))));
-            assert_eq!(named, record_store::folder_dir(store, folder), "{folder:?}");
+            assert_eq!(named(folder), record_store::folder_dir(store, folder), "{folder:?}");
         }
-        let photos = key(Path::new("D:\\Photos"));
-        assert!(inside(&key(Path::new("d:/photos/")), &photos), "itself");
-        assert!(inside(&key(Path::new("D:\\Photos\\2024\\Rome")), &photos));
-        assert!(!inside(&key(Path::new("D:\\Photos 2")), &photos));
-        assert!(!inside(&key(Path::new("D:\\")), &photos));
-        assert!(inside(&photos, &key(Path::new("D:\\"))), "a drive holds every folder on it");
+        let photos = key(Path::new(photos));
+        assert!(inside(&key(Path::new(itself)), &photos), "itself");
+        assert!(inside(&key(Path::new(inner)), &photos));
+        assert!(!inside(&key(Path::new(beside)), &photos));
+        assert!(!inside(&key(Path::new(around)), &photos));
+        assert!(inside(&photos, &key(Path::new(around))), "a drive holds every folder on it");
+        if cfg!(not(windows)) {
+            assert!(!inside(&key(Path::new("/media/photos/2024")), &photos), "another folder there");
+        }
     }
 }

@@ -2,13 +2,37 @@
 
 The full description of how Photo Desk works. The [README](../README.md) is the short overview.
 
+The guide names keys and places as they are on Windows. What is different elsewhere:
+
+| On Windows | On a Mac | On Linux |
+| --- | --- | --- |
+| **Ctrl**, **Alt** in keys and clicks | **⌘**, **⌥**; the app shows the keys with the Mac's signs | the same |
+| **F11** | **⌃⌘F** or the green button | the same |
+| right-click | also a click with **⌃** held | the same |
+| Explorer, **Show in Explorer** | the Finder, **Show in Finder** | the file manager, **Show in folder** |
+| the menus **File**, **Edit**, **View**, **Photos** and **Help** in the window | in the menu bar at the top of the screen | in the window |
+| **File → Preferences…**, **Help → About Photo Desk** | both in the menu **Photo Desk**, the first one | the same |
+| **Preferences → System → Set up double-click opening…** | asks once for each kind of photo ([how](#open-photos-by-double-click)) | sets all kinds at once |
+| a second window | not there | not there |
+| **Top row in place of the title bar (trial)** | not there | always so, without a setting |
+
+The menus on a Mac follow the window in front: while the location editor is, they select
+its rows, and while a question or the preferences are open, nothing in them can be chosen.
+Their keys with **⌘** also work while you type, except those a text needs itself
+(**⌘A**, **⌘C**, **⌘V**, **⌘X**, **⌘Z**). On most Mac keyboards the keys **F1** to **F12**
+need **fn**.
+
 ## Open the viewer
 
-Extract the downloaded **photo-desk-<version>-windows-x64.zip** completely, then open
-**Photo Desk\Photo Desk.exe**. Keep the executable, `codecs` folder,
-runtime DLLs, and `licenses` folder together when moving the portable app.
+On Windows, open Photo Desk from the start menu if you installed it with
+**photo-desk-<version>-windows-x64-setup.exe**. Otherwise extract the downloaded
+**photo-desk-<version>-windows-x64-portable.zip** completely, then
+open **Photo Desk\Photo Desk.exe**. Keep the executable, `codecs` folder,
+runtime DLLs, and `licenses` folder together when moving the portable app. On a Mac open
+Photo Desk from the Applications folder, on Linux from the list of programs; the
+[README](../README.md#install) says how to install it.
 
-From this source checkout, double-click **Photo Desk.lnk** to open the compiled
+From this source checkout, double-click **Photo Desk.lnk** on Windows to open the compiled
 app directly. Building the canonical release refreshes this shortcut automatically.
 **Photo Desk.vbs** is also available; its launcher prefers `dist\Photo Desk\Photo Desk.exe`, then
 `build\rust\release\photo-desk.exe`.
@@ -16,9 +40,10 @@ It does not install anything automatically. The old `run.cmd` entry point forwar
 launcher, but Windows starts a command shell for batch files. Use the shortcut or
 executable for normal opening without that shell.
 
-The folder view has a single toolbar. It starts with the folder tree button and five
-menus, sorted by what they act on, like digiKam's. Each entry shows its key on the
-right, and most have the same icon as the matching button:
+The folder view has a single toolbar. It starts with the folder tree button and, on
+Windows and Linux, the five menus; a Mac has them at the top of the screen. They are
+sorted by what they act on, like digiKam's. Each entry shows its key on the right, and
+in the window most have the same icon as the matching button:
 
 - **File**: the folder you are in, **Open folder…**, **Open photos…**, **Recent
   folders**, the CSV export, and **Preferences…**.
@@ -45,14 +70,16 @@ tree, switches that off and on; the choice is remembered. Hidden and system fold
 are left out, and a subfolder that cannot be read is skipped. A photo opened from
 Explorer still comes with the photos of its own folder only.
 
-With one menu open, moving the pointer onto another opens that one. Next come the
-photo position and the **Filter** button, which shows or hides the filter bar. It is
-lit, with the number of rules, only while a filter is applied. Then one switch for
-what the folder view shows: **Grid**, **Photo**, **Compare**, **Statistics**, or
-**Map** (icons only in a narrow window). On the right are fullscreen, photo
+With one menu open, moving the pointer onto another opens that one. Next in the
+toolbar come the photo position and the **Filter** button, which shows or hides the
+filter bar. It is lit, with the number of rules, only while a filter is applied. Then
+one switch for what the folder view shows: **Grid**, **Photo**, **Compare**,
+**Statistics**, or **Map** (icons only in a narrow window). On the right are fullscreen, photo
 information and, with a photo shown, the zoom number. The window's title bar names
 the photo and its folder. With nothing open, the toolbar leaves out the position, the
 filter and the zoom, and the window offers **Open a folder** and **Choose photos**.
+On Linux there is no title bar: minimize, maximize and close are at the right end of the
+toolbar, and the window is moved by the toolbar's empty stretch.
 
 The zoom number opens **Size and rotation**: zoom in and out, **Fit entire photo**,
 **Fill viewing area**, **Actual pixels (100%)** (the size in use is ticked), and the
@@ -65,27 +92,49 @@ Open photos or a folder from the **File** menu, drop them onto the window, or pa
 & ".\Photo Desk.vbs" "D:\Photos\2026"
 ```
 
+```sh
+open -a "Photo Desk" Photos/DSC_1234.NEF    # on a Mac
+photo-desk Photos/DSC_1234.NEF              # on Linux
+```
+
 Opening one image discovers the supported photographs beside it for previous/next
 navigation. Opening several files uses that selection. A folder opens its immediate
 contents in natural filename order. Later Explorer opens are forwarded to the running
 viewer, so double-clicking another photo replaces the one you are looking at.
 
-To look at a photo in a separate window instead (to compare two photos, or keep a
-folder open while checking another), hold **Ctrl** while you double-click it in
+To look at a photo in a separate window instead on Windows (to compare two photos, or keep
+a folder open while checking another), hold **Ctrl** while you double-click it in
 Explorer and keep holding it until the new window appears, or right-click the photo
 and choose **Open in new Photo Desk window** (on Windows 11 it is under **Show more
 options**). Ratings and flags set in several windows at once are all kept. The
 executable accepts `--new-window` for the same behavior.
 
-To enable double-click opening in Explorer, open **File → Preferences… → System** and
+### Open photos by double-click
+
+On Windows, open **File → Preferences… → System** and
 choose **Set up double-click opening…**. Choose Photo Desk in Windows Default apps for the
 image types you want. Registration applies to your account and leaves Windows'
-default-app choice under your control. Keep the portable folder at its final location
+default-app choice under your control. The installer does the registration unless you clear
+**Offer Photo Desk for photos under "Open with" in Explorer**, and removing the app takes
+it back; the choice in Default apps is still yours. Keep the portable folder at its final location
 before registering it. The executable also accepts `--setup-defaults` for this setup.
 If the registered executable was moved, or the registration opens photos through a
 script launcher (which briefly shows a terminal window), the viewer points that
 existing registration back at itself the next time it starts, and
 adds the **Open in new Photo Desk window** entry if it is missing.
+
+On a Mac, open a folder with your photos, then **Photo Desk → Preferences… → System** and
+choose **Set up double-click opening…**. It is about JPEG, HEIC, PNG and TIFF and the RAW
+kinds in the open folder; newer versions of macOS ask once for each kind. Photo Desk has
+to be in the Applications folder. For any other kind, select a photo in the Finder, choose
+**File → Get Info**, pick Photo Desk under **Open with** and click **Change All…**; that is
+also the way back to another app. For a single photo, right-click it and choose **Open
+With**.
+
+On Linux, open **File → Preferences… → System** and choose **Set up double-click
+opening**. To go back, right-click a photo in the file manager, choose **Open With…** and
+make another app the default for this kind of file. The system has no name for the RAW files of some
+cameras; open these from inside Photo Desk.
 
 ## Viewing and reviewing photographs
 
@@ -98,8 +147,10 @@ the image.
 
 The filmstrip scrolls with the mouse wheel, one thumbnail per notch. The grid, the
 panels and lists scroll as far per notch as Windows' mouse settings say ("lines to
-scroll at a time"; at the usual 3 lines, about as far as a web browser), and the
-wheel zooms the photo and the map by the same step whatever that setting is. Drag the
+scroll at a time"; at the usual 3 lines, about as far as a web browser), always 3 lines on
+Linux, and on a Mac the further the faster you turn the wheel. The
+wheel zooms the photo and the map by the same step whatever that setting is. On a Mac's
+trackpad, two fingers do what the wheel does, and spreading them zooms too. Drag the
 filmstrip's top edge to make it taller or smaller; the thumbnails grow with it, and the height is
 kept. When you step through the photos with the keys, the filmstrip stays where it is
 until the photo would leave it, and then moves only as far as it must, as in
@@ -111,7 +162,7 @@ wheel) returns to the whole photo. **F** shows only the photo, fullscreen (Light
 full-screen preview). **F11** makes the window itself fullscreen, as in browsers and
 Explorer, and keeps whatever layout you are in, such as the folder view with its
 filmstrip and panels. **Esc** steps back one level at a time. Double-click the
-window's title bar to maximize it. The window reopens the way you left it, including
+window's title bar (on Linux the toolbar's empty stretch) to maximize it. The window reopens the way you left it, including
 maximized, on the same monitor. A compact floating toolbar sits at the
 top center of the photo. It overlays the image without reserving a full-width strip
 or reducing the canvas. Wider windows add the filename, camera, and available
@@ -126,15 +177,15 @@ already showing at the current window width. Right-click the image for the full 
 
 Preferences remember the opening view, **Always show the toolbar over the photo**,
 fullscreen, Fit/Fill choice, photo background, and slideshow interval.
-**Appearance → Color mode** chooses a light or a dark window; **As Windows** follows the
-Windows setting and changes with it. **Photo background** is **As color mode** by
+**Appearance → Color mode** chooses a light or a dark window; **As Windows** (**As macOS** on a
+Mac, **As the system** on Linux) follows the system's setting and changes with it. **Photo background** is **As color mode** by
 default, so the photo area, the floating toolbar and the labels on a photo are light or
 dark with the rest of the window. **Always dark** keeps a charcoal background for
 judging colour, also in the light color mode; the toolbar and labels on it are then dark
 too. Focused photos
 use Fill by default; choose Fit in preferences to keep every edge of the photo visible.
 
-**Top row in place of the title bar (trial)** in the preferences removes the window's
+**Top row in place of the title bar (trial)** in the preferences on Windows removes the window's
 title bar: minimize, maximize and close move to the right end of the top row, and the
 window is moved by the empty stretch of that row. The focused photo view gets a slim
 strip with the photo's name instead. In a narrow window the view switch shows icons
@@ -221,8 +272,8 @@ photo does not jump away while you are culling.
 
 **Ctrl+B** or the button at the left end of the top row shows
 a panel of folders on the left. Add the folder that holds your photos with the folder
-button at the top right of the panel; its subfolders appear under it, and lines link
-each folder to the one it is in. The arrow in front of a folder (or a double-click)
+button at the top right of the panel; its subfolders appear under it, and a thin line
+shows how far each folder reaches. The arrow at the right end of a folder (or a double-click)
 opens and closes it in the tree, a click on its name shows its photos, with those of
 its subfolders while the subfolder switch beside the folder button (the small tree
 icon) is lit (the folders that are shown along are tinted). **Ctrl+click** adds another
@@ -240,7 +291,8 @@ in the focused photo view.
 
 A folder's subfolders are listed when you
 open it in the tree, in the background, and listed again each time you open it there;
-hidden and system folders are left out, and a folder that cannot be read then (a
+hidden and system folders are left out, on a Mac also what the Finder shows as a single
+file, such as the library of the Photos app, and a folder that cannot be read then (a
 drive that is not plugged in) turns grey. A folder you open with **File → Open
 folder…**, a recent folder, one you drop on the window or open from Explorer joins the
 tree, shown open; if it lies inside a folder that is in the tree already, the tree
@@ -284,8 +336,11 @@ folder dialog starts where you last copied or moved photos to.
   sidecar where it is; when a RAW and a HEIC share one sidecar and only one of them
   moves, the sidecar is copied so both keep it.
 - Moving to another drive copies and then deletes, keeping the files' modified date,
-  as Explorer does. Moved photos leave the filmstrip; the next photo that stayed is
+  as Explorer does. On a Mac and on Linux the copy is compared with the original first, and
+  a Mac's tags and other attributes come along. Moved photos leave the filmstrip; the next photo that stayed is
   shown. Until a move is done, its photos cannot be rated or flagged.
+- A photo that is locked in the Finder, or whose permissions forbid deleting it, is not
+  moved. A copy of it is protected in the same way.
 - Ratings kept only in Photo Desk (for example for WebP or GIF, or with saving to
   files switched off) follow the photos to their new place.
 
@@ -757,7 +812,8 @@ exclusion (such as "Camera is not …").
 
 The interface is available in English (built in) and German. Choose the language
 under **Preferences → General → Language**; it applies as soon as the preferences are saved.
-A file `lang\<code>.toml` beside `Photo Desk.exe` adds a language: copy
+A file `lang\<code>.toml` beside `Photo Desk.exe` adds a language (on Linux in
+`/usr/lib/photo-desk/lang`, on a Mac inside the app in `Contents/Resources/lang`): copy
 `lang\en.toml`, translate the texts in quotes, and keep the `{placeholders}`. A text a
 file leaves out is shown in English. Key names follow the language too (Ctrl is
 shown as Strg in German); stored shortcuts, filters, and presets use internal names
@@ -773,13 +829,14 @@ with slashes is read in the order of the chosen date format.
 
 Not translated: values read from the photos (for example `landscape` or a flash
 mode), the names of EXIF, XMP, and IPTC tags, rare technical error details, and the
-entries the viewer registers in Explorer's right-click menu.
+entries the viewer registers in Explorer's right-click menu. The dialogs for choosing
+files and folders come from the system and speak its language.
 
 ## Formats and loading behavior
 
 The viewer supports JPEG, PNG, GIF, TIFF, WebP, BMP, ICO, PNM, TGA, DDS, QOI, PCX,
-JPEG 2000, and supported Photoshop PSD composites, plus formats handled by available
-Windows imaging codecs. A recognized extension is not a promise that every encoding
+JPEG 2000, and supported Photoshop PSD composites, plus HEIC/HEIF, AVIF and camera RAW as
+described below. On Windows, available imaging codecs handle further files. A recognized extension is not a promise that every encoding
 variant or camera model can be decoded. JPEG 2000 color-space support and PSD
 composite support are limited; PSB is not supported.
 
@@ -793,10 +850,11 @@ consistency for detail: zooming beyond the preview then shows LibRaw's neutral
 development, which looks flatter than the camera rendering. The information panel's
 **RAW rendering** row says which one is shown.
 
-HEIC/HEIF uses Windows imaging codecs when available, with a bundled libheif HEVC
+On Windows, HEIC/HEIF uses Windows imaging codecs when available, with a bundled libheif HEVC
 fallback. **AVIF currently requires a compatible Windows AV1 imaging codec**; the
 bundled libheif build does not provide an AV1 decoder. Keep the bundled codec DLLs
-with the application. Compression variants and metadata availability can differ
+with the application. On a Mac, macOS reads both formats, and on Linux the system's libheif,
+which is installed together with Photo Desk. Compression variants and metadata availability can differ
 between containers.
 
 Previews are decoded at your screen's size, so Fit and Fill show a sharp photo without
@@ -816,8 +874,8 @@ reading several hundred megabytes. Thumbnail and preview caches are bounded at
 decoder buffers require additional memory.
 
 The interface, scheduling, filtering, persistence, and rendering are Rust code.
-Windows Imaging Component, LibRaw, libheif, and Rust image decoders perform the image
-work.
+LibRaw, libheif, Rust image decoders and the system's own readers (Windows Imaging Component,
+ImageIO on a Mac) perform the image work.
 
 A useful preview in under a second remains a target, not a guarantee for arbitrary
 files or hardware. Large PNG/TIFF, progressive JPEG, full RAW development, unusual
@@ -833,7 +891,7 @@ and HEIC/HEIF files get an `.xmp` sidecar with the same name, which Lightroom, B
 and Capture One read. Existing sidecars keep all their other content, such as Lightroom
 develop settings. Only the XMP packet changes; image data and other metadata are
 copied byte for byte, and the file is replaced atomically while keeping its creation
-date. Other formats (WebP, GIF, BMP, and so on) keep their review only in Photo Desk.
+date (Linux has no way to set that one). Other formats (WebP, GIF, BMP, and so on) keep their review only in Photo Desk.
 Turn this off under **Preferences → Files → Save ratings, flags, keywords and positions
 in the photo files**.
 
@@ -857,7 +915,11 @@ Windows' field, or metadata that would outgrow what a JPEG can hold. The extra X
 block that phones add for depth maps and motion photos is not in the way; it is copied
 as it is.
 
-The keyword lists are kept in `%LOCALAPPDATA%\Photo Desk\keywords.json`. They only
+A write-protected photo stays untouched as well. On a Mac that includes one that is locked
+in the Finder and one whose permissions forbid deleting it, because saving puts a new
+version of the photo in its place. Photo Desk says so and keeps the rating or flag itself.
+
+The keyword lists are kept in `keywords.json` in the [settings folder](#settings-folder). They only
 remember names for the tree and the type-ahead; deleting the file loses no keyword in
 any photo.
 
@@ -869,12 +931,12 @@ photos that changed since (the photo or its `.xmp` sidecar) are read again. A fi
 not clear one kept by Photo Desk. Lightroom reads changed XMP after **Metadata → Read
 Metadata from Files**.
 
-Photo Desk also keeps an index at `%LOCALAPPDATA%\Photo Desk\reviews.json` for
+Photo Desk also keeps an index in `reviews.json` in the settings folder for
 fast filtering. Entries use absolute image paths. Ratings given before XMP saving existed stay in this index until a photo
 is rated again. CSV export columns are `path`, `name`, `rating`, and `flag`.
 
 What was read from the photos (details, keywords, and the ratings and flags in the
-files) and their thumbnails are kept in `%LOCALAPPDATA%\Photo Desk\store`, per photo
+files) and their thumbnails are kept in `store` in the settings folder, per photo
 folder, so a folder seen before is ready at once. A thumbnail is used only while its
 photo is unchanged; a rating, keywords or a position that Photo Desk writes into a
 photo keep its thumbnail. Deleting that folder is safe: both are then made again. It
@@ -883,9 +945,30 @@ recently goes first, folders outside the tree before those in it, and the prepar
 the background stops (the ring beside **Folders** shows an exclamation mark). **Preferences → Files** shows its size and can empty it; the
 preparing then rests until Photo Desk starts again.
 
-Native preferences and filter presets are stored in
-`%LOCALAPPDATA%\Photo Desk\settings.json`. Saves replace the JSON files atomically; damaged data is backed up
+Preferences and filter presets are stored in
+`settings.json` in the settings folder. Saves replace the JSON files atomically; damaged data is backed up
 before replacement. Saving preferences never touches photo files.
+
+### Settings folder
+
+Everything Photo Desk keeps for itself is in one folder, which **Help → About Photo Desk**
+names:
+
+- Windows: `%LOCALAPPDATA%\Photo Desk`
+- macOS: `~/Library/Application Support/Photo Desk`
+- Linux: `~/.local/share/Photo Desk`, or `Photo Desk` in `$XDG_DATA_HOME` when that is set
+
+The environment variable `PHOTO_DESK_DATA_DIR` names another folder, for instance to try
+something without touching your settings. On a Mac and on Linux a window started that way is
+separate from one that is open already; on Windows close that one first.
+
+On a Mac, macOS keeps a small file of its own as well,
+`~/Library/Preferences/io.github.norfila.photo-desk.plist`, with the size of the dialogs for
+choosing files and the folders last chosen in them.
+
+To remove Photo Desk, delete its folder on Windows, move it from the Applications folder to
+the Trash on a Mac, or run `sudo apt remove photo-desk` on Linux. The settings folder stays
+until you delete it too. Ratings, keywords and positions saved with your photos stay there.
 
 ## Keyboard
 
@@ -893,6 +976,8 @@ Defaults follow Lightroom Classic. Change any of them under **Preferences → Ke
 Change…** (or **Customize shortcuts…** in the **F1** list): click **+** and press
 the new key, or click a key to remove it. A key already in use moves to the new
 command. **Reset to Lightroom Classic defaults** restores everything.
+
+On a Mac **⌘** takes the place of Ctrl and **⌥** that of Alt in this list.
 
 | Key | Action |
 | --- | --- |
@@ -905,7 +990,7 @@ command. **Reset to Lightroom Classic defaults** restores everything.
 | C | Compare view (Left / Right: candidate; Up: make select; Down: swap) |
 | Ctrl+Shift+S / Ctrl+Shift+M | Statistics / map |
 | F | Fullscreen |
-| F11 | Fullscreen with panels (keeps the current layout) |
+| F11 (Mac: ⌃⌘F) | Fullscreen with panels (keeps the current layout) |
 | Esc | Back one step: stop the slideshow; leave fullscreen; from a photo opened on the map, back to the map; close the open place; leave statistics, map, compare, or the photo view |
 | Z or Space | Toggle zoom between fit and 100% |
 | Ctrl+= / Ctrl+− | Zoom in / out |
@@ -937,9 +1022,13 @@ command. **Reset to Lightroom Classic defaults** restores everything.
 | Ctrl+/ or F1 | Keyboard shortcuts |
 
 On keyboards where `[`, `]`, or `=` need AltGr or Shift (such as German), those
-characters still work as typed; you can also assign any other key in the editor.
+characters still work as typed; you can also assign any other key in the editor. On a
+Mac with a German keyboard the two keys for rotating (⌘] and ⌘[) cannot be typed; assign
+others there.
 
 ## Build and verify the Rust application
+
+### On Windows
 
 Use 64-bit Windows 10/11 with Rust stable for the Microsoft (MSVC) toolchain, its
 C++ build tools, and a Windows resource compiler (`rc.exe` or Zig). The GNU Rust
@@ -954,13 +1043,43 @@ The default build uses the local Cargo dependency cache and does not download or
 install toolchains. On a new development machine, install the toolchain yourself and
 use `-Online` for the first Cargo dependency download. The build stages the portable
 folder at `dist\Photo Desk` and optionally creates
-`dist\photo-desk-<version>-windows-x64.zip`. `setup.cmd` is a compatibility entry for an
+`dist\photo-desk-<version>-windows-x64-portable.zip` and, if
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) is there, the installer beside it.
+`setup.cmd` is a compatibility entry for an
 explicit, hidden offline build, with failures recorded in the temporary build log.
 `build.cmd` builds and packages Rust from a development terminal.
 
 Native codec DLLs and their license texts come from `rust-viewer\assets\codecs`. See [Rust build notes](../rust-viewer/README.md) and
 [native component notices](../rust-viewer/THIRD_PARTY_NOTICES.md) for dependencies and
-redistribution details. This is an unsigned portable build, with no automatic updater.
+redistribution details. The files are unsigned, and there is no automatic updater.
+
+### On macOS and Linux
+
+Use Rust stable, Python 3 and a C++ compiler: Xcode's command line tools on a Mac,
+`build-essential`, `zlib1g-dev` and `curl` on Ubuntu and Debian. A Mac needs Rust for both
+kinds of processor (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`).
+
+```sh
+python3 scripts/package.py
+```
+
+It creates `dist/photo-desk-<version>-macos-universal.dmg` on a Mac and
+`dist/photo-desk-<version>-linux-x64.deb` or `-arm64.deb` on Linux, and checks what is in
+them. The first run downloads the source code of LibRaw and libjpeg-turbo and builds the RAW
+library from it (`scripts/build-codecs.py`). Add `--online` when Cargo's packages are not on
+the computer yet. On a Mac, `--trial FOLDER` makes an app with settings of its own instead,
+which can be used beside an installed Photo Desk.
+
+`cargo test --release` in `rust-viewer` runs the tests, once the RAW library is built.
+
+### On GitHub
+
+**Actions → Release files → Run workflow** builds the downloads for all systems from one
+commit. It runs the tests on every system, tries the finished files there
+(`scripts/try-app.py`) and puts them into a draft release with their checksums. The
+pictures it takes of every view are attached to the run.
+
+### Check photos
 
 Verify local images using isolated review/settings data and capture the actual UI:
 
@@ -968,6 +1087,8 @@ Verify local images using isolated review/settings data and capture the actual U
 & ".\dist\Photo Desk\Photo Desk.exe" --verify .\artifacts\my-check "D:\Photos\photo.jpg" "D:\Photos\photo.NEF"
 & ".\dist\Photo Desk\Photo Desk.exe" --verify-codecs .\artifacts\my-codecs "D:\Photos\photo.jpg"
 ```
+
+On a Mac the program is `Photo Desk.app/Contents/MacOS/photo-desk`, on Linux `photo-desk`.
 
 `--verify` records screenshots, image availability, and viewing modes in the output
 directory. `--verify-codecs` records thumbnail/preview decoding and metadata in

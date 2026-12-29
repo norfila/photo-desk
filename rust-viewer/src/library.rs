@@ -2,6 +2,7 @@
 //! flags for fast filtering; `review_xmp` also records them in the photos.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -80,6 +81,17 @@ pub fn path_key(path: &Path) -> String {
     }
 }
 
+/// A path's text as paths are compared. Windows takes no notice of upper and
+/// lower case. Elsewhere it can make the difference between two folders, and
+/// a path comes as the disk spells it.
+pub fn compared(path: &str) -> Cow<'_, str> {
+    if cfg!(windows) { path.to_lowercase().into() } else { path.into() }
+}
+/// Whether two paths name the same place, or two names the same file.
+pub fn same_place(left: &str, right: &str) -> bool {
+    if cfg!(windows) { left.eq_ignore_ascii_case(right) } else { left == right }
+}
+
 /// Compares numeric runs without parsing them, so enormous file numbers work.
 pub fn natural_compare(left: &str, right: &str) -> Ordering {
     let a = left.to_lowercase();
@@ -120,7 +132,8 @@ pub fn natural_compare(left: &str, right: &str) -> Ordering {
         .then_with(|| left.cmp(right))
 }
 
-/// A folder as the program lists it: not a hidden or a system folder.
+/// A folder as the program lists it: not a hidden or a system folder, and on
+/// a Mac none that the Finder shows as a file, such as the Photos library.
 pub fn listed_folder(entry: &fs::DirEntry) -> bool {
     let folder = entry.file_type().is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()));
     #[cfg(windows)]
@@ -130,8 +143,20 @@ pub fn listed_folder(entry: &fs::DirEntry) -> bool {
         entry.metadata().is_ok_and(|data| data.file_attributes() & HIDDEN_OR_SYSTEM == 0)
     };
     #[cfg(not(windows))]
-    let shown = !entry.file_name().to_string_lossy().starts_with('.');
+    let shown = !hidden_name(entry);
+    #[cfg(target_os = "macos")]
+    let shown = shown && {
+        use std::os::macos::fs::MetadataExt;
+        const HIDDEN: u32 = 0x8000;
+        entry.metadata().is_ok_and(|data| data.st_flags() & HIDDEN == 0) && !crate::platform::looks_like_a_file(&entry.path())
+    };
     folder && shown
+}
+/// A name beginning with a dot hides a file or folder on macOS and Linux. On
+/// memory cards and USB sticks a Mac keeps what does not fit into a photo
+/// there in a hidden file beside it: `._IMG_1.JPG`, which is no photo.
+fn hidden_name(entry: &fs::DirEntry) -> bool {
+    cfg!(not(windows)) && entry.file_name().as_encoded_bytes().starts_with(b".")
 }
 
 /// Whether a folder's photos are shown, of the folders that were chosen to
@@ -178,7 +203,7 @@ pub fn discover_images(folder: &Path, recursive: bool) -> io::Result<Vec<PathBuf
                 if recursive && listed_folder(&entry) {
                     let _ = scan(&path, true, output);
                 }
-            } else if is_image(&path) && (kind.is_file() || (kind.is_symlink() && path.is_file())) {
+            } else if is_image(&path) && !hidden_name(&entry) && (kind.is_file() || (kind.is_symlink() && path.is_file())) {
                 output.push(path);
             }
         }
@@ -289,7 +314,7 @@ impl ReviewStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return store,
             Err(e) => {
                 store.load_failed = true;
-                store.load_warning = Some(crate::lang::tf("error.review_access", &[("error", &e.to_string())]));
+                store.load_warning = Some(crate::lang::tf("error.review_access", &[("error", &crate::platform::reason(&e))]));
                 return store;
             }
         };
@@ -501,33 +526,37 @@ fn csv_escape(value: &str) -> String {
 pub fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
+/// Where the system wants programs to keep their data.
 fn local_data_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(path);
-    }
     #[cfg(windows)]
     {
+        if let Some(path) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(path);
+        }
         PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_else(|| ".".into()))
             .join("AppData")
             .join("Local")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into()))
-                    .join(".local")
-                    .join("share")
-            })
+        std::env::home_dir().unwrap_or_else(|| ".".into()).join("Library").join("Application Support")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        // Only a full path counts, as the rule for this variable says.
+        let set = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
+        set.unwrap_or_else(|| std::env::home_dir().unwrap_or_else(|| ".".into()).join(".local").join("share"))
     }
 }
 
 /// The app's own folder in the local application data: settings, the review
-/// index, keyword lists, the photo store and map tiles.
+/// index, keyword lists, the photo store and map tiles. The variable
+/// `PHOTO_DESK_DATA_DIR` names another one, so that a trial has settings of
+/// its own, and on macOS and Linux a window of its own.
 pub fn app_data_dir() -> PathBuf {
     static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    FOLDER.get_or_init(|| data_folder_in(&local_data_dir())).clone()
+    let own = || std::env::var_os("PHOTO_DESK_DATA_DIR").filter(|path| !path.is_empty()).map(PathBuf::from);
+    FOLDER.get_or_init(|| own().unwrap_or_else(|| data_folder_in(&local_data_dir()))).clone()
 }
 
 /// "Photo Desk" in `base`. The app was called "Photo viewer" before, and its
@@ -594,17 +623,18 @@ pub fn atomic_write(destination: &Path, bytes: &[u8]) -> io::Result<()> {
             .open(&temporary)?;
         handle.write_all(bytes)?;
         handle.flush()?;
+        #[cfg(windows)]
         handle.sync_all()?;
+        #[cfg(not(windows))]
+        crate::platform::sync(&handle)?;
         drop(handle);
         replace_file(&temporary, destination)
     })();
-    let _ = fs::remove_file(&temporary);
+    let _ = crate::platform::discard(&temporary);
     result
 }
 #[cfg(not(windows))]
-fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::rename(source, destination)
-}
+use crate::platform::replace as replace_file;
 #[cfg(windows)]
 fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
@@ -675,6 +705,29 @@ mod tests {
         #[cfg(windows)]
         {
             let hidden = std::process::Command::new("attrib").arg("+h").arg(dir.join("sub/kept away")).status();
+            assert!(hidden.is_ok_and(|status| status.success()));
+            assert_eq!(discover_images(&dir, true).unwrap().len(), 4);
+        }
+        #[cfg(not(windows))]
+        {
+            // Hidden by its name, as is what a Mac keeps beside each photo
+            // on a memory card.
+            fs::rename(dir.join("sub/kept away"), dir.join("sub/.kept away")).unwrap();
+            for name in ["._Image10.JPG", "sub/._image3.avif", ".hidden.png"] {
+                fs::write(dir.join(name), b"not a picture").unwrap();
+            }
+            assert_eq!(discover_images(&dir, true).unwrap().len(), 4);
+            assert_eq!(discover_images(&dir, false).unwrap().len(), 3);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Folders the Finder hides, and those it shows as a file.
+            for inside in ["sub/put away/a.jpg", "sub/Mine.photoslibrary/originals/b.jpg"] {
+                fs::create_dir_all(dir.join(inside).parent().unwrap()).unwrap();
+                fs::write(dir.join(inside), b"").unwrap();
+            }
+            assert_eq!(discover_images(&dir, true).unwrap().len(), 5, "the first is still an ordinary folder");
+            let hidden = std::process::Command::new("chflags").arg("hidden").arg(dir.join("sub/put away")).status();
             assert!(hidden.is_ok_and(|status| status.success()));
             assert_eq!(discover_images(&dir, true).unwrap().len(), 4);
         }

@@ -1,6 +1,9 @@
 //! Keyboard shortcuts. The defaults follow Lightroom Classic on Windows, and
 //! every command can be rebound in Preferences. Only differences from the
 //! defaults are saved, so later default improvements still reach users.
+//!
+//! On a Mac the Command key does what Ctrl does elsewhere. Settings say
+//! "Ctrl" for both, so that they fit every system.
 
 use eframe::egui::{self, Key, Modifiers, RichText};
 use std::collections::BTreeMap;
@@ -92,6 +95,10 @@ pub struct CommandInfo {
     pub defaults: &'static [&'static str],
 }
 
+const MAC: bool = cfg!(target_os = "macos");
+/// F11 shows the desktop on a Mac, and the app does not get to see it.
+const FULLSCREEN: &str = if MAC { "Control+Ctrl+F" } else { "F11" };
+
 const NAVIGATE: &str = "Navigation";
 const VIEW: &str = "View";
 const REVIEW: &str = "Rating and flags";
@@ -100,7 +107,7 @@ const SELECTION: &str = "Selection";
 const APP: &str = "Files and app";
 
 macro_rules! command {
-    ($command:expr, $id:literal, $label:literal, $group:expr, [$($key:literal),*]) => {
+    ($command:expr, $id:literal, $label:literal, $group:expr, [$($key:expr),*]) => {
         CommandInfo { command: $command, id: $id, label: $label, group: $group, defaults: &[$($key),*] }
     };
 }
@@ -121,7 +128,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     command!(Command::GpsMarkers, "gps-markers", "GPS badges on thumbnails", VIEW, []),
     command!(Command::TileKeywords, "tile-keywords", "Keywords under thumbnails", VIEW, []),
     command!(Command::Fullscreen, "fullscreen", "Fullscreen", VIEW, ["F"]),
-    command!(Command::WindowFullscreen, "window-fullscreen", "Fullscreen with panels", VIEW, ["F11"]),
+    command!(Command::WindowFullscreen, "window-fullscreen", "Fullscreen with panels", VIEW, [FULLSCREEN]),
     command!(Command::Exit, "exit", "Back one step", VIEW, ["Escape"]),
     command!(Command::ToggleZoom, "toggle-zoom", "Toggle zoom (fit ↔ 100%)", VIEW, ["Z", "Space"]),
     command!(Command::ZoomIn, "zoom-in", "Zoom in", VIEW, ["Ctrl+Equals", "Ctrl+Plus"]),
@@ -201,9 +208,12 @@ pub fn info(command: Command) -> &'static CommandInfo {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KeyCombo {
+    /// Ctrl, or the Command key of a Mac.
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+    /// The Control key of a Mac.
+    pub control: bool,
     pub key: Key,
 }
 
@@ -244,6 +254,7 @@ impl KeyCombo {
             ctrl: false,
             shift: false,
             alt: false,
+            control: false,
             key: Key::A,
         };
         let mut rest = text.trim();
@@ -258,6 +269,9 @@ impl KeyCombo {
             } else if lower.starts_with("alt+") && rest.len() > 4 {
                 combo.alt = true;
                 rest = &rest[4..];
+            } else if MAC && lower.starts_with("control+") && rest.len() > 8 {
+                combo.control = true;
+                rest = &rest[8..];
             } else {
                 break;
             }
@@ -269,13 +283,15 @@ impl KeyCombo {
         format!("{}{}", self.prefix(), self.key.name())
     }
     /// The combination as the interface shows it, with the keys named as the
-    /// language's keyboards name them (Ctrl is Strg on German keyboards).
+    /// language's keyboards name them (Ctrl is Strg on German keyboards). A
+    /// Mac shows their signs, in the order of its menus.
     pub fn label(&self) -> String {
+        let (ctrl, alt, shift, control) = ((self.ctrl, "key.ctrl"), (self.alt, "key.alt"), (self.shift, "key.shift"), (self.control, "key.control"));
         let mut text = String::new();
-        for (held, name) in [(self.ctrl, "key.ctrl"), (self.alt, "key.alt"), (self.shift, "key.shift")] {
+        for (held, name) in if MAC { [control, alt, shift, ctrl] } else { [control, ctrl, alt, shift] } {
             if held {
                 text.push_str(crate::lang::t(name));
-                text.push('+');
+                text.push_str(BETWEEN_KEYS);
             }
         }
         text + &key_label(self.key)
@@ -283,6 +299,9 @@ impl KeyCombo {
     /// The modifiers as settings store them, in English whatever the language.
     fn prefix(&self) -> String {
         let mut text = String::new();
+        if self.control {
+            text.push_str("Control+");
+        }
         if self.ctrl {
             text.push_str("Ctrl+");
         }
@@ -296,17 +315,20 @@ impl KeyCombo {
     }
     /// Recognize a key press. Digits also match by physical position (Shift+1
     /// types "!" on US keyboards and "=" is Shift+0 on German ones); for
-    /// punctuation, Shift and AltGr are part of typing the character itself.
+    /// punctuation, Shift and AltGr are part of typing the character itself,
+    /// and on a Mac the Option key.
     pub fn matches(&self, key: Key, physical: Option<Key>, modifiers: Modifiers) -> bool {
         let same_key = self.key == key || (is_digit(self.key) && physical == Some(self.key));
         if !same_key {
             return false;
         }
-        let mut ctrl = modifiers.ctrl || modifiers.command;
+        let (mut ctrl, control) = held(modifiers);
         let mut alt = modifiers.alt;
         let mut shift = modifiers.shift;
         if is_symbol(self.key) {
-            if ctrl && alt && !self.ctrl && !self.alt {
+            if MAC {
+                alt &= self.alt;
+            } else if ctrl && alt && !self.ctrl && !self.alt {
                 ctrl = false;
                 alt = false;
             }
@@ -314,7 +336,7 @@ impl KeyCombo {
                 shift = false;
             }
         }
-        ctrl == self.ctrl && alt == self.alt && shift == self.shift
+        ctrl == self.ctrl && control == self.control && alt == self.alt && shift == self.shift
     }
     /// The combination a key press would be stored as in the editor.
     pub fn from_press(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Option<Self> {
@@ -326,15 +348,26 @@ impl KeyCombo {
             _ => key,
         };
         let symbol = is_symbol(key);
-        let altgr = symbol && modifiers.ctrl && modifiers.alt;
+        let (ctrl, control) = held(modifiers);
+        let altgr = symbol && modifiers.alt && (MAC || ctrl);
         Some(KeyCombo {
-            ctrl: (modifiers.ctrl || modifiers.command) && !altgr,
+            ctrl: ctrl && (MAC || !altgr),
             alt: modifiers.alt && !altgr,
             shift: modifiers.shift && !symbol,
+            control,
             key,
         })
     }
 }
+/// What stands between the keys of a combination.
+pub const BETWEEN_KEYS: &str = if MAC { "" } else { "+" };
+
+/// Whether the key for "Ctrl" is held, and whether a Mac's Control key is.
+fn held(modifiers: Modifiers) -> (bool, bool) {
+    if MAC { (modifiers.command, modifiers.ctrl) } else { (modifiers.ctrl || modifiers.command, false) }
+}
+/// Ctrl, or the Command key of a Mac, for a key that is looked at directly.
+pub const CTRL: Modifiers = if MAC { Modifiers::COMMAND } else { Modifiers::CTRL };
 
 pub fn key_label(key: Key) -> String {
     let named = match key {
@@ -631,7 +664,8 @@ mod tests {
 
     const NONE: Modifiers = Modifiers::NONE;
     const SHIFT: Modifiers = Modifiers::SHIFT;
-    const CTRL: Modifiers = Modifiers::CTRL;
+    /// What is held for a "[" or "]" on a German keyboard.
+    const ALT_GR: Modifiers = if MAC { Modifiers::ALT } else { Modifiers { alt: true, ..Modifiers::CTRL } };
 
     #[test]
     fn defaults_parse_and_never_collide() {
@@ -664,7 +698,7 @@ mod tests {
         // German: Ctrl+"=" needs Shift; AltGr+9 types "]".
         assert_eq!(find(Key::Equals, Some(Key::Num0), CTRL | SHIFT), Some(Command::ZoomIn));
         assert_eq!(
-            find(Key::CloseBracket, Some(Key::Num9), CTRL | Modifiers::ALT),
+            find(Key::CloseBracket, Some(Key::Num9), ALT_GR),
             Some(Command::RateUp)
         );
         assert_eq!(find(Key::Z, None, NONE), Some(Command::ToggleZoom));
@@ -697,22 +731,22 @@ mod tests {
             let key = format!("command.group.{}", group.to_lowercase().replace(' ', "-"));
             assert_eq!(crate::lang::try_t(&key), Some(group), "{key}");
         }
-        for (key, label) in [
-            (Key::ArrowLeft, "Left"),
-            (Key::ArrowDown, "Down"),
-            (Key::Escape, "Esc"),
-            (Key::Enter, "Enter"),
-            (Key::Space, "Space"),
-            (Key::Delete, "Delete"),
-            (Key::Home, "Home"),
-            (Key::PageDown, "PageDown"),
-            (Key::F11, "F11"),
-            (Key::L, "L"),
+        for (key, label, on_a_mac) in [
+            (Key::ArrowLeft, "Left", "←"),
+            (Key::ArrowDown, "Down", "↓"),
+            (Key::Escape, "Esc", "esc"),
+            (Key::Enter, "Enter", "⏎"),
+            (Key::Space, "Space", "Space"),
+            (Key::Delete, "Delete", "⌦"),
+            (Key::Home, "Home", "fn←"),
+            (Key::PageDown, "PageDown", "fn↓"),
+            (Key::F11, "F11", "F11"),
+            (Key::L, "L", "L"),
         ] {
-            assert_eq!(key_label(key), label);
+            assert_eq!(key_label(key), if MAC { on_a_mac } else { label });
         }
         let combo = KeyCombo::parse("Ctrl+Alt+Shift+Left").unwrap();
-        assert_eq!(combo.label(), "Ctrl+Alt+Shift+Left");
+        assert_eq!(combo.label(), if MAC { "⌥⇧⌘←" } else { "Ctrl+Alt+Shift+Left" });
         assert_eq!(combo.storage(), "Ctrl+Alt+Shift+Left", "stored in English whatever the language");
         assert_eq!(KeyCombo::parse(&combo.storage()), Some(combo));
     }
@@ -762,10 +796,36 @@ mod tests {
             KeyCombo::parse("Shift+1")
         );
         assert_eq!(
-            KeyCombo::from_press(Key::OpenBracket, Some(Key::Num8), CTRL | Modifiers::ALT),
+            KeyCombo::from_press(Key::OpenBracket, Some(Key::Num8), ALT_GR),
             KeyCombo::parse("OpenBracket")
         );
-        assert_eq!(KeyCombo::parse("Ctrl+Shift+O").unwrap().label(), "Ctrl+Shift+O");
-        assert_eq!(KeyCombo::parse("Ctrl+CloseBracket").unwrap().label(), "Ctrl+]");
+        assert_eq!(KeyCombo::parse("Ctrl+Shift+O").unwrap().label(), if MAC { "⇧⌘O" } else { "Ctrl+Shift+O" });
+        assert_eq!(KeyCombo::parse("Ctrl+CloseBracket").unwrap().label(), if MAC { "⌘]" } else { "Ctrl+]" });
+    }
+
+    /// The Control key of a Mac is a key of its own, and no other system
+    /// takes it for Ctrl.
+    #[test]
+    fn a_mac_tells_command_from_control() {
+        let keymap = Keymap::new(&BTreeMap::new());
+        let with_both = CTRL | Modifiers::CTRL;
+        if !MAC {
+            assert_eq!(KeyCombo::parse("Control+Ctrl+F"), None);
+            assert_eq!(keymap.find(Key::F11, None, NONE), Some(Command::WindowFullscreen));
+            assert_eq!(keymap.find(Key::A, None, Modifiers::CTRL), Some(Command::SelectAll));
+            return;
+        }
+        assert_eq!(keymap.find(Key::F, None, with_both), Some(Command::WindowFullscreen));
+        assert_eq!(keymap.label(Command::WindowFullscreen).as_deref(), Some("⌃⌘F"));
+        assert_eq!(keymap.find(Key::F, None, CTRL), Some(Command::Filters));
+        assert_eq!(keymap.find(Key::A, None, Modifiers::CTRL), None);
+        let combo = KeyCombo::from_press(Key::K, Some(Key::K), Modifiers::CTRL | SHIFT).unwrap();
+        assert_eq!((combo.storage().as_str(), combo.label().as_str()), ("Control+Shift+K", "⌃⇧K"));
+        assert_eq!(KeyCombo::parse(&combo.storage()), Some(combo));
+        // Option types a character where the keyboard needs it for that, and
+        // is a key of a combination everywhere else.
+        assert_eq!(keymap.find(Key::OpenBracket, Some(Key::Num5), Modifiers::ALT), Some(Command::RateDown));
+        assert_eq!(keymap.find(Key::Num0, Some(Key::Num0), CTRL | Modifiers::ALT), Some(Command::Fill));
+        assert_eq!(keymap.find(Key::P, Some(Key::P), Modifiers::ALT), None);
     }
 }

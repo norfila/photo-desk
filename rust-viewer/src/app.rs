@@ -224,6 +224,19 @@ pub struct PhotoApp {
     /// F11: the window is fullscreen but keeps its layout (`fullscreen` is F,
     /// the photo-only fullscreen).
     window_fullscreen: bool,
+    /// Whether the window was fullscreen when it was last looked at.
+    #[cfg(target_os = "macos")]
+    was_fullscreen: Option<bool>,
+    /// `logic` has looked for news already in this pass.
+    #[cfg(not(windows))]
+    polled: bool,
+    /// The menu bar is in the top row. On a Mac it is at the top of the
+    /// screen.
+    menus_in_window: bool,
+    /// What was chosen there, and keys that are as good, until they are done.
+    #[cfg(target_os = "macos")]
+    waiting: VecDeque<mac_menus::Waiting>,
+    stirred: rest::Stirred,
     /// Distinct values per field, for the filter's suggestions and editors.
     facets: crate::filters::Facets,
     facets_dirty: bool,
@@ -257,6 +270,9 @@ pub struct PhotoApp {
     selection: Selection,
     /// What the open filmstrip right-click menu acts on.
     menu_targets: Vec<PathBuf>,
+    /// Waits for the system to make the app the default for photos.
+    #[cfg(not(windows))]
+    becoming_default: Option<Receiver<platform::MadeDefault>>,
     transfer_tx: Sender<TransferResult>,
     transfer_rx: Receiver<TransferResult>,
     /// A copy or move is running in the background; for a move, the photos
@@ -377,7 +393,7 @@ impl PhotoApp {
                             .into_iter()
                             .map(|(part, error)| WriteFailure {
                                 part,
-                                text: error.to_string(),
+                                text: platform::reason(&error),
                                 refusal: review_xmp::refusal(&error),
                             })
                             .collect();
@@ -413,6 +429,14 @@ impl PhotoApp {
             last_step: 1,
             rating_block_height: 70.,
             window_fullscreen: false,
+            #[cfg(target_os = "macos")]
+            was_fullscreen: None,
+            #[cfg(not(windows))]
+            polled: false,
+            menus_in_window: true,
+            #[cfg(target_os = "macos")]
+            waiting: VecDeque::new(),
+            stirred: rest::Stirred::watch(&ctx),
             facets: crate::filters::Facets::default(),
             facets_dirty: true,
             facets_built: now,
@@ -433,6 +457,8 @@ impl PhotoApp {
             map: map::MapUi::default(),
             selection: Selection::default(),
             menu_targets: Vec::new(),
+            #[cfg(not(windows))]
+            becoming_default: None,
             transfer_tx,
             transfer_rx,
             transferring: None,
@@ -600,7 +626,7 @@ impl PhotoApp {
     }
     fn save_settings(&mut self) {
         if let Err(e) = self.settings.save() {
-            self.notice(tf("notice.preferences_failed", &[("error", &e.to_string())]));
+            self.notice(tf("notice.preferences_failed", &[("error", &platform::reason(&e))]));
         }
     }
     fn open_dialog(&mut self, folder: bool) {
@@ -674,6 +700,7 @@ impl PhotoApp {
             self.folder_view = view_before;
         }
         self.grid_ask_again();
+        self.loader.try_failed_again();
         if external && selected.is_some() {
             self.focused = self.settings.preferences.external_focused;
             self.viewer_info = false;
@@ -724,15 +751,15 @@ impl PhotoApp {
                 if paths.len() == 1 {
                     if first.is_dir() {
                         files =
-                            library::discover_images(&first, inside).map_err(|e| e.to_string())?;
+                            library::discover_images(&first, inside).map_err(|e| platform::reason(&e))?;
                     } else {
-                        files = library::discover_siblings(&first).map_err(|e| e.to_string())?;
+                        files = library::discover_siblings(&first).map_err(|e| platform::reason(&e))?;
                     }
                 } else {
                     for p in paths {
                         if p.is_dir() {
                             files.extend(
-                                library::discover_images(&p, inside).map_err(|e| e.to_string())?,
+                                library::discover_images(&p, inside).map_err(|e| platform::reason(&e))?,
                             );
                         } else if library::is_image(&p) {
                             files.push(p);
@@ -969,6 +996,8 @@ impl PhotoApp {
         }
     }
     fn poll(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.menu_bar_step();
         while let Ok((path, metadata)) = self.information_rx.try_recv() {
             self.information_pending.remove(&path);
             self.information_order.retain(|p| p != &path);
@@ -1014,7 +1043,7 @@ impl PhotoApp {
             if !paths.is_empty() {
                 self.open_paths(paths, true);
             }
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.come_forward();
         }
         while let Ok((token, result, preferred, stored)) = self.scan_rx.try_recv() {
             if token != self.scan_token {
@@ -1126,7 +1155,7 @@ impl PhotoApp {
         // also those a replaced pass took in.
         if !self.record_pass && std::mem::take(&mut self.review_import_changed) {
             if let Err(error) = self.reviews.persist() {
-                self.notice(tf("notice.import_failed", &[("error", &error.to_string())]));
+                self.notice(tf("notice.import_failed", &[("error", &platform::reason(&error))]));
             }
             if self.filter.active() {
                 self.apply_filter(None);
@@ -1170,6 +1199,15 @@ impl PhotoApp {
                     Instant::now() + Duration::from_millis(frame.delay_ms.max(10) as u64);
             }
         }
+        #[cfg(not(windows))]
+        match self.becoming_default.as_ref().map(Receiver::try_recv) {
+            Some(Ok(made)) => {
+                self.becoming_default = None;
+                self.became_default(made);
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.becoming_default = None,
+            _ => (),
+        }
         while let Ok((mode, destination, report)) = self.transfer_rx.try_recv() {
             self.transferring = None;
             self.transfer_done(mode, &destination, report);
@@ -1189,6 +1227,33 @@ impl PhotoApp {
             }
             self.slide_due = Instant::now()
                 + Duration::from_secs(self.settings.preferences.slideshow_seconds as u64);
+        }
+    }
+    /// The window shows itself: it has something new, or something to ask.
+    fn come_forward(&self) {
+        #[cfg(not(windows))]
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // The window toolkit leaves a hidden app hidden.
+        #[cfg(target_os = "macos")]
+        platform::come_forward();
+        // Under Wayland no window can put itself in front. The desktop tells
+        // the user then that this one is waiting.
+        #[cfg(target_os = "linux")]
+        if self.ctx.input(|input| input.viewport().focused) != Some(true) {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+    }
+    /// Before each drawing, and alone while the window is covered or in the
+    /// Dock: photos opened from outside, results of the work in the
+    /// background and closing do not wait until somebody looks.
+    #[cfg(not(windows))]
+    fn go_on_unseen(&mut self, ctx: &Context) {
+        self.poll();
+        self.polled = true;
+        self.guard_close(ctx);
+        if let Some(due) = self.preview_due {
+            ctx.request_repaint_after(due.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
         }
     }
     fn apply_filter(&mut self, preferred: Option<PathBuf>) {
@@ -1509,7 +1574,7 @@ impl PhotoApp {
                     self.review_changed(photo);
                 }
                 Err(e) => {
-                    self.notice(tf("notice.rating_failed", &[("error", &e.to_string())]));
+                    self.notice(tf("notice.rating_failed", &[("error", &platform::reason(&e))]));
                     return;
                 }
             }
@@ -1530,7 +1595,7 @@ impl PhotoApp {
                     self.review_changed(photo);
                 }
                 Err(e) => {
-                    self.notice(tf("notice.flag_failed", &[("error", &e.to_string())]));
+                    self.notice(tf("notice.flag_failed", &[("error", &platform::reason(&e))]));
                     return;
                 }
             }
@@ -1610,7 +1675,7 @@ impl PhotoApp {
         match platform::save_csv_path() {
             Ok(Some(path)) => match self.reviews.export_csv(&self.paths, &path) {
                 Ok(()) => self.notice(t("notice.exported")),
-                Err(e) => self.notice(e.to_string()),
+                Err(e) => self.notice(platform::reason(&e)),
             },
             Ok(None) => (),
             Err(e) => self.notice(e),
@@ -1696,7 +1761,7 @@ impl PhotoApp {
         }
         if carried {
             if let Err(error) = self.reviews.persist() {
-                self.notice(tf("notice.rating_failed", &[("error", &error.to_string())]));
+                self.notice(tf("notice.rating_failed", &[("error", &platform::reason(&error))]));
             }
         }
         if moving && !report.done.is_empty() {
@@ -1874,6 +1939,22 @@ impl PhotoApp {
             value || self.fullscreen,
         ));
     }
+    /// The green button of a Mac's window switches fullscreen without asking
+    /// the app.
+    #[cfg(target_os = "macos")]
+    fn follow_fullscreen(&mut self, ctx: &Context) {
+        let now = ctx.input(|i| i.viewport().fullscreen);
+        if std::mem::replace(&mut self.was_fullscreen, now) == now {
+            return;
+        }
+        let now = now.unwrap_or(false);
+        if now != (self.fullscreen || self.window_fullscreen) {
+            self.window_fullscreen = now;
+            if self.fullscreen {
+                self.set_fullscreen(false);
+            }
+        }
+    }
     fn toggle_info(&mut self) {
         if self.focused || self.fullscreen {
             self.viewer_info = !self.viewer_info
@@ -1935,6 +2016,16 @@ impl PhotoApp {
             if again && !self.dialogs.busy() {
                 self.close_palette();
             }
+            #[cfg(target_os = "macos")]
+            if !again {
+                self.command_keys(false);
+            }
+            return;
+        }
+        // The menus of a Mac are grey until this is answered, and so are the
+        // keys they show.
+        #[cfg(target_os = "macos")]
+        if self.asks_first() {
             return;
         }
         if self.dialogs.busy()
@@ -1950,17 +2041,20 @@ impl PhotoApp {
             || self.fui.import.is_some()
             || self.stats_editor_open()
         {
+            #[cfg(target_os = "macos")]
+            self.command_keys(false);
             return;
         }
         self.grid_keys();
         self.location_keys();
         self.map_keys();
-        for command in self.pressed_commands() {
+        for command in self.pressed_commands(|_, _| true) {
             self.run_command(command);
         }
     }
-    /// The commands whose keys were pressed in the window being drawn.
-    fn pressed_commands(&self) -> Vec<Command> {
+    /// The commands whose keys were pressed in the window being drawn, of
+    /// those that are `wanted`.
+    fn pressed_commands(&self, wanted: impl Fn(egui::Key, egui::Modifiers) -> bool) -> Vec<Command> {
         let ctx = self.ctx.clone();
         let keymap = &self.keymap;
         ctx.input_mut(|input| {
@@ -1976,7 +2070,7 @@ impl PhotoApp {
                 else {
                     return true;
                 };
-                let Some(command) = keymap.find(*key, *physical_key, *modifiers) else {
+                let Some(command) = keymap.find(*key, *physical_key, *modifiers).filter(|_| wanted(*key, *modifiers)) else {
                     return true;
                 };
                 // Holding a key repeats navigation and zoom, never toggles or edits.
@@ -1996,6 +2090,11 @@ impl PhotoApp {
         // In its own window the editor answers its keys and no others: the
         // rest belongs to the main window.
         if self.location_editing() && (!self.location_command(command) || !self.place.embedded) {
+            // On a Mac the menu bar is there in front of both.
+            #[cfg(target_os = "macos")]
+            if !self.place.embedded {
+                self.key_for_the_main_window(command);
+            }
             return;
         }
         if self.map_command(command) {
@@ -2554,7 +2653,9 @@ impl PhotoApp {
                     if island_icon(ui, "bar-folders", IslandIcon::Sidebar, &hint, true, folders).clicked() {
                         self.toggle_folders();
                     }
-                    self.menu_bar(ui);
+                    if self.menus_in_window {
+                        self.menu_bar(ui);
+                    }
                     island_separator(ui);
                     // Stepping is done with the arrow keys, the filmstrip and
                     // the grid; the row only says where in the list one is.
@@ -3289,13 +3390,12 @@ impl PhotoApp {
     }
     /// The licences of the parts the app is built from, in Explorer.
     fn open_licenses(&mut self) {
-        let folder = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("licenses")))
+        let folder = platform::resources()
+            .map(|resources| resources.join("licenses"))
             .filter(|dir| dir.is_dir());
         match folder {
             Some(folder) => {
-                let _ = std::process::Command::new("explorer.exe").arg(folder).spawn();
+                platform::open_in_file_manager(&folder);
             }
             None => self.notice(t("notice.licenses")),
         }
@@ -3349,7 +3449,7 @@ impl PhotoApp {
             self.open_licenses();
         }
         if show_folder {
-            let _ = std::process::Command::new("explorer.exe").arg(&folder).spawn();
+            platform::open_in_file_manager(&folder);
         }
         self.about = open && !close;
     }
@@ -3428,7 +3528,7 @@ impl PhotoApp {
                                 let key = shortcuts::key_label;
                                 [
                                     (key(Key::Enter), "help.search_enter"),
-                                    (format!("{}+{}", t("key.alt"), key(Key::Enter)), "help.search_exclude"),
+                                    (format!("{}{}{}", t("key.alt"), shortcuts::BETWEEN_KEYS, key(Key::Enter)), "help.search_exclude"),
                                     (format!("{} / {}", key(Key::ArrowLeft), key(Key::ArrowRight)), "help.search_walk"),
                                     (format!("{} / {}", key(Key::Backspace), key(Key::Delete)), "help.search_remove"),
                                     (key(Key::Space), "help.search_pause"),
@@ -3577,13 +3677,12 @@ impl PhotoApp {
                         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     }
                     if response.hovered() {
-                        let delta = zoom_delta(&ctx, self.wheel_in_lines);
-                        if delta.abs() > 0.1 {
+                        if let Some(factor) = zoom_factor(&ctx, self.wheel_in_lines, 0.002) {
                             let pointer = ctx
                                 .input(|i| i.pointer.hover_pos())
                                 .unwrap_or(area.center());
                             self.view
-                                .set_zoom(self.view.zoom * (delta * 0.002).exp(), area, pointer);
+                                .set_zoom(self.view.zoom * factor as f32, area, pointer);
                         }
                         // Like ImageGlass: double-click shows actual pixels where you
                         // click; after any zoom it returns to the whole photo.
@@ -3601,7 +3700,7 @@ impl PhotoApp {
                 }
                 response.context_menu(|ui| {
                     ui.set_min_width(250.);
-                    self.shown_photo_menu(ui)
+                    self.shown_photo_menu(&mut menus::Menu::Drawn(ui))
                 });
             });
     }
@@ -3694,6 +3793,8 @@ impl PhotoApp {
         self.crop_factors_changed();
         self.ctx.set_theme(theme::preference(&self.settings.preferences.appearance));
         crate::caption::set_merged(self.settings.preferences.merge_title_bar);
+        #[cfg(target_os = "macos")]
+        self.update_menu_bar();
         if self.focused || self.fullscreen {
             self.view.sizing = self.preferred_sizing();
         }
@@ -3731,6 +3832,7 @@ impl PhotoApp {
                         self.read_folder_records();
                     }
                 }
+                #[cfg(windows)]
                 Action::SetupDefaults => match platform::register_default_viewer() {
                     Ok(()) => {
                         if let Err(e) = platform::open_default_apps() {
@@ -3739,8 +3841,36 @@ impl PhotoApp {
                     }
                     Err(e) => self.notice(e),
                 },
+                #[cfg(not(windows))]
+                Action::SetupDefaults => self.become_default(),
             }
         }
+    }
+    /// Asks the system to open photos in this app. The answer can take as long
+    /// as the user takes to give theirs; until then a second click does nothing.
+    #[cfg(not(windows))]
+    fn become_default(&mut self) {
+        if self.becoming_default.is_some() {
+            return;
+        }
+        let raw: BTreeSet<String> = self.paths.iter().filter(|path| library::is_raw(path)).map(|path| library::extension(path)).collect();
+        let (tx, rx) = mpsc::channel();
+        self.becoming_default = Some(rx);
+        let ctx = self.ctx.clone();
+        platform::become_default(raw.into_iter().collect(), move |made| {
+            let _ = tx.send(made);
+            ctx.request_repaint();
+        });
+    }
+    #[cfg(not(windows))]
+    fn became_default(&mut self, made: platform::MadeDefault) {
+        use platform::MadeDefault;
+        self.notice(match made {
+            MadeDefault::Kinds(done, meant) if done == meant => t("notice.default_app").to_owned(),
+            MadeDefault::Kinds(done, meant) => tf("notice.default_app_some", &[("done", &lang::count(done)), ("all", &lang::count(meant))]),
+            MadeDefault::WrongPlace => t("error.default_app_place").to_owned(),
+            MadeDefault::Failed => t("error.default_app").to_owned(),
+        });
     }
     /// Maximize the starting window if it was maximized last time, and show it
     /// once it has drawn at its final size.
@@ -3805,7 +3935,12 @@ impl PhotoApp {
                 self.title_bar = Some(pal().dark);
             }
         }
+        #[cfg(windows)]
         self.poll();
+        #[cfg(not(windows))]
+        if !std::mem::take(&mut self.polled) {
+            self.poll();
+        }
         self.poll_paste();
         self.escape_from_typing();
         self.guard_close(ctx);
@@ -3813,12 +3948,16 @@ impl PhotoApp {
         self.nearby_frame();
         self.map_frame();
         self.finish_startup(ctx);
+        #[cfg(target_os = "macos")]
+        self.follow_fullscreen(ctx);
         self.track_window(ctx);
         // Previews are decoded for the screen size, not a fixed 1920 pixels.
         let screen = ctx.content_rect().size() * ctx.pixels_per_point();
         self.loader
             .set_display_edge(screen.x.max(screen.y).round() as u32);
         self.capture_before(ctx);
+        #[cfg(target_os = "macos")]
+        self.end_typing(false);
         self.keyboard();
         if let Some(lines) = ctx.input(|i| {
             i.raw.events.iter().rev().find_map(|e| match e {
@@ -3921,6 +4060,8 @@ impl PhotoApp {
             EditorResult::Save(overrides) => {
                 self.settings.preferences.shortcuts = overrides;
                 self.keymap = Keymap::new(&self.settings.preferences.shortcuts);
+                #[cfg(target_os = "macos")]
+                self.update_menu_bar();
                 self.save_settings();
             }
             EditorResult::Open | EditorResult::Close => {}
@@ -3932,7 +4073,7 @@ impl PhotoApp {
             self.about_window(ctx);
         }
         if self.fullscreen
-            && self.pointer_at.elapsed() > Duration::from_secs(2)
+            && self.pointer_at.elapsed() > rest::POINTER_STAYS
             && !self.dialogs.busy()
             && !self.fui.palette_open
             && !self.chrome_menu_open
@@ -3949,29 +4090,21 @@ impl PhotoApp {
         }
         self.grid_timing_frame(ctx, frame_started.elapsed().as_secs_f64() * 1000.);
         self.caption_probe_frame(ctx);
-        let delay = if self
-            .image
-            .as_ref()
-            .is_some_and(|d| d.frames.len() > 1 && !self.movie_paused)
-        {
-            Duration::from_millis(10)
-        } else if self.preview_due.is_some()
-            || self.current.is_some() && self.image.is_none()
-            || self.capture.is_some()
-            || self.measurement.is_some()
-        {
-            Duration::from_millis(8)
-        } else if self.grid_timing.is_some() {
-            Duration::ZERO
-        } else {
-            Duration::from_millis(100)
-        };
-        ctx.request_repaint_after(delay);
+        if let Some(delay) = self.next_look(ctx) {
+            ctx.request_repaint_after(delay);
+        }
     }
 }
 impl eframe::App for PhotoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.render(ui)
+        self.render(ui);
+        // Whatever this drawing has changed: Quit may be next.
+        #[cfg(target_os = "macos")]
+        self.tell_about_quitting();
+    }
+    #[cfg(not(windows))]
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.go_on_unseen(ctx);
     }
     /// Verification screenshots can show a pointer resting on a control.
     fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
@@ -4005,6 +4138,7 @@ impl eframe::App for PhotoApp {
         }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.finish_photo_writes();
         if let Some(size) = self.window_normal_size {
             self.settings.window_size = [size.x, size.y];
         }
@@ -4056,10 +4190,6 @@ fn histogram_curves(histogram: &[[u32; 256]; 3]) -> [[f32; 256]; 3] {
     curves
 }
 
-/// Open Explorer with `path` selected.
-fn reveal_in_explorer(path: &Path) {
-    let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
-}
 fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -4220,6 +4350,12 @@ fn round_shape(rect: Rect, fill: Color32) -> egui::Shape {
         egui::Shape::rect_filled(rect, rect.height() / 2., fill)
     }
 }
+/// How wide `island_text` gets: `width` suits the English label; a longer
+/// translation gets the room it needs.
+fn island_text_width(ctx: &Context, text: &str, width: f32) -> f32 {
+    let text = ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), FontId::proportional(12.), pal().text));
+    width.max(text.size().x + 14.)
+}
 fn island_text(
     ui: &mut egui::Ui,
     key: &str,
@@ -4227,14 +4363,8 @@ fn island_text(
     width: f32,
     selected: bool,
 ) -> egui::Response {
-    // `width` suits the English label; a longer translation gets the room it needs.
-    let needed = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(12.), pal().text)
-        .size()
-        .x
-        + 14.;
-    let response = island_control(ui, key, width.max(needed), true, selected, text);
+    let width = island_text_width(ui.ctx(), text, width);
+    let response = island_control(ui, key, width, true, selected, text);
     ui.painter().text(
         response.rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -4771,7 +4901,53 @@ fn zoom_delta(ctx: &Context, in_lines: bool) -> f32 {
     }
 }
 
+/// How much the photo or the map is zoomed this frame, as a factor; `None`
+/// when it is not. `per_point`: what one point of the wheel's turn does.
+fn zoom_factor(ctx: &Context, in_lines: bool, per_point: f32) -> Option<f64> {
+    let delta = zoom_delta(ctx, in_lines);
+    let turned = if delta.abs() > 0.1 { f64::from(delta * per_point).exp() } else { 1. };
+    // Two fingers spread on a Mac's trackpad.
+    let pinched = if cfg!(target_os = "macos") { f64::from(ctx.input(|i| i.zoom_delta())) } else { 1. };
+    let factor = turned * pinched;
+    (factor != 1.).then_some(factor)
+}
+
+/// A Mac's click with the Control key held is a right-click, in every window
+/// of the app.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct ControlClick {
+    /// The button is down, and went down as the right one.
+    held: bool,
+}
+#[cfg(target_os = "macos")]
+impl egui::Plugin for ControlClick {
+    fn debug_name(&self) -> &'static str {
+        "control-click"
+    }
+    fn input_hook(&mut self, _: &Context, input: &mut egui::RawInput) {
+        for event in &mut input.events {
+            let egui::Event::PointerButton { button, pressed, modifiers, .. } = event else {
+                continue;
+            };
+            if *button == egui::PointerButton::Primary {
+                if *pressed {
+                    self.held = modifiers.ctrl;
+                }
+                if self.held {
+                    *button = egui::PointerButton::Secondary;
+                }
+                self.held &= *pressed;
+            }
+        }
+    }
+}
+
 fn configure(ctx: &Context, appearance: &str) {
+    #[cfg(target_os = "macos")]
+    ctx.add_plugin(ControlClick::default());
+    #[cfg(target_os = "linux")]
+    ctx.add_plugin(crate::caption::Frames::default());
     // A mouse wheel notch scrolls lists and the grid as far as Windows'
     // mouse settings say, not egui's shorter step.
     let line = platform::wheel_scroll_lines() * POINTS_PER_WHEEL_LINE;
@@ -4784,20 +4960,36 @@ fn configure(ctx: &Context, appearance: &str) {
         });
     }
     ctx.set_theme(theme::preference(appearance));
+    ctx.set_fonts(fonts(platform::interface_font()));
+}
+
+/// The app's fonts: `interface`, the system's own, before the ones that come
+/// along.
+pub(crate) fn fonts(interface: std::io::Result<Vec<u8>>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     icons::install(&mut fonts);
-    if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") {
-        fonts.font_data.insert(
-            "Segoe UI".into(),
-            Arc::new(egui::FontData::from_owned(bytes)),
-        );
+    if let Ok(bytes) = interface {
+        let mut font = egui::FontData::from_owned(bytes);
+        if cfg!(target_os = "macos") {
+            // The Mac's font has its letters in many sizes, and gives those
+            // of a headline unless asked for the ones of small text.
+            font.tweak.coords = egui::epaint::text::VariationCoords::new([(b"opsz", 17.)]);
+        } else if cfg!(target_os = "linux") {
+            // A font there may hold every weight from thin to heavy.
+            font.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", 400.)]);
+        }
+        fonts.font_data.insert("interface".into(), Arc::new(font));
         fonts
             .families
             .entry(egui::FontFamily::Proportional)
             .or_default()
-            .insert(0, "Segoe UI".into());
+            .insert(0, "interface".into());
     }
-    ctx.set_fonts(fonts);
+    // Without a font of the system, only the one of fixed width has arrows.
+    if cfg!(not(windows)) {
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
+    }
+    fonts
 }
 
 // Automated real-window capture and codec checks use isolated review/settings
@@ -5605,6 +5797,12 @@ impl PhotoApp {
             return;
         }
         let photos = cap.paths.len();
+        // Pictures of the menus, which on a Mac are not in the window.
+        if !self.menus_in_window && matches!(cap.step.checked_sub(photos), Some(18 | 34 | 57)) {
+            cap.step += 1;
+            cap.prepared = false;
+            return;
+        }
         let ready = if cap.step < photos {
             self.stage.is_some_and(|s| s >= Stage::Preview)
                 && self.current.as_ref() == Some(&cap.paths[cap.step])
@@ -5725,6 +5923,7 @@ pub fn run() {
         verify_codecs(&arguments[1..]);
         return;
     }
+    #[cfg(windows)]
     if arguments
         .first()
         .is_some_and(|a| a == "--register-only" || a == "--setup-defaults")
@@ -5732,13 +5931,18 @@ pub fn run() {
         let result = platform::register_default_viewer();
         if result.is_ok() && arguments[0] == "--setup-defaults" {
             if let Err(e) = platform::open_default_apps() {
-                show_error(&e);
+                platform::show_error(&e);
             }
         }
         if let Err(e) = result {
-            show_error(&e);
+            platform::show_error(&e);
         }
         return;
+    }
+    // For the uninstaller, which nobody may be watching: it says nothing.
+    #[cfg(windows)]
+    if arguments.first().is_some_and(|a| a == "--unregister") {
+        std::process::exit(i32::from(platform::unregister_default_viewer().is_err()));
     }
     // `--measure-grid <record.json> <folder>`: a timed run of the grid.
     let grid_mode = arguments.first().is_some_and(|a| a == "--measure-grid");
@@ -5774,6 +5978,9 @@ pub fn run() {
         .collect();
     // A separate window: the right-click "Open in new Photo Desk window"
     // entry, or Ctrl still held from a Ctrl+double-click in Explorer.
+    #[cfg(not(windows))]
+    let new_window = false;
+    #[cfg(windows)]
     let new_window = arguments.iter().any(|a| a == "--new-window")
         || (!isolated_mode && !paths.is_empty() && platform::control_key_down());
     if !isolated_mode && !new_window && platform::try_forward(&paths) {
@@ -5803,6 +6010,7 @@ pub fn run() {
         // a script is a console program and flashes a terminal. Point an existing
         // registration back at this GUI executable. Off the UI thread, since the
         // shell change notification can take a moment.
+        #[cfg(windows)]
         let _ = std::thread::Builder::new()
             .name("registration-refresh".into())
             .spawn(platform::refresh_stale_registration);
@@ -5811,11 +6019,12 @@ pub fn run() {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Photo Desk")
         .with_inner_size(size)
-        .with_min_inner_size([960., 640.]);
+        .with_min_inner_size([960., 640.])
+        .with_decorations(!caption_bar::OWN_FRAME);
     // Reopen where the window was, if that place is still on a connected monitor.
     if let Some([x, y]) = settings.window_position {
-        if platform::point_on_monitor(x + 40., y + 20.) {
-            let scale = settings.window_scale.clamp(0.5, 4.);
+        let scale = settings.window_scale.clamp(0.5, 4.);
+        if platform::point_on_monitor(x + 40., y + 20., scale) {
             viewport = viewport.with_position([x / scale, y / scale]);
         }
     }
@@ -5828,7 +6037,11 @@ pub fn run() {
         glow_options: eframe::egui_glow::GlowConfiguration { vsync: true, ..Default::default() },
         ..Default::default()
     };
-    if let Ok(icon) = image::load_from_memory_with_format(
+    if cfg!(target_os = "macos") {
+        // The Dock shows the icon of the app itself. An empty one here keeps
+        // eframe from putting another in its place.
+        options.viewport = options.viewport.with_icon(egui::IconData::default());
+    } else if let Ok(icon) = image::load_from_memory_with_format(
         include_bytes!("../../assets/photo-desk.png"),
         image::ImageFormat::Png,
     ) {
@@ -5850,6 +6063,10 @@ pub fn run() {
         "Photo Desk",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "linux")]
+            platform::dialogs_belong_to(cc);
+            #[cfg(not(windows))]
+            platform::wakes(cc.egui_ctx.clone());
             let mut app = PhotoApp::new(
                 cc.egui_ctx.clone(),
                 settings,
@@ -5873,16 +6090,23 @@ pub fn run() {
             }
             app.caption_probe = caption_probe;
             app.startup = Some(Startup::new(maximize));
+            #[cfg(target_os = "macos")]
+            {
+                app.menus_in_window = false;
+                app.update_menu_bar();
+            }
             // While the window is still out of sight, so it is first seen
             // as it will stay.
             crate::caption::install(app.settings.preferences.merge_title_bar);
             if !initial_paths.is_empty() {
                 app.open_paths(initial_paths, true);
             }
+            #[cfg(target_os = "macos")]
+            let app = mac_menus::Shared::new(app);
             Ok(Box::new(app))
         }),
     ) {
-        show_error(&format!("Photo Desk could not start: {e}"));
+        platform::show_error(&format!("Photo Desk could not start: {e}"));
     }
 }
 /// A filter with every kind of chip, for the verification screenshots.
@@ -5897,22 +6121,6 @@ fn capture_filter() -> PhotoFilter {
     ]);
     filter.rules[4].paused = true;
     filter
-}
-fn show_error(message: &str) {
-    use windows::{
-        Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
-        core::PCWSTR,
-    };
-    let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    let title: Vec<u16> = "Photo Desk".encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        MessageBoxW(
-            None,
-            PCWSTR(text.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            MB_OK | MB_ICONERROR,
-        );
-    }
 }
 fn verify_codecs(arguments: &[std::ffi::OsString]) {
     let Some(output) = arguments.first().map(PathBuf::from) else {
@@ -5970,11 +6178,16 @@ fn verify_codecs(arguments: &[std::ffi::OsString]) {
 
 #[path = "caption_bar.rs"]
 mod caption_bar;
+#[path = "rest.rs"]
+mod rest;
 #[path = "controls.rs"]
 mod controls;
 use controls::{Mark, Segment, segmented, switch_line};
 #[path = "menus.rs"]
 mod menus;
+#[cfg(target_os = "macos")]
+#[path = "mac_menus.rs"]
+mod mac_menus;
 #[path = "compare.rs"]
 mod compare;
 #[path = "folders.rs"]
@@ -5989,6 +6202,8 @@ mod sorting;
 mod keyword_panel;
 #[path = "map.rs"]
 mod map;
+#[path = "map_foot.rs"]
+mod map_foot;
 #[path = "map_panel.rs"]
 mod map_panel;
 #[path = "place.rs"]
@@ -6024,7 +6239,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
+        // Without the links on the way to it, as the app names folders.
+        let root = library::absolute_path(&std::env::temp_dir()).unwrap().join(format!(
             "photo-desk-ui-test-{}-{unique}",
             std::process::id()
         ));
@@ -6114,6 +6330,26 @@ mod tests {
         app.current = Some("last.jpg".into());
         app.apply_filter(Some("first.jpg".into()));
         assert_eq!(app.current, Some("last.jpg".into()));
+    }
+    /// A drive that was out of reach for a moment leaves its photos' dates and
+    /// sizes as they were: opening the folder again is what tries them again.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_opened_again_tries_the_photos_that_could_not_be_read() {
+        let mut app = app();
+        let folder = app.settings.path.parent().unwrap().join("stumbled");
+        std::fs::create_dir_all(&folder).unwrap();
+        let photo = folder.join("photo.jpg");
+        std::fs::write(&photo, b"no picture").unwrap();
+        let answered = |app: &PhotoApp, patience: u64| {
+            app.loader.request_thumbnail(&photo, false);
+            app.loader.receiver.recv_timeout(Duration::from_millis(patience)).is_ok()
+        };
+        assert!(answered(&app, 10_000));
+        assert!(!answered(&app, 200), "not again by itself");
+        app.open_paths(vec![folder.clone()], false);
+        assert!(answered(&app, 10_000), "tried again");
+        std::fs::remove_dir_all(folder).unwrap();
     }
     /// The store's upkeep and the preparer as the app drives them: the tree
     /// is prepared in the background, its folders counting as never used;
@@ -6534,6 +6770,30 @@ mod tests {
         thread::sleep(Duration::from_millis(400));
         isolated.poll();
         assert_eq!(review_xmp::read_review(&path).unwrap(), expected);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    /// A Mac's Quit ends the program without closing its window, and so
+    /// without the window waiting for photos that are being written.
+    #[test]
+    fn the_program_ends_after_the_last_rating_is_in_its_photo() {
+        let mut app = app();
+        let folder = app.settings.path.parent().unwrap().join("ending");
+        std::fs::create_dir_all(&folder).unwrap();
+        let photo = folder.join("photo.jpg");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150])).save(&photo).unwrap();
+        app.files_writable = true;
+        app.settings.preferences.write_xmp = true;
+        app.paths = vec![photo.clone()];
+        app.visible = app.paths.clone();
+        app.current = Some(photo.clone());
+        app.set_rating(4);
+        assert_eq!(app.writes_waiting.get(), 1);
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(review_xmp::read_review(&photo).unwrap().rating, Some(4));
+        // With nothing on its way it ends at once.
+        let started = Instant::now();
+        app.finish_photo_writes();
+        assert!(started.elapsed() < Duration::from_millis(50));
         std::fs::remove_dir_all(folder).unwrap();
     }
     #[test]
@@ -6976,3 +7236,4 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+

@@ -5,10 +5,23 @@ use libloading::Library;
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::sync::OnceLock;
 
+#[cfg(windows)]
+const LIBRARY: &str = "raw_r.dll";
+#[cfg(target_os = "macos")]
+const LIBRARY: &str = "libraw_r.dylib";
+#[cfg(not(any(windows, target_os = "macos")))]
+const LIBRARY: &str = "libraw_r.so";
+
 type Context = *mut c_void;
 type Action = unsafe extern "C" fn(Context) -> c_int;
 type SetInt = unsafe extern "C" fn(Context, c_int);
 type MakeImage = unsafe extern "C" fn(Context, *mut c_int) -> *mut Processed;
+/// Only LibRaw for Windows opens a file by its wide name. Everywhere else a
+/// path is bytes, and is handed over as it is.
+#[cfg(windows)]
+type Open = unsafe extern "C" fn(Context, *const u16) -> c_int;
+#[cfg(not(windows))]
+type Open = unsafe extern "C" fn(Context, *const c_char) -> c_int;
 
 /// Public `libraw_processed_image_t` header from libraw_types.h (0.21/0.22).
 #[repr(C)]
@@ -49,7 +62,7 @@ struct LensPrefix {
 struct Api {
     _library: Library,
     init: unsafe extern "C" fn(c_uint) -> Context,
-    open_wfile: unsafe extern "C" fn(Context, *const u16) -> c_int,
+    open: Open,
     close: unsafe extern "C" fn(Context),
     unpack: Action,
     unpack_thumb: Action,
@@ -74,15 +87,11 @@ struct Api {
 
 impl Api {
     fn load() -> Result<Self, String> {
-        let mut candidates = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                candidates.push(dir.join("codecs/raw_r.dll"));
-                candidates.push(dir.join("raw_r.dll"));
-            }
-        }
-        candidates.extend(super::codec_in_source("raw_r.dll"));
-        let path = candidates.into_iter().find(|path|path.is_file()).ok_or_else(|| crate::lang::t("error.raw_missing").to_string())?.canonicalize().map_err(|e|e.to_string())?;
+        let path = super::codec_in_app(LIBRARY)
+            .or_else(|| super::codec_in_source(LIBRARY))
+            .ok_or_else(|| crate::lang::t("error.raw_missing").to_string())?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
         unsafe {
             #[cfg(windows)]
             let library: Library = libloading::os::windows::Library::load_with_flags(&path, 0x1100)
@@ -99,7 +108,10 @@ impl Api {
             }
             Ok(Self {
                 init: sym!("libraw_init"),
-                open_wfile: sym!("libraw_open_wfile"),
+                #[cfg(windows)]
+                open: sym!("libraw_open_wfile"),
+                #[cfg(not(windows))]
+                open: sym!("libraw_open_file"),
                 close: sym!("libraw_close"),
                 unpack: sym!("libraw_unpack"),
                 unpack_thumb: sym!("libraw_unpack_thumb"),
@@ -189,16 +201,15 @@ pub(super) fn decode(
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     let api = API.get_or_init(Api::load).as_ref().map_err(Clone::clone)?;
     #[cfg(windows)]
-    let wide: Vec<u16> = {
+    let name: Vec<u16> = {
         use std::os::windows::ffi::OsStrExt;
         path.as_os_str().encode_wide().chain(Some(0)).collect()
     };
     #[cfg(not(windows))]
-    let wide: Vec<u16> = path
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let name = {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?
+    };
     unsafe {
         let raw = Raw {
             api,
@@ -207,7 +218,7 @@ pub(super) fn decode(
         if raw.pointer.is_null() {
             return Err("Could not allocate a RAW decoder".into());
         }
-        api.check((api.open_wfile)(raw.pointer, wide.as_ptr()))?;
+        api.check((api.open)(raw.pointer, name.as_ptr()))?;
         let mut original = [
             (api.width)(raw.pointer).max(1) as u32,
             (api.height)(raw.pointer).max(1) as u32,

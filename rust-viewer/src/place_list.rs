@@ -14,12 +14,17 @@
 //! filmstrip and the grid: its list stays as it was opened, whatever the
 //! filter shows by now.
 
+use super::caption_bar::{OWN_FRAME, STRIP};
 use super::*;
 use crate::dialogs::{button, primary};
 use crate::gps::Position;
 
 const ROW: f32 = 34.;
 const LIST_HEIGHT: (f32, f32) = (150., 560.);
+/// The height the map keeps, however far the list is pulled up: its buttons
+/// fit there and, under them, two lines that say whose map it is, also in a
+/// font with tall letters such as Windows'.
+pub(super) const MAP_LOWEST: f32 = 200.;
 const DETAILS_WIDTH: f32 = 316.;
 /// The bar above the map (what can be done) and the one under the list
 /// (Discard, Apply, Close).
@@ -41,7 +46,7 @@ pub(super) fn taken_label(taken: &str) -> String {
         _ => date,
     }
 }
-fn editor_viewport() -> egui::ViewportId {
+pub(super) fn editor_viewport() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("location-editor")
 }
 /// A square button with an icon, for the bar above the map.
@@ -118,6 +123,11 @@ impl PhotoApp {
     /// The editor takes the main window's place (see `PlaceUi::embedded`).
     pub(super) fn location_embedded(&self) -> bool {
         self.place.editor.is_some() && self.place.embedded
+    }
+    /// The editor's own window is the one in front.
+    #[cfg(target_os = "macos")]
+    pub(super) fn editor_in_front(&self) -> bool {
+        self.place.editor.is_some() && !self.place.embedded && self.ctx.input_for(editor_viewport(), |input| input.viewport().focused) == Some(true)
     }
     /// Runs `work` as the editor: with the editor's own map in place of
     /// the Map view's, and with `location_editing` saying so.
@@ -199,7 +209,7 @@ impl PhotoApp {
         self.place.map = map::MapUi::default();
         // Where it was, if that place is still on a connected monitor.
         let scale = self.settings.editor_scale.clamp(0.5, 4.);
-        self.place.opened_at = self.settings.editor_position.filter(|[x, y]| crate::platform::point_on_monitor(x + 40., y + 20.)).map(|[x, y]| egui::pos2(x / scale, y / scale));
+        self.place.opened_at = self.settings.editor_position.filter(|[x, y]| crate::platform::point_on_monitor(x + 40., y + 20., scale)).map(|[x, y]| egui::pos2(x / scale, y / scale));
         self.place.opened_size = self.settings.editor_size.map(|[width, height]| egui::vec2(width, height));
         self.place.tinted = None;
         self.as_editor(|app| app.map_refit());
@@ -245,7 +255,8 @@ impl PhotoApp {
         let mut builder = egui::ViewportBuilder::default()
             .with_title(t("position.window_title"))
             .with_inner_size(self.place.opened_size.unwrap_or(WINDOW))
-            .with_min_inner_size(WINDOW_SMALLEST);
+            .with_min_inner_size(WINDOW_SMALLEST + egui::vec2(0., if OWN_FRAME { STRIP } else { 0. }))
+            .with_decorations(!OWN_FRAME);
         if let Some(at) = self.place.opened_at {
             builder = builder.with_position(at);
         }
@@ -266,8 +277,13 @@ impl PhotoApp {
                     app.settings.editor_scale = scale;
                     app.settings.editor_size = Some([inner.width(), inner.height()]);
                 }
+                #[cfg(target_os = "macos")]
+                app.end_typing(true);
                 app.escape_from_typing();
                 app.editor_keyboard();
+                if OWN_FRAME {
+                    app.title_strip(ui, t("position.window_title").to_owned());
+                }
                 app.editor_ui(ui);
                 if app.place.ask == Some(place::After::Leave) {
                     app.positions_dialog(&ctx);
@@ -295,10 +311,14 @@ impl PhotoApp {
     /// The keys of the editor's own window: they walk and judge its rows.
     fn editor_keyboard(&mut self) {
         if self.place.ask.is_some() || self.ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.ctx) {
+            #[cfg(target_os = "macos")]
+            if self.place.ask.is_none() {
+                self.command_keys(true);
+            }
             return;
         }
         self.location_keys();
-        for command in self.pressed_commands() {
+        for command in self.pressed_commands(|_, _| true) {
             self.run_command(command);
         }
     }
@@ -558,7 +578,8 @@ impl PhotoApp {
         let Some(mut editor) = self.place.editor.take() else {
             return;
         };
-        let tallest = LIST_HEIGHT.1.min(root.ctx().content_rect().height() * 0.5).max(LIST_HEIGHT.0);
+        let room = root.available_height() - MAP_LOWEST;
+        let tallest = LIST_HEIGHT.1.min(root.ctx().content_rect().height() * 0.5).min(room).max(LIST_HEIGHT.0);
         let mut events = RowEvents::default();
         egui::Panel::bottom("location-list")
             .default_size(226.)
@@ -742,7 +763,7 @@ impl PhotoApp {
             ui.set_min_width(220.);
             let targets = if editor.menu_targets.is_empty() { vec![path.to_path_buf()] } else { editor.menu_targets.clone() };
             if let Some(clicked) = targets.iter().find(|photo| photo.as_path() == path).or(targets.first()) {
-                events.ask = self.coordinates_menu(ui, clicked, &targets).or(events.ask.take());
+                events.ask = self.coordinates_menu(&mut menus::Menu::Drawn(ui), clicked, &targets).or(events.ask.take());
             }
         });
     }

@@ -4,8 +4,9 @@
 //! view (no bulk or ahead-of-time downloads), two connections at most, and a
 //! disk cache kept for 30 days.
 //!
-//! Downloads use Windows' own internet functions (WinINet), so the system's
-//! proxy settings apply and no extra HTTP library is needed.
+//! Downloads use what each system brings (WinINet on Windows, NSURLSession on
+//! a Mac, libcurl on Linux), so its proxy settings and certificates apply and
+//! no extra HTTP library is needed.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -18,7 +19,25 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-const USER_AGENT: &str = "PhotoDesk/2.0 (Windows photo viewer; tiles cached locally)";
+macro_rules! photo_desk_for {
+    ($system:literal) => {
+        concat!(
+            "PhotoDesk/",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            ".",
+            env!("CARGO_PKG_VERSION_MINOR"),
+            " (",
+            $system,
+            " photo viewer; tiles cached locally)"
+        )
+    };
+}
+#[cfg(windows)]
+pub const USER_AGENT: &str = photo_desk_for!("Windows");
+#[cfg(target_os = "macos")]
+pub const USER_AGENT: &str = photo_desk_for!("macOS");
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const USER_AGENT: &str = photo_desk_for!("Linux");
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 const WORKERS: usize = 2;
 
@@ -104,6 +123,12 @@ pub struct TileLoader {
 }
 
 impl TileLoader {
+    /// One whose tiles never come: a test does not go online.
+    #[cfg(test)]
+    pub fn idle() -> Self {
+        let shared = Shared { wanted: Mutex::default(), wake: Condvar::new(), closed: false.into() };
+        Self { shared: Arc::new(shared), in_flight: Arc::default(), results: mpsc::channel().1 }
+    }
     pub fn new(cache: PathBuf, repaint: impl Fn() + Send + Sync + 'static) -> Self {
         let shared = Arc::new(Shared {
             wanted: Mutex::new(VecDeque::new()),
@@ -219,7 +244,7 @@ fn load(cache: &std::path::Path, key: TileKey) -> Result<image::RgbaImage, Strin
         .is_some_and(|age| age < MAX_AGE);
     let bytes = match (cached, fresh) {
         (Some(bytes), true) => bytes,
-        (cached, _) => match download(&key.url()) {
+        (cached, _) => match crate::platform::download(&key.url()) {
             Ok(bytes) => {
                 if let Some(parent) = file.parent() {
                     let _ = std::fs::create_dir_all(parent);
@@ -233,80 +258,6 @@ fn load(cache: &std::path::Path, key: TileKey) -> Result<image::RgbaImage, Strin
     image::load_from_memory(&bytes).map(|i| i.to_rgba8()).map_err(|e| e.to_string())
 }
 
-#[cfg(windows)]
-fn download(url: &str) -> Result<Vec<u8>, String> {
-    use windows::Win32::Networking::WinInet::*;
-    use windows::core::HSTRING;
-    struct Handle(*mut core::ffi::c_void);
-    impl Drop for Handle {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    let _ = InternetCloseHandle(self.0);
-                }
-            }
-        }
-    }
-    unsafe {
-        let session = Handle(InternetOpenW(
-            &HSTRING::from(USER_AGENT),
-            INTERNET_OPEN_TYPE_PRECONFIG.0,
-            windows::core::PCWSTR::null(),
-            windows::core::PCWSTR::null(),
-            0,
-        ));
-        if session.0.is_null() {
-            return Err(windows::core::Error::from_win32().message());
-        }
-        let timeout: u32 = 15_000;
-        for option in [INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT] {
-            let _ = InternetSetOptionW(
-                Some(session.0),
-                option,
-                Some(&timeout as *const u32 as *const core::ffi::c_void),
-                4,
-            );
-        }
-        // The app keeps its own cache; Windows' cache and cookies stay out of it.
-        let flags = INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_NO_UI | INTERNET_FLAG_KEEP_CONNECTION;
-        let request = Handle(InternetOpenUrlW(session.0, &HSTRING::from(url), None, flags, 0));
-        if request.0.is_null() {
-            return Err(windows::core::Error::from_win32().message());
-        }
-        let mut status: u32 = 0;
-        let mut length: u32 = 4;
-        HttpQueryInfoW(
-            request.0,
-            HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
-            Some(&mut status as *mut u32 as *mut core::ffi::c_void),
-            &mut length,
-            None,
-        )
-        .map_err(|e| e.message())?;
-        if status != 200 {
-            return Err(format!("HTTP {status}"));
-        }
-        let mut bytes = Vec::new();
-        let mut buffer = vec![0u8; 16 * 1024];
-        loop {
-            let mut read: u32 = 0;
-            InternetReadFile(request.0, buffer.as_mut_ptr() as *mut core::ffi::c_void, buffer.len() as u32, &mut read)
-                .map_err(|e| e.message())?;
-            if read == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&buffer[..read as usize]);
-            if bytes.len() > 4 * 1024 * 1024 {
-                return Err("tile too large".into());
-            }
-        }
-        Ok(bytes)
-    }
-}
-#[cfg(not(windows))]
-fn download(_url: &str) -> Result<Vec<u8>, String> {
-    Err("street maps need Windows".into())
-}
 
 #[cfg(test)]
 mod tests {

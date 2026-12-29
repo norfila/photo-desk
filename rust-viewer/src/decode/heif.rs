@@ -1,5 +1,7 @@
 //! Portable HEVC/HEIF fallback for machines without the optional Windows codec.
 //! The packaged libheif and its dependencies are loaded as native DLLs.
+//! On Linux it is the only reader for these photos, and libheif comes with the
+//! system.
 use super::*;
 use libloading::Library;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -43,34 +45,43 @@ struct Api {
     profile_size: unsafe extern "C" fn(Pointer) -> usize,
     profile: unsafe extern "C" fn(Pointer, *mut c_void) -> Error,
 }
+/// Another name than the one with the version belongs to a package for
+/// developers.
+#[cfg(not(windows))]
+fn library() -> Result<Library, String> {
+    // SAFETY: a library of the system, whose start-up code does no more than
+    // set up its decoders.
+    unsafe { Library::new("libheif.so.1") }.map_err(|error| crate::lang::tf("error.heif_missing", &[("error", &error.to_string())]))
+}
+#[cfg(windows)]
+fn library() -> Result<Library, String> {
+    let mut paths = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            paths.push(dir.join("codecs/heif.dll"));
+        }
+    }
+    paths.extend(super::codec_in_source("heif.dll"));
+    let path = paths
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or("The bundled HEIF decoder is missing (codecs/heif.dll)")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    Ok(unsafe { libloading::os::windows::Library::load_with_flags(&path, 0x1100) }
+        .map_err(|e| {
+            format!(
+                "{e}: {} ({})",
+                std::io::Error::last_os_error(),
+                path.display()
+            )
+        })?
+        .into())
+}
 impl Api {
     fn load() -> Result<Self, String> {
-        let mut paths = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                paths.push(dir.join("codecs/heif.dll"));
-            }
-        }
-        paths.extend(super::codec_in_source("heif.dll"));
-        let path = paths
-            .into_iter()
-            .find(|path| path.is_file())
-            .ok_or("The bundled HEIF decoder is missing (codecs/heif.dll)")?
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
+        let library = library()?;
         unsafe {
-            #[cfg(windows)]
-            let library: Library = libloading::os::windows::Library::load_with_flags(&path, 0x1100)
-                .map_err(|e| {
-                    format!(
-                        "{e}: {} ({})",
-                        std::io::Error::last_os_error(),
-                        path.display()
-                    )
-                })?
-                .into();
-            #[cfg(not(windows))]
-            let library = Library::new(&path).map_err(|e| e.to_string())?;
             macro_rules! sym {
                 ($name:literal) => {
                     *library
@@ -109,14 +120,39 @@ impl Drop for Owner<'_> {
     }
 }
 
+fn api() -> Result<&'static Api, String> {
+    static API: OnceLock<Result<Api, String>> = OnceLock::new();
+    API.get_or_init(Api::load).as_ref().map_err(Clone::clone)
+}
+
+/// The size of the main picture, upright.
+#[cfg(not(windows))]
+pub(super) fn dimensions(path: &Path) -> Result<[u32; 2], String> {
+    let api = api()?;
+    let bytes = std::fs::read(path).map_err(|e| crate::platform::reason(&e))?;
+    unsafe {
+        let context = Owner { pointer: (api.alloc)(), release: api.free, _api: api };
+        if context.pointer.is_null() {
+            return Err("Could not allocate HEIF decoder".into());
+        }
+        (api.read)(context.pointer, bytes.as_ptr().cast(), bytes.len(), std::ptr::null()).check()?;
+        let mut pointer = std::ptr::null_mut();
+        (api.primary)(context.pointer, &mut pointer).check()?;
+        let handle = Owner { pointer, release: api.release_handle, _api: api };
+        match ((api.width)(handle.pointer), (api.height)(handle.pointer)) {
+            (width @ 1.., height @ 1..) => Ok([width as u32, height as u32]),
+            _ => Err("Invalid HEIF dimensions".into()),
+        }
+    }
+}
+
 pub(super) fn decode(
     path: &Path,
     max_edge: Option<u32>,
     metadata: &mut Metadata,
 ) -> Result<(Vec<u8>, u32, u32, [u32; 2]), String> {
-    static API: OnceLock<Result<Api, String>> = OnceLock::new();
-    let api = API.get_or_init(Api::load).as_ref().map_err(Clone::clone)?;
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let api = api()?;
+    let bytes = std::fs::read(path).map_err(|e| crate::platform::reason(&e))?;
     unsafe {
         let context = Owner {
             pointer: (api.alloc)(),

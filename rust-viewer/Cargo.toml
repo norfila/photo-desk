@@ -1,6 +1,6 @@
 [package]
 name = "photo-desk"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -27,7 +27,44 @@ libloading = "=0.8.6"
 jpeg2k = { version = "=0.10.1", default-features = false, features = ["openjp2", "image"] }
 psd = "=0.3.5"
 pcx = "=0.2.5"
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "=0.58.0", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm","Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Memory", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Networking_WinInet", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[target.'cfg(unix)'.dependencies]
+# Files on macOS and Linux: a rename that never replaces, attributes, rights.
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The Mac's own functions; eframe uses the same crates.
+objc2 = "=0.6.5"
+block2 = "=0.6.2"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSHTTPCookieStorage", "NSKeyValueCoding", "NSNotification", "NSObject", "NSOperation", "NSRange", "NSString", "NSURL", "NSURLCache", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSUserDefaults", "NSValue", "objc2-core-foundation"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSAlert", "NSAppearance", "NSApplication", "NSCell", "NSColor", "NSColorSpace", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSUserInterfaceItemIdentification", "NSWindow", "NSWorkspace", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
+objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFString", "CFURL", "CFCGTypes"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGBase", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGDirectDisplay", "CGError", "CGGeometry", "CGImage"] }
+# Pictures and their colour profiles, read by macOS itself.
+objc2-image-io = { version = "=0.3.2", default-features = false, features = ["std", "CGImageSource", "CGImageProperties", "objc2-core-graphics"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The reader for Linux is tested on a Mac too.
+moxcms = "=0.8.1"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# X11, also on a desktop that uses Wayland: only there can files be dropped on
+# the window, and the window can be put where it was. These three are what
+# eframe's feature "x11" switches on. Named here, because that feature also
+# puts wgpu, which is not used, into Cargo.lock and the list of licenses.
+egui-winit = { version = "=0.37.0", default-features = false, features = ["x11"] }
+glutin = { version = "=0.32.3", default-features = false, features = ["x11", "glx"] }
+glutin-winit = { version = "=0.5.0", default-features = false, features = ["x11", "glx"] }
+x11rb = { version = "=0.13.2", features = ["randr"] }
+# The desktop's own dialogs for files, and what names the window they belong to.
+rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
+raw-window-handle = "=0.6.2"
+# Colour profiles; the image crate uses it too.
+moxcms = "=0.8.1"
 
 [profile.release]
 opt-level = 3

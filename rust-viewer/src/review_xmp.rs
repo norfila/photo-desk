@@ -26,10 +26,12 @@ use crate::gps;
 use crate::iptc;
 use crate::keywords::{self, KeywordSet};
 use crate::library::{extension, is_raw};
+use crate::platform;
 use crate::xp_keywords;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
@@ -62,7 +64,17 @@ pub fn storage(path: &Path) -> Storage {
 }
 
 pub fn sidecar_path(path: &Path) -> PathBuf {
-    path.with_extension("xmp")
+    let usual = path.with_extension("xmp");
+    // Some programs write its ending in capitals. Where that makes it another
+    // name, the file that is there counts: a second one beside it would leave
+    // each program with its own.
+    if cfg!(not(windows)) && !usual.exists() {
+        let capitals = path.with_extension("XMP");
+        if capitals.exists() {
+            return capitals;
+        }
+    }
+    usual
 }
 
 /// Whether the photo's position is kept in XMP (a sidecar, a PNG's packet)
@@ -293,7 +305,7 @@ pub fn read_file_patiently(path: &Path) -> io::Result<(FileReview, KeywordSet)> 
 /// Not found, access denied, or Windows' sharing and lock violations.
 fn being_replaced(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)
-        || matches!(error.raw_os_error(), Some(32 | 33))
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
 }
 
 /// What `edit` makes of a packet: the packet to store, or `None` when the
@@ -1246,10 +1258,15 @@ fn tiff_with_edit(bytes: &[u8], edit: &Edit) -> io::Result<(Vec<u8>, Option<Keyw
 // ---------------------------------------------------------------------------
 // Atomic replacement
 
+#[cfg(not(windows))]
+use platform::save as replace_file_contents;
+
+#[cfg(any(windows, test))]
 static UNIQUE: AtomicU64 = AtomicU64::new(0);
 
 /// Write beside the destination, then swap it in. An existing file keeps its
 /// creation time, attributes, and permissions (Windows ReplaceFile).
+#[cfg(windows)]
 fn replace_file_contents(destination: &Path, bytes: &[u8], exists: bool) -> io::Result<()> {
     use std::io::Write;
     let temporary = destination.with_file_name(format!(
@@ -1267,7 +1284,7 @@ fn replace_file_contents(destination: &Path, bytes: &[u8], exists: bool) -> io::
         file.sync_all()?;
         drop(file);
         if exists {
-            replace_existing(destination, &temporary)
+            platform::replace_existing(destination, &temporary)
         } else {
             fs::rename(&temporary, destination)
         }
@@ -1278,35 +1295,6 @@ fn replace_file_contents(destination: &Path, bytes: &[u8], exists: bool) -> io::
     result
 }
 
-#[cfg(windows)]
-fn replace_existing(destination: &Path, replacement: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::{
-        REPLACE_FILE_FLAGS, REPLACEFILE_IGNORE_MERGE_ERRORS, REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
-    };
-    use windows::core::PCWSTR;
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
-    let (target, source) = (wide(destination), wide(replacement));
-    let flags = REPLACE_FILE_FLAGS(REPLACEFILE_WRITE_THROUGH.0 | REPLACEFILE_IGNORE_MERGE_ERRORS.0);
-    // A decoder may briefly hold the photo open; retry before giving up.
-    let mut last = None;
-    for attempt in 0..6 {
-        match unsafe {
-            ReplaceFileW(PCWSTR(target.as_ptr()), PCWSTR(source.as_ptr()), PCWSTR::null(), flags, None, None)
-        } {
-            Ok(()) => return Ok(()),
-            Err(error) => last = Some(error),
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100 * (attempt + 1)));
-    }
-    Err(io::Error::other(
-        last.map_or_else(|| "Replace failed".to_string(), |e| e.to_string()),
-    ))
-}
-#[cfg(not(windows))]
-fn replace_existing(destination: &Path, replacement: &Path) -> io::Result<()> {
-    fs::rename(replacement, destination)
-}
 
 /// Why a photo's keywords were not changed. The app says it in the user's
 /// language; the text here is for tests and logs.
@@ -1529,6 +1517,25 @@ mod tests {
         assert_eq!(read_review(&path).unwrap(), FileReview { rating: Some(3), flag: Some("reject") });
         assert_eq!(storage(Path::new("a.bmp")), Storage::LibraryOnly);
         assert_eq!(write_review(Path::new("missing.bmp"), 3, "none").unwrap(), Storage::LibraryOnly);
+    }
+
+    /// A sidecar another program wrote as `.XMP` is the photo's own: it is
+    /// read and changed, and no second one appears beside it.
+    #[test]
+    fn a_sidecar_in_capitals_is_the_photos_own() {
+        let photo = temporary("DSC_0002.NEF");
+        fs::write(&photo, b"not really raw data").unwrap();
+        write_review(&photo, 3, "none").unwrap();
+        fs::rename(photo.with_extension("xmp"), photo.with_extension("XMP")).unwrap();
+        assert_eq!(read_review(&photo).unwrap().rating, Some(3));
+        write_review(&photo, 5, "none").unwrap();
+        assert_eq!(read_review(&photo).unwrap().rating, Some(5));
+        let beside = fs::read_dir(photo.parent().unwrap()).unwrap().filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+        let stem = photo.file_stem().unwrap().to_str().unwrap();
+        let sidecars: Vec<String> = beside.filter(|name| name.starts_with(stem) && name.to_lowercase().ends_with(".xmp")).collect();
+        assert_eq!(sidecars.len(), 1, "{sidecars:?}");
+        fs::remove_file(photo.with_file_name(&sidecars[0])).unwrap();
+        fs::remove_file(photo).unwrap();
     }
 
     #[test]

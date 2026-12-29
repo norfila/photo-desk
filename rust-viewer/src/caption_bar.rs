@@ -1,5 +1,6 @@
 //! The window's buttons in the app's top row, and the slim strip that stands
-//! in for the top row where there is none (trial; see `crate::caption`).
+//! in for the top row where there is none (always on Linux, a trial on
+//! Windows; see `crate::caption`).
 
 use super::*;
 use crate::caption::{CLOSE, MAXIMIZE, MINIMIZE};
@@ -7,17 +8,20 @@ use crate::caption::{CLOSE, MAXIMIZE, MINIMIZE};
 /// A caption button's width and the strip's height, in points: Windows' own
 /// at 100 %.
 const BUTTON: f32 = 46.;
-const STRIP: f32 = 32.;
+pub(super) const STRIP: f32 = 32.;
+/// The desktop gives the app's windows no title bar.
+pub(super) const OWN_FRAME: bool = cfg!(target_os = "linux");
 /// The least stretch of the top row that stays empty, to take hold of the
 /// window by.
 pub(super) const HANDLE: f32 = 56.;
 
 impl PhotoApp {
-    /// The top row is the title bar: the preference is on, the window's
-    /// messages are hooked, and the window is not fullscreen.
+    /// The top row is the title bar: always on Linux; on Windows when the
+    /// preference is on and the window's messages are hooked. Not in fullscreen.
     pub(super) fn merged(&self) -> bool {
-        self.settings.preferences.merge_title_bar
-            && (crate::caption::installed() || cfg!(test))
+        let preferred = self.settings.preferences.merge_title_bar;
+        let merged = if cfg!(test) { preferred } else { crate::caption::installed() && (preferred || OWN_FRAME) };
+        merged
             && !self.fullscreen
             && !self.window_fullscreen
     }
@@ -31,18 +35,28 @@ impl PhotoApp {
         if self.merged() { BUTTON * 3. + HANDLE } else { 0. }
     }
     /// Draws minimize, maximize and close at the right end of `row` (which
-    /// begins at the window's top edge), and tells Windows where they are
-    /// and which stretch of the row (`gap`, from and to, in points) is empty.
+    /// begins at the window's top edge), and tells `crate::caption` where they
+    /// are and which stretch of the row (`gap`, from and to, in points) is empty.
     pub(super) fn caption_buttons(&self, ui: &egui::Ui, row: Rect, gap: Option<(f32, f32)>) {
         let scale = ui.ctx().pixels_per_point();
-        let px = |points: f32| (points * scale).round() as i32;
-        let (gap_left, gap_right) = match gap {
-            Some((from, to)) if to - from >= 24. => (px(from), px(row.right() - to)),
-            _ => (i32::MAX, 0),
-        };
-        crate::caption::report(px(BUTTON), px(row.bottom()), gap_left, gap_right);
-        let (over, held) = crate::caption::buttons();
         let maximized = ui.ctx().input(|input| input.viewport().maximized.unwrap_or(false));
+        let gap = gap.filter(|(from, to)| to - from >= 24.);
+        #[cfg(windows)]
+        let (over, held) = {
+            let px = |points: f32| (points * scale).round() as i32;
+            let (gap_left, gap_right) = gap.map_or((i32::MAX, 0), |(from, to)| (px(from), px(row.right() - to)));
+            crate::caption::report(px(BUTTON), px(row.bottom()), gap_left, gap_right);
+            crate::caption::buttons()
+        };
+        #[cfg(not(windows))]
+        let (over, held) = crate::caption::place(ui.ctx(), row, BUTTON, gap, maximized);
+        if OWN_FRAME && !maximized {
+            // Without a frame of the desktop's, a dark window would run into
+            // another dark one.
+            let layer = egui::LayerId::new(egui::Order::Foreground, Id::unique("window-edge"));
+            let line = Stroke::new(1.0_f32, pal().tint(28));
+            ui.ctx().layer_painter(layer).rect_stroke(ui.ctx().content_rect(), 0., line, egui::StrokeKind::Inside);
+        }
         let painter = ui.painter();
         for (place, button) in [CLOSE, MAXIMIZE, MINIMIZE].into_iter().enumerate() {
             let rect = Rect::from_min_max(
@@ -87,12 +101,16 @@ impl PhotoApp {
     }
     /// Where the top row is not shown (the focused photo view): a strip with
     /// the photo's name and the window's buttons, the size of a title bar.
-    pub(super) fn caption_strip(&mut self, root: &mut egui::Ui) {
+    pub(super) fn caption_strip(&self, root: &mut egui::Ui) {
+        let name = self.current.as_deref().map_or_else(|| "Photo Desk".to_owned(), file_name);
+        self.title_strip(root, name);
+    }
+    /// A strip with this name and the window's buttons.
+    pub(super) fn title_strip(&self, root: &mut egui::Ui, name: String) {
         let panel = egui::Panel::top("caption-strip")
             .exact_size(STRIP)
             .frame(egui::Frame::new().fill(pal().raised).inner_margin(panel_padding(12, 0, PanelEdge::Bottom)))
             .show(root, |ui| {
-                let name = self.current.as_deref().map_or_else(|| "Photo Desk".to_owned(), file_name);
                 let mut job = egui::text::LayoutJob::simple_singleline(name, FontId::proportional(12.), pal().muted);
                 job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - BUTTON * 3. - 12.).max(40.));
                 let galley = ui.painter().layout_job(job);

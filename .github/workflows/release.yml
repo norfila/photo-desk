@@ -1,0 +1,195 @@
+# Builds the files for the Releases page on GitHub's computers and puts them into a draft release.
+# Started by hand: Actions > Release files > Run workflow.
+name: Release files
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Branch, tag or commit to build
+        required: true
+        default: main
+      systems:
+        description: Files to build
+        type: choice
+        options: [All, Windows, macOS, Linux]
+      draft:
+        description: Put the files into the draft release (otherwise they stay on the page of this run)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency: release
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Looked up once, so that every job builds the same commit even if the branch moves on.
+  commit:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.find.outputs.sha }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.commit }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Built from $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  check:
+    needs: commit
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2025, macos-26, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ needs.commit.outputs.sha }}", persist-credentials: false }
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # It puts the icon and the version into the program, and is not where programs are looked for.
+      - if: runner.os == 'Windows'
+        run: cygpath -w "$(dirname "$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/rc.exe | tail -1)")" >> "$GITHUB_PATH"
+      # HEIC and AVIF photos are read with the system's own library.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev libheif1 libheif-plugin-libde265 libheif-plugin-aomdec
+      - if: runner.os != 'Windows'
+        run: python3 scripts/build-codecs.py
+      # In this folder, because only there Cargo finds the settings for the program.
+      - run: cargo test --release --locked
+        working-directory: rust-viewer
+
+  build:
+    needs: commit
+    strategy:
+      matrix:
+        system: >-
+          ${{ fromJSON('{
+          "All": ["windows-2025", "macos-26", "ubuntu-24.04", "ubuntu-24.04-arm"],
+          "Windows": ["windows-2025"], "macOS": ["macos-26"], "Linux": ["ubuntu-24.04", "ubuntu-24.04-arm"]
+          }')[inputs.systems] }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ needs.commit.outputs.sha }}", persist-credentials: false }
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # The scripts take the packages from this computer.
+      - run: cargo fetch --locked --manifest-path rust-viewer/Cargo.toml
+      - if: runner.os == 'Windows'
+        run: cygpath -w "$(dirname "$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/rc.exe | tail -1)")" >> "$GITHUB_PATH"
+      # Into another folder than usual, for which it would make a shortcut too.
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          ./scripts/build-rust.ps1 -Package -OutputDirectory "$env:RUNNER_TEMP\Photo Desk"
+          New-Item -ItemType Directory dist
+          Move-Item "$env:RUNNER_TEMP\photo-desk-*-portable.zip", "$env:RUNNER_TEMP\photo-desk-*-setup.exe" dist
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin && python3 scripts/package.py
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev && python3 scripts/package.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "files-${{ runner.os }}${{ runner.os == 'Linux' && runner.arch || '' }}", path: dist/*, if-no-files-found: error, retention-days: "${{ inputs.draft && 1 || 7 }}" }
+
+  # Unpacks or installs the finished files and lets the app open photos and draw all its views.
+  start:
+    needs: [commit, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        system: >-
+          ${{ fromJSON('{
+          "All": ["windows-2025", "macos-26", "macos-15-intel", "ubuntu-24.04", "ubuntu-24.04-arm"],
+          "Windows": ["windows-2025"], "macOS": ["macos-26", "macos-15-intel"], "Linux": ["ubuntu-24.04", "ubuntu-24.04-arm"]
+          }')[inputs.systems] }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    steps:
+      # Only what the check needs: the app has to find its libraries in the finished files.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.commit.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            docs/screenshots
+            rust-viewer/tests/pictures
+            scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "files-${{ runner.os }}${{ runner.os == 'Linux' && runner.arch || '' }}", path: files }
+      # Without its window: these computers have no graphics card, and Windows does not draw OpenGL without one.
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Expand-Archive (Get-Item files\*-portable.zip).FullName files
+          python scripts/try-app.py "files\Photo Desk\Photo Desk.exe" pictures --no-window
+          if ($LASTEXITCODE) { exit 1 }
+          ./scripts/try-installer.ps1 (Get-Item files\*-setup.exe).FullName pictures
+      - if: runner.os == 'macOS'
+        run: |
+          mkdir image
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/image" files/*.dmg
+          ditto "image/Photo Desk.app" "Photo Desk.app"
+          codesign --verify --deep --strict "Photo Desk.app"
+          python3 scripts/try-app.py "Photo Desk.app/Contents/MacOS/photo-desk" pictures
+      # In systems with nothing else in them, so that a package it needs and does not ask for is noticed. The screen is a pretended one,
+      # which never tells a process number 1 that it is ready. With --init another program has that number.
+      - if: runner.os == 'Linux'
+        run: |
+          for image in ubuntu:24.04 ubuntu:26.04 debian:13; do
+            echo "::group::$image"
+            docker run --init --rm --volume "$PWD:/here:ro" --volume "$PWD/pictures/${image/:/-}:/pictures" --env DEBIAN_FRONTEND=noninteractive "$image" bash -ec '
+              apt-get update
+              apt-get install -y --no-install-recommends /here/files/*.deb desktop-file-utils python3 xauth xvfb
+              desktop-file-validate /usr/share/applications/photo-desk.desktop
+              timeout --verbose 1200 xvfb-run -a -s "-screen 0 1920x1200x24" python3 /here/scripts/try-app.py photo-desk /pictures'
+            echo "::endgroup::"
+          done
+      # For somebody to look at.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "pictures-${{ matrix.system }}", path: pictures, retention-days: 7 }
+
+  draft:
+    if: inputs.draft
+    needs: [commit, check, start]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ needs.commit.outputs.sha }}", persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: files-*, path: files, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.commit.outputs.sha }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' rust-viewer/Cargo.toml | head -1)
+          tag="v$version"
+          sums=$(cd files && sha256sum -- *)
+          printf '```\n%s\n```\n' "$sums" | tee -a "$GITHUB_STEP_SUMMARY"
+          if found=$(gh release view "$tag" --json isDraft,targetCommitish --jq '"\(.isDraft) \(.targetCommitish)"' 2> problem.txt); then
+            # Never adds to a published release, and never mixes files of two commits.
+            [ "$found" = "true $SHA" ] || { echo "::error::$tag is already published, or its draft belongs to another commit."; exit 1; }
+            gh release upload "$tag" files/*
+          elif grep -q 'release not found' problem.txt; then
+            awk -v heading="## [$version]" 'index($0, "## [") == 1 { on = index($0, heading) == 1; next } /^\[[^]]+\]: / { next } on' CHANGELOG.md > notes.md
+            grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md has no section for $version."; exit 1; }
+            printf '\nHow to install it: [README](https://github.com/%s#install)\n\nSHA-256:\n\n```\n%s\n```\n' "$GH_REPO" "$sums" >> notes.md
+            gh release create "$tag" files/* --draft --target "$SHA" --title "$tag" --notes-file notes.md
+          else
+            cat problem.txt; exit 1
+          fi

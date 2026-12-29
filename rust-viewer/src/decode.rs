@@ -1,5 +1,7 @@
-//! Read-only image decoding. WIC does the first, reduced native decode; LibRaw
-//! handles camera files in-process, without a child process.
+//! Read-only image decoding. The system's own reader does the first, reduced
+//! decode (WIC on Windows, ImageIO on a Mac; on Linux readers written in Rust
+//! and libheif); LibRaw handles camera files in-process, without a child
+//! process.
 use crate::types::{AnimationFrame, Decoded, Metadata};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, RgbaImage};
 use std::fs::File;
@@ -23,6 +25,12 @@ pub fn extension(path: &Path) -> String {
 
 pub fn is_raw(path: &Path) -> bool {
     RAW_EXTENSIONS.contains(&extension(path).as_str())
+}
+
+/// Photos whose container says how they are to be turned. Their reader does
+/// that, not their EXIF data.
+fn is_heif(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "heic" | "heif" | "hif" | "avif")
 }
 
 /// Preference: develop RAW sensor data when zooming past the camera preview.
@@ -60,9 +68,8 @@ pub fn decode(path: &Path, max_edge: Option<u32>, detail: bool) -> Result<Decode
                     max_edge.is_some_and(|edge| value.3[0].max(value.3[1]) > edge),
                 )
             }
-            Err(native_error)
-                if matches!(extension(path).as_str(), "heic" | "heif" | "hif" | "avif") =>
-            {
+            #[cfg(windows)]
+            Err(native_error) if is_heif(path) => {
                 let (pixels,width,height,original) = heif::decode(path,max_edge,&mut metadata)
                     .map_err(|error| crate::lang::tf("error.decode_heif", &[("error", &error), ("native", &native_error)]))?;
                 (
@@ -74,6 +81,8 @@ pub fn decode(path: &Path, max_edge: Option<u32>, detail: bool) -> Result<Decode
                     max_edge.is_some_and(|edge| original[0].max(original[1]) > edge),
                 )
             }
+            #[cfg(not(windows))]
+            Err(error) if is_heif(path) => return Err(crate::lang::tf("error.decode_heif", &[("error", &error)])),
             Err(native_error) => {
                 let (image, original) =
                     decode_other(path, max_edge, &mut metadata).map_err(|e| {
@@ -93,7 +102,7 @@ pub fn decode(path: &Path, max_edge: Option<u32>, detail: bool) -> Result<Decode
         }
     };
     // LibRaw's developed pixels and HEIF's item transforms are already oriented.
-    if !is_raw(path) && !matches!(extension(path).as_str(), "heic" | "heif" | "hif" | "avif") {
+    if !is_raw(path) && !is_heif(path) {
         (pixels, width, height) = orient(pixels, width, height, orientation);
         if orientation >= 5 && orientation <= 8 {
             original_size.swap(0, 1);
@@ -251,7 +260,7 @@ fn decode_other(
     let mut profile = None;
     let image = match extension(path).as_str() {
         "jp2" | "j2k" | "jpf" | "jpx" => {
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let bytes = std::fs::read(path).map_err(|e| crate::platform::reason(&e))?;
             profile = jp2_profile(&bytes);
             let jpeg = jpeg2k::Image::from_bytes(&bytes).map_err(|e| e.to_string())?;
             if let Some(component) = jpeg.components().first() {
@@ -260,7 +269,7 @@ fn decode_other(
             DynamicImage::try_from(&jpeg).map_err(|e| e.to_string())?
         }
         "psd" => {
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let bytes = std::fs::read(path).map_err(|e| crate::platform::reason(&e))?;
             profile = psd_profile(&bytes);
             let psd = psd::Psd::from_bytes(&bytes).map_err(|e| e.to_string())?;
             if !matches!(
@@ -287,7 +296,7 @@ fn decode_other(
         }
         _ => ImageReader::open(path)
             .and_then(|r| r.with_guessed_format())
-            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::platform::reason(&e))?
             .decode()
             .map_err(|e| e.to_string())?,
     };
@@ -518,7 +527,7 @@ pub(crate) fn sample_histogram(pixels: &[u8], width: usize, height: usize) -> [[
 
 fn metadata_and_orientation(path: &Path, expanded: bool) -> Result<(Metadata, u32), String> {
     let stat =
-        std::fs::metadata(path).map_err(|e| crate::lang::tf("error.read_file", &[("path", &path.display().to_string()), ("error", &e.to_string())]))?;
+        std::fs::metadata(path).map_err(|e| crate::lang::tf("error.read_file", &[("path", &path.display().to_string()), ("error", &crate::platform::reason(&e))]))?;
     let mut result = Metadata::new();
     result.insert(
         "file_name".into(),
@@ -888,339 +897,33 @@ fn header_dimensions(path: &Path) -> Result<[u32; 2], String> {
     Err("Image dimensions were not found in its header".into())
 }
 
-#[cfg(windows)]
-mod native {
-    use super::*;
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::Graphics::Imaging::*;
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        CoUninitialize,
-    };
-    use windows::core::{Interface, PCWSTR};
-
-    struct Apartment(bool);
-    impl Apartment {
-        fn new() -> Self {
-            Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
-        }
-    }
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe {
-                    CoUninitialize();
-                }
-            }
-        }
-    }
-    pub(super) type Pixels = (Vec<u8>, u32, u32, [u32; 2], u32);
-
-    pub(super) fn dimensions(path: &Path) -> Result<[u32; 2], String> {
-        let _apartment = Apartment::new();
-        unsafe {
-            let factory: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| e.to_string())?;
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            let decoder = factory
-                .CreateDecoderFromFilename(
-                    PCWSTR(wide.as_ptr()),
-                    None,
-                    GENERIC_READ,
-                    WICDecodeMetadataCacheOnDemand,
-                )
-                .map_err(|e| e.to_string())?;
-            let frame = decoder.GetFrame(0).map_err(|e| e.to_string())?;
-            let (mut width, mut height) = (0, 0);
-            frame
-                .GetSize(&mut width, &mut height)
-                .map_err(|e| e.to_string())?;
-            Ok([width, height])
-        }
-    }
-
-    pub(super) fn decode_file(
-        path: &Path,
-        max_edge: Option<u32>,
-        metadata: &mut Metadata,
-    ) -> Result<Pixels, String> {
-        let _apartment = Apartment::new();
-        unsafe {
-            let factory: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| e.to_string())?;
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            let decoder = factory
-                .CreateDecoderFromFilename(
-                    PCWSTR(wide.as_ptr()),
-                    None,
-                    GENERIC_READ,
-                    WICDecodeMetadataCacheOnDemand,
-                )
-                .map_err(|e| e.to_string())?;
-            decode_frame(&factory, &decoder, max_edge, metadata).map_err(|e| e.to_string())
-        }
-    }
-
-    pub(super) fn decode_memory(
-        bytes: &[u8],
-        max_edge: Option<u32>,
-        metadata: &mut Metadata,
-    ) -> Result<Pixels, String> {
-        let _apartment = Apartment::new();
-        unsafe {
-            let factory: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| e.to_string())?;
-            let stream = factory.CreateStream().map_err(|e| e.to_string())?;
-            stream
-                .InitializeFromMemory(bytes)
-                .map_err(|e| e.to_string())?;
-            let decoder = factory
-                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-                .map_err(|e| e.to_string())?;
-            decode_frame(&factory, &decoder, max_edge, metadata).map_err(|e| e.to_string())
-        }
-    }
-
-    pub(super) fn convert_icc(
-        pixels: &[u8],
-        width: u32,
-        height: u32,
-        profile: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        let _apartment = Apartment::new();
-        unsafe {
-            let factory: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| e.to_string())?;
-            let bitmap = factory
-                .CreateBitmapFromMemory(
-                    width,
-                    height,
-                    &GUID_WICPixelFormat32bppRGBA,
-                    width * 4,
-                    pixels,
-                )
-                .map_err(|e| e.to_string())?;
-            let source = factory.CreateColorContext().map_err(|e| e.to_string())?;
-            source
-                .InitializeFromMemory(profile)
-                .map_err(|e| e.to_string())?;
-            let destination = factory.CreateColorContext().map_err(|e| e.to_string())?;
-            destination
-                .InitializeFromExifColorSpace(1)
-                .map_err(|e| e.to_string())?;
-            let transform = factory
-                .CreateColorTransformer()
-                .map_err(|e| e.to_string())?;
-            transform
-                .Initialize(
-                    &bitmap,
-                    &source,
-                    &destination,
-                    &GUID_WICPixelFormat32bppRGBA,
-                )
-                .map_err(|e| e.to_string())?;
-            let mut result = vec![0u8; pixels.len()];
-            transform
-                .CopyPixels(std::ptr::null(), width * 4, &mut result)
-                .map_err(|e| e.to_string())?;
-            Ok(result)
-        }
-    }
-
-    unsafe fn decode_frame(
-        factory: &IWICImagingFactory,
-        decoder: &IWICBitmapDecoder,
-        max_edge: Option<u32>,
-        metadata: &mut Metadata,
-    ) -> windows::core::Result<Pixels> {
-        unsafe {
-            let frame = decoder.GetFrame(0)?;
-            let (mut width, mut height) = (0, 0);
-            frame.GetSize(&mut width, &mut height)?;
-            if let Ok(format) = frame.GetPixelFormat() {
-                if let Ok(component) = factory.CreateComponentInfo(&format) {
-                    if let Ok(info) = component.cast::<IWICPixelFormatInfo>() {
-                        if let (Ok(bits), Ok(channels)) =
-                            (info.GetBitsPerPixel(), info.GetChannelCount())
-                        {
-                            let depth = match bits {
-                                24 | 32 => 8,
-                                48 | 64 => 16,
-                                96 | 128 => 32,
-                                _ => bits / channels.max(1),
-                            };
-                            metadata.insert("bit_depth".into(), format!("{depth}-bit"));
-                        }
-                    }
-                }
-            }
-            let original = [width, height];
-            let requested = target(width, height, max_edge);
-            let mut source: IWICBitmapSource = frame.cast()?;
-            if requested != original {
-                // Native JPEG DCT reduction avoids first decoding all 96 million pixels.
-                if let Ok(transform) = frame.cast::<IWICBitmapSourceTransform>() {
-                    let (mut reduced_w, mut reduced_h) = (requested[0], requested[1]);
-                    let mut pixel_format = GUID_WICPixelFormat32bppRGBA;
-                    if transform
-                        .GetClosestSize(&mut reduced_w, &mut reduced_h)
-                        .is_ok()
-                        && transform.GetClosestPixelFormat(&mut pixel_format).is_ok()
-                    {
-                        let channels = if pixel_format == GUID_WICPixelFormat24bppBGR
-                            || pixel_format == GUID_WICPixelFormat24bppRGB
-                        {
-                            3
-                        } else if pixel_format == GUID_WICPixelFormat32bppRGBA
-                            || pixel_format == GUID_WICPixelFormat32bppBGRA
-                            || pixel_format == GUID_WICPixelFormat32bppBGR
-                        {
-                            4
-                        } else {
-                            0
-                        };
-                        if channels > 0 && reduced_w.max(reduced_h) < width.max(height) {
-                            let stride = reduced_w
-                                .checked_mul(channels)
-                                .ok_or_else(|| windows::core::Error::from_win32())?;
-                            let mut reduced = vec![0u8; stride as usize * reduced_h as usize];
-                            if transform
-                                .CopyPixels(
-                                    std::ptr::null(),
-                                    reduced_w,
-                                    reduced_h,
-                                    &pixel_format,
-                                    WICBitmapTransformRotate0,
-                                    stride,
-                                    &mut reduced,
-                                )
-                                .is_ok()
-                            {
-                                let bitmap = factory.CreateBitmapFromMemory(
-                                    reduced_w,
-                                    reduced_h,
-                                    &pixel_format,
-                                    stride,
-                                    &reduced,
-                                )?;
-                                source = bitmap.cast()?;
-                                width = reduced_w;
-                                height = reduced_h;
-                            }
-                        }
-                    }
-                }
-                if [width, height] != requested {
-                    let scaler = factory.CreateBitmapScaler()?;
-                    scaler.Initialize(
-                        &source,
-                        requested[0],
-                        requested[1],
-                        WICBitmapInterpolationModeFant,
-                    )?;
-                    source = scaler.cast()?;
-                }
-                width = requested[0];
-                height = requested[1];
-            }
-            let mut count = 0;
-            let mut converted = false;
-            if frame.GetColorContexts(&mut [], &mut count).is_ok() && count > 0 && count <= 8 {
-                let mut contexts: Vec<Option<IWICColorContext>> = (0..count)
-                    .map(|_| factory.CreateColorContext().ok())
-                    .collect();
-                if frame.GetColorContexts(&mut contexts, &mut count).is_ok() {
-                    if let Some(context) = contexts.first().and_then(Option::as_ref) {
-                        let destination = factory.CreateColorContext()?;
-                        destination.InitializeFromExifColorSpace(1)?;
-                        let transform = factory.CreateColorTransformer()?;
-                        if transform
-                            .Initialize(
-                                &source,
-                                context,
-                                &destination,
-                                &GUID_WICPixelFormat32bppRGBA,
-                            )
-                            .is_ok()
-                        {
-                            source = transform.cast()?;
-                            converted = true;
-                            metadata.insert("color_space".into(), "sRGB (ICC converted)".into());
-                            metadata.insert("color_profile".into(), "Embedded ICC profile".into());
-                        } else {
-                            metadata.insert(
-                                "color_profile".into(),
-                                "Embedded profile could not be applied".into(),
-                            );
-                        }
-                    }
-                }
-            }
-            if !converted {
-                let converter = factory.CreateFormatConverter()?;
-                converter.Initialize(
-                    &source,
-                    &GUID_WICPixelFormat32bppRGBA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )?;
-                source = converter.cast()?;
-            }
-            let stride = width
-                .checked_mul(4)
-                .ok_or_else(|| windows::core::Error::from_win32())?;
-            let length = stride
-                .checked_mul(height)
-                .ok_or_else(|| windows::core::Error::from_win32())?;
-            let mut pixels = vec![0u8; length as usize];
-            source.CopyPixels(std::ptr::null(), stride, &mut pixels)?;
-            Ok((
-                pixels,
-                width,
-                height,
-                original,
-                decoder.GetFrameCount().unwrap_or(1),
-            ))
-        }
-    }
-}
-
+/// Cameras set to Adobe RGB often add no profile: the photo's EXIF data only
+/// says that it is not sRGB, and names the other one by its number.
 #[cfg(not(windows))]
-mod native {
-    use super::*;
-    pub(super) type Pixels = (Vec<u8>, u32, u32, [u32; 2], u32);
-    pub(super) fn dimensions(_: &Path) -> Result<[u32; 2], String> {
-        Err("WIC is available on Windows".into())
-    }
-    pub(super) fn decode_file(
-        _: &Path,
-        _: Option<u32>,
-        _: &mut Metadata,
-    ) -> Result<Pixels, String> {
-        Err("WIC is available on Windows".into())
-    }
-    pub(super) fn decode_memory(
-        bytes: &[u8],
-        max_edge: Option<u32>,
-        _: &mut Metadata,
-    ) -> Result<Pixels, String> {
-        let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
-        let original = [image.width(), image.height()];
-        let image = resize(image, max_edge).into_rgba8();
-        let (w, h) = image.dimensions();
-        Ok((image.into_raw(), w, h, original, 1))
-    }
-    pub(super) fn convert_icc(_: &[u8], _: u32, _: u32, _: &[u8]) -> Result<Vec<u8>, String> {
-        Err("WIC color conversion is available on Windows".into())
-    }
+fn is_marked_adobe_rgb(exif: &exif::Exif) -> bool {
+    let space = exif.get_field(exif::Tag::ColorSpace, exif::In::PRIMARY).and_then(|field| field.value.get_uint(0));
+    let is_r03 = exif.get_field(exif::Tag::InteroperabilityIndex, exif::In::PRIMARY).is_some_and(|field| match &field.value {
+        exif::Value::Ascii(texts) => texts.iter().any(|text| text.starts_with(b"R03")),
+        _ => false,
+    });
+    space == Some(2) || (space == Some(0xFFFF) && is_r03)
 }
+
+#[cfg(windows)]
+#[path = "decode/windows.rs"]
+mod native;
+
+#[cfg(target_os = "macos")]
+#[path = "decode/macos.rs"]
+mod native;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+use portable as native;
+
+// Also tested on a Mac.
+#[cfg(any(not(any(windows, target_os = "macos")), all(target_os = "macos", test)))]
+#[path = "decode/portable.rs"]
+mod portable;
 
 /// Details only decoding finds (the picture's size and colour). Writing a
 /// rating, keywords or a position into a photo leaves them as they were.
@@ -1261,16 +964,38 @@ pub(crate) fn refresh_file_fields(path: &Path, stat: &std::fs::Metadata, metadat
     metadata_extra::add_file_fields(stat, metadata);
 }
 
-/// A codec DLL for a program built in the source checkout, which has no
-/// `codecs` folder beside it: `rust-viewer/assets/codecs` in a folder above the
-/// program (`build\rust\release`, `rust-viewer\target\release`, or the
-/// decode probe's `target`). Looked up when the program runs, so no folder of
-/// the computer it was built on is compiled into it; only tests, which are
-/// never shipped, use the source folder they were built from.
+/// A codec library that comes with the finished app: in `codecs` beside the
+/// program or right beside it, and on a Mac in the app's `Frameworks` folder,
+/// where macOS expects the libraries an app brings along.
+fn codec_in_app(name: &str) -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let folder = program.parent()?;
+    #[cfg(target_os = "macos")]
+    let places = [folder.join("../Frameworks").join(name)];
+    #[cfg(not(target_os = "macos"))]
+    let places = [folder.join("codecs").join(name), folder.join(name)];
+    places.into_iter().find(|path| path.is_file())
+}
+
+/// Where the source checkout has the codec libraries: ready made for Windows,
+/// and where scripts/build-codecs.py puts them for the other systems.
+#[cfg(windows)]
+const CODECS_IN_SOURCE: &[&str] = &["rust-viewer/assets/codecs", "assets/codecs"];
+#[cfg(target_os = "macos")]
+const CODECS_IN_SOURCE: &[&str] = &["build/codecs/macos"];
+#[cfg(not(any(windows, target_os = "macos")))]
+const CODECS_IN_SOURCE: &[&str] = &["build/codecs/linux"];
+
+/// A codec library for a program built in the source checkout, which has none
+/// beside it: `CODECS_IN_SOURCE` in a folder above the program
+/// (`build/rust/release` or `rust-viewer/target/release`). Looked up when the
+/// program runs, so no folder of the computer it was built on is compiled into
+/// it; only tests, which are never shipped, use the source folder they were
+/// built from.
 fn codec_in_source(name: &str) -> Option<PathBuf> {
     #[cfg(test)]
     {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/codecs").join(name);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(CODECS_IN_SOURCE[0]).join(name);
         if source.is_file() {
             return Some(source);
         }
@@ -1279,10 +1004,12 @@ fn codec_in_source(name: &str) -> Option<PathBuf> {
     exe.ancestors()
         .skip(1)
         .take(5)
-        .flat_map(|dir| [dir.join("rust-viewer/assets/codecs").join(name), dir.join("assets/codecs").join(name)])
+        .flat_map(|dir| CODECS_IN_SOURCE.iter().map(|place| dir.join(place).join(name)))
         .find(|path| path.is_file())
 }
 
+// A Mac reads these pictures itself.
+#[cfg(not(target_os = "macos"))]
 #[path = "decode/heif.rs"]
 mod heif;
 #[path = "decode/metadata_extra.rs"]
@@ -1291,6 +1018,12 @@ mod metadata_extra;
 mod raw;
 #[path = "decode/quick.rs"]
 pub mod quick;
+#[cfg(test)]
+#[path = "decode/picture_tests.rs"]
+mod picture_tests;
+#[cfg(test)]
+#[path = "decode/raw_tests.rs"]
+mod raw_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1416,6 +1149,7 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(windows)]
     fn bundled_heif_decoder_works_without_windows_extension() {
         let path = workspace().join("artifacts/codec-fixtures/sample.heic");
         if !path.exists() {

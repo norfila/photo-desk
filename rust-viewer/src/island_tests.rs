@@ -2,7 +2,31 @@
 //! This is a child of app.rs so its fixtures cannot reach normal user settings.
 use super::*;
 use crate::filters::Rule;
+use crate::shortcuts::CTRL;
 use eframe::egui::{Event, FullOutput, Modifiers, PointerButton, RawInput};
+
+/// One of these words, the one this system has.
+const fn on(windows: &'static str, a_mac: &'static str, linux: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        a_mac
+    } else if cfg!(windows) {
+        windows
+    } else {
+        linux
+    }
+}
+const SHOW_IN_FOLDER: &str = on("Show in Explorer", "Show in Finder", "Show in folder");
+/// The setting that makes the app the default for photos, and its button.
+const OPEN_BY_DOUBLE_CLICK: (&str, &str) = (
+    on("Open from Windows", "Open photos with Photo Desk", "Open photos with Photo Desk"),
+    on("Set up double-click opening…", "Set up double-click opening…", "Set up double-click opening"),
+);
+const TURN_FILTER_OFF: &str = on("Turn filter off · Ctrl+L", "Turn filter off · ⌘L", "Turn filter off · Ctrl+L");
+const EXTERNAL_FOCUSED: &str = on(
+    "Show photos opened from Windows in the photo-only view",
+    "Show photos opened from the Finder in the photo-only view",
+    "Show photos opened from the file manager in the photo-only view",
+);
 
 fn viewer() -> PhotoApp {
     let unique = std::time::SystemTime::now()
@@ -219,7 +243,7 @@ fn more_menu_lists_only_what_the_toolbar_does_not_show() {
         reveal(&mut app, width);
         let more = app.chrome_more_rect.expect("floating controls expose More");
         let open = click(&mut app, width, more.center(), 0.10);
-        assert!(find_text(&open, "Show in Explorer").is_some(), "{width}");
+        assert!(find_text(&open, SHOW_IN_FOLDER).is_some(), "{width}");
         for always_on_toolbar in ["Fit entire photo", "Fill viewing area", "Keep toolbar visible", "Browse folder"] {
             assert!(
                 find_text(&open, always_on_toolbar).is_none(),
@@ -267,12 +291,12 @@ fn counterclockwise_rotation_is_keyboard_only() {
             modifiers: Modifiers::NONE,
         }],
     );
-    let menu = if find_text(&menu, "Show in Explorer").is_some() {
+    let menu = if find_text(&menu, SHOW_IN_FOLDER).is_some() {
         menu
     } else {
         frame(&mut app, 1280., 0.08, vec![])
     };
-    assert!(find_text(&menu, "Show in Explorer").is_some(), "right-click menu is open");
+    assert!(find_text(&menu, SHOW_IN_FOLDER).is_some(), "right-click menu is open");
     assert!(find_text(&menu, "Rotate counterclockwise").is_none());
     // … but Ctrl+[ still rotates the view.
     let mut app = viewer();
@@ -286,7 +310,7 @@ fn counterclockwise_rotation_is_keyboard_only() {
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::CTRL,
+            modifiers: CTRL,
         }],
     );
     assert_eq!(app.view.quarter_turns, 3);
@@ -561,7 +585,7 @@ fn folder_view_has_one_compact_top_bar_and_a_filter_bar_below_it() {
         app.canvas_rect
     );
     // Ctrl+Shift+F hides it; the photo then starts right below the toolbar.
-    press(&mut app, egui::Key::F, Modifiers::CTRL | Modifiers::SHIFT, 0.2);
+    press(&mut app, egui::Key::F, CTRL | Modifiers::SHIFT, 0.2);
     let output = frame(&mut app, 1280., 0.3, vec![]);
     assert!(!app.settings.preferences.show_filter_bar);
     assert!(find_text(&output, "Presets").is_none());
@@ -646,7 +670,7 @@ fn the_menus_hold_the_commands_and_the_pointer_moves_between_them() {
     for entry in [r"D:\Photos\2026 Iceland", "Open folder…", "Open photos…", "Export ratings and flags…", "Preferences…"] {
         in_menu(&open, entry, "File");
     }
-    for elsewhere in ["Copy to folder…", "Show in Explorer"] {
+    for elsewhere in ["Copy to folder…", SHOW_IN_FOLDER] {
         assert!(find_text(&open, elsewhere).is_none(), "{elsewhere} is in Photos, not File");
     }
     // With a menu open, moving onto the next one opens it instead.
@@ -683,7 +707,7 @@ fn the_menus_hold_the_commands_and_the_pointer_moves_between_them() {
     // Photos: what can be done with the photos, the same list as their
     // right-click menus.
     let open = click(&mut app, 1280., photos.center(), 0.8);
-    for entry in ["Rating", "Flag", "Keywords…", "Edit location on the map…", "Position", "Copy to folder…", "Move to folder…", "Show in Explorer"] {
+    for entry in ["Rating", "Flag", "Keywords…", "Edit location on the map…", "Position", "Copy to folder…", "Move to folder…", SHOW_IN_FOLDER] {
         in_menu(&open, entry, "Photos");
     }
     let rating = in_menu(&open, "Rating", "Photos").center();
@@ -882,10 +906,10 @@ fn the_filter_bar_filters_with_one_click_and_leaves_the_keyboard_alone() {
     click(&mut app, 1280., unflagged, 1.0);
     assert_eq!(app.filter.rules, vec![rule("flag", "is", &["pick"])]);
     // Ctrl+L switches the filter off and on; the rules stay.
-    press(&mut app, egui::Key::L, Modifiers::CTRL, 1.1);
+    press(&mut app, egui::Key::L, CTRL, 1.1);
     assert!(!app.filter.enabled && app.filter.has_rules());
     assert_eq!(app.visible.len(), 3);
-    press(&mut app, egui::Key::L, Modifiers::CTRL, 1.2);
+    press(&mut app, egui::Key::L, CTRL, 1.2);
     assert!(app.filter.enabled);
     assert_eq!(names(&app.visible), ["a.jpg"]);
     let output = frame(&mut app, 1280., 1.3, vec![]);
@@ -1009,7 +1033,7 @@ fn the_search_opens_in_the_photo_view_adds_rules_and_walks_over_them() {
     let mut app = indexed_folder();
     app.focused = true;
     frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::F, Modifiers::CTRL, 0.05);
+    press(&mut app, egui::Key::F, CTRL, 0.05);
     assert!(app.fui.palette_open, "Ctrl+F opens the search");
     assert!(app.focused, "without leaving the photo");
     frame(&mut app, 1280., 0.1, vec![]);
@@ -1061,10 +1085,10 @@ fn the_search_opens_in_the_photo_view_adds_rules_and_walks_over_them() {
     assert!(!app.fui.palette_open && app.focused);
     assert_eq!(app.filter.summary(), "ISO ≤ 800");
     // Its shortcut also closes it.
-    press(&mut app, egui::Key::F, Modifiers::CTRL, 1.4);
+    press(&mut app, egui::Key::F, CTRL, 1.4);
     assert!(app.fui.palette_open);
     frame(&mut app, 1280., 1.45, vec![]);
-    press(&mut app, egui::Key::F, Modifiers::CTRL, 1.5);
+    press(&mut app, egui::Key::F, CTRL, 1.5);
     assert!(!app.fui.palette_open);
     // The position counter says that a filter is on.
     app.settings.preferences.show_ribbon = true;
@@ -1261,7 +1285,7 @@ fn an_empty_result_offers_the_ways_out() {
     let output = frame(&mut app, 1280., 0.05, vec![]);
     assert!(find_text(&output, "No photos match this filter").is_some());
     assert!(find_text(&output, "0 of 3").is_some());
-    assert!(find_text(&output, "Turn filter off · Ctrl+L").is_some());
+    assert!(find_text(&output, TURN_FILTER_OFF).is_some());
     assert!(find_text(&output, "Pause “Camera contains “son”” · 1 photo").is_some());
     let pause = find_text(&output, "Pause “ISO ≤ 100” · 2 photos").expect("the rule that holds most back");
     click(&mut app, 1280., pause.center(), 0.1);
@@ -1272,7 +1296,7 @@ fn an_empty_result_offers_the_ways_out() {
     app.edit_filter(|filter| filter.rules[1].paused = false);
     frame(&mut app, 1280., 0.2, vec![]);
     let output = frame(&mut app, 1280., 0.25, vec![]);
-    let off = find_text(&output, "Turn filter off · Ctrl+L").unwrap();
+    let off = find_text(&output, TURN_FILTER_OFF).unwrap();
     click(&mut app, 1280., off.center(), 0.3);
     assert!(!app.filter.enabled && app.filter.has_rules());
     assert_eq!(app.visible.len(), 3);
@@ -1341,7 +1365,9 @@ fn settings_and_presets_travel_to_another_computer_as_a_file() {
 fn f_shows_the_photo_and_f11_keeps_the_layout() {
     let mut app = folder_view();
     frame(&mut app, 1280., 0., vec![]);
-    frame(&mut app, 1280., 0.05, vec![key(egui::Key::F11)]);
+    // A Mac keeps F11 for itself.
+    let (whole_window, held) = if cfg!(target_os = "macos") { (egui::Key::F, CTRL | Modifiers::CTRL) } else { (egui::Key::F11, Modifiers::NONE) };
+    press(&mut app, whole_window, held, 0.05);
     assert!(app.window_fullscreen && !app.fullscreen);
     let output = frame(&mut app, 1280., 0.1, vec![]);
     assert!(find_text(&output, "Filter").is_some(), "F11 keeps the folder layout");
@@ -1361,7 +1387,15 @@ fn recent_folders_are_newest_first_without_duplicates() {
     for folder in [r"D:\A", r"D:\B", r"d:\a", r"D:\C"] {
         settings.remember_folder(folder);
     }
-    assert_eq!(settings.recent_folders, vec![r"D:\C", r"d:\a", r"D:\B"]);
+    if cfg!(windows) {
+        assert_eq!(settings.recent_folders, vec![r"D:\C", r"d:\a", r"D:\B"]);
+    } else {
+        // Here other letters are another folder; the same one comes once.
+        assert_eq!(settings.recent_folders, vec![r"D:\C", r"d:\a", r"D:\B", r"D:\A"]);
+        settings.remember_folder(r"d:\a");
+        settings.remember_folder(r"D:\C");
+        assert_eq!(settings.recent_folders, vec![r"D:\C", r"d:\a", r"D:\B", r"D:\A"]);
+    }
     assert_eq!(settings.last_folder, r"D:\C");
     for index in 0..20 {
         settings.remember_folder(&format!(r"D:\{index}"));
@@ -1500,7 +1534,7 @@ fn compare_links_zoom_unless_the_link_is_off() {
     let photo = app.image.clone().unwrap();
     app.display_candidate_for_test(photo);
     frame(&mut app, 1280., 0.15, vec![]);
-    press(&mut app, egui::Key::Num1, Modifiers::CTRL, 0.2);
+    press(&mut app, egui::Key::Num1, CTRL, 0.2);
     frame(&mut app, 1280., 0.25, vec![]);
     let zoom = |app: &PhotoApp| (app.view.zoom, app.compare.as_ref().unwrap().view.zoom);
     let (select, candidate) = zoom(&app);
@@ -1508,7 +1542,7 @@ fn compare_links_zoom_unless_the_link_is_off() {
     assert_eq!(app.compare.as_ref().unwrap().view.sizing, Sizing::Manual);
 
     app.toggle_compare_link();
-    press(&mut app, egui::Key::Num0, Modifiers::CTRL, 0.3);
+    press(&mut app, egui::Key::Num0, CTRL, 0.3);
     frame(&mut app, 1280., 0.35, vec![]);
     let (select, candidate) = zoom(&app);
     assert_ne!(select, candidate, "unlinked, Fit changes only the active side");
@@ -1538,7 +1572,7 @@ fn statistics_charts_filter_with_a_click() {
     let mut app = indexed_folder();
     app.settings.preferences.charts = Some(vec![crate::charts::ChartSpec::new(crate::charts::ChartKind::Bars, "camera")]);
     frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    press(&mut app, egui::Key::S, CTRL | Modifiers::SHIFT, 0.1);
     let shown = frame(&mut app, 1280., 0.2, vec![]);
     assert_eq!(app.folder_view, FolderView::Statistics);
     let nikon = find_text(&shown, "NIKON D850").expect("a bar per camera");
@@ -1548,6 +1582,10 @@ fn statistics_charts_filter_with_a_click() {
     assert!(app.filter.rules.iter().any(|r| r.field == "camera" && r.values == ["NIKON D850"]));
     press(&mut app, egui::Key::Escape, Modifiers::NONE, 0.5);
     assert_eq!(app.folder_view, FolderView::Photo);
+}
+
+fn chart_editor_width(app: &PhotoApp) -> f32 {
+    app.chart_editor_state().and_then(|(_, rect)| rect).expect("the editor's panel").width()
 }
 
 /// The chart editor is a panel beside its card. A choice applies as it is
@@ -1560,9 +1598,9 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     let mut app = indexed_folder();
     let chart = |field: &str| ChartSpec::new(ChartKind::Bars, field);
     app.settings.preferences.charts = Some(vec![chart("iso"), chart("camera"), chart("rating")]);
-    frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
-    let shown = frame(&mut app, 1280., 0.2, vec![]);
+    frame(&mut app, 1440., 0., vec![]);
+    press(&mut app, egui::Key::S, CTRL | Modifiers::SHIFT, 0.1);
+    let shown = frame(&mut app, 1440., 0.2, vec![]);
     assert!(find_text(&shown, "100–200").is_some(), "ISO in full stops");
     // The pencil stands left of the bin, at the right of a card's header.
     let pencil = |app: &PhotoApp, index: usize| {
@@ -1570,42 +1608,45 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
         egui::pos2(card.right() - 14. - 28. - 2. - 14., card.top() + 12. + 14.)
     };
     let at = pencil(&app, 0);
-    click(&mut app, 1280., at, 0.3);
-    let shown = frame(&mut app, 1280., 0.5, vec![]);
+    click(&mut app, 1440., at, 0.3);
+    let shown = frame(&mut app, 1440., 0.5, vec![]);
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(0));
     assert!(find_text(&shown, "Groups").is_some() && find_text(&shown, "Bar height").is_some());
     assert!(find_text(&shown, "Save").is_none(), "nothing to save");
+    let with_groups = chart_editor_width(&app);
 
     // Each value: the card behind the panel is the preview.
-    click(&mut app, 1280., find_text(&shown, "Each value").expect("the groups").center(), 0.6);
+    click(&mut app, 1440., find_text(&shown, "Each value").expect("the groups").center(), 0.6);
     assert_eq!(app.charts()[0].groups, Groups::Each);
-    let shown = frame(&mut app, 1280., 1.2, vec![]);
+    let shown = frame(&mut app, 1440., 1.2, vec![]);
     assert!(find_text(&shown, "ISO 3200").is_some() && find_text(&shown, "100–200").is_none());
 
     // Own edges start from the field's scale.
-    click(&mut app, 1280., find_text(&shown, "Own").unwrap().center(), 1.3);
+    click(&mut app, 1440., find_text(&shown, "Own").unwrap().center(), 1.3);
     assert_eq!(app.charts()[0].edges, crate::charts::scale_edges("iso"));
-    let shown = frame(&mut app, 1280., 1.9, vec![]);
+    let shown = frame(&mut app, 1440., 1.9, vec![]);
     assert!(find_text(&shown, "100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 51200").is_some());
 
     // Even steps ask for their width; until then the card says what it shows.
-    click(&mut app, 1280., find_text(&shown, "Even steps").unwrap().center(), 2.);
-    let shown = frame(&mut app, 1280., 2.6, vec![]);
+    click(&mut app, 1440., find_text(&shown, "Even steps").unwrap().center(), 2.);
+    let shown = frame(&mut app, 1440., 2.6, vec![]);
     assert!(find_text(&shown, "Enter the width of a step: automatic groups shown").is_some());
-    click(&mut app, 1280., find_text(&shown, "Width of a step, such as 10").expect("the step field").center(), 2.7);
+    click(&mut app, 1440., find_text(&shown, "Width of a step, such as 10").expect("the step field").center(), 2.7);
     type_text(&mut app, "1000", 2.9);
     assert_eq!((app.charts()[0].groups, app.charts()[0].step), (Groups::Steps, 1000.));
-    let shown = frame(&mut app, 1280., 3.5, vec![]);
+    let shown = frame(&mut app, 1440., 3.5, vec![]);
     assert!(find_text(&shown, "0–1000").is_some() && find_text(&shown, "3000–4000").is_some());
 
     // The pencil of another card moves the editor there, in one click. (The
     // card beside the first lies under the panel; the third is below it.)
     let at = pencil(&app, 2);
-    click(&mut app, 1280., at, 3.6);
-    let shown = frame(&mut app, 1280., 4.2, vec![]);
+    click(&mut app, 1440., at, 3.6);
+    let shown = frame(&mut app, 1440., 4.2, vec![]);
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2));
     assert!(find_text(&shown, "Show").is_some());
     assert!(find_text(&shown, "Groups").is_none(), "a rating is not grouped");
+    // On Windows the row is as wide as its letters make it.
+    assert!(cfg!(windows) || chart_editor_width(&app) == with_groups, "the choices for groups fit into the panel");
 
     // A pick in the field's dropdown is not a click elsewhere.
     let panel = app.chart_editor_state().and_then(|(_, rect)| rect).expect("the panel");
@@ -1613,10 +1654,10 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     let mut named: Vec<Rect> = find_texts(&shown, "Rating").into_iter().filter(|found| panel.contains(found.center())).collect();
     named.sort_by(|a, b| a.top().total_cmp(&b.top()));
     assert_eq!(named.len(), 3);
-    click(&mut app, 1280., named[1].center(), 4.3);
-    let shown = frame(&mut app, 1280., 4.9, vec![]);
-    click(&mut app, 1280., find_text(&shown, "Lens").expect("the list of fields").center(), 5.);
-    let shown = frame(&mut app, 1280., 5.6, vec![]);
+    click(&mut app, 1440., named[1].center(), 4.3);
+    let shown = frame(&mut app, 1440., 4.9, vec![]);
+    click(&mut app, 1440., find_text(&shown, "Lens").expect("the list of fields").center(), 5.);
+    let shown = frame(&mut app, 1440., 5.6, vec![]);
     assert_eq!(app.charts()[2].field, "lens");
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2), "still open");
     assert!(find_text(&shown, "Show").is_some());
@@ -1625,38 +1666,38 @@ fn the_chart_editor_changes_its_card_as_choices_are_made() {
     // what it changed. (Shortcuts wait while the editor is open, as they
     // do for the filter's rule editor.)
     app.toggle_folder_view(FolderView::Statistics);
-    frame(&mut app, 1280., 5.64, vec![]);
+    frame(&mut app, 1440., 5.64, vec![]);
     assert_ne!(app.folder_view, FolderView::Statistics);
     assert_eq!(app.chart_editor_state(), None, "the editor does not wait behind another view");
     assert_eq!(app.charts()[2].field, "lens");
     app.toggle_folder_view(FolderView::Statistics);
-    frame(&mut app, 1280., 5.68, vec![]);
+    frame(&mut app, 1440., 5.68, vec![]);
     assert_eq!(app.chart_editor_state(), None);
     let at = pencil(&app, 2);
-    click(&mut app, 1280., at, 5.7);
-    frame(&mut app, 1280., 5.75, vec![]);
+    click(&mut app, 1440., at, 5.7);
+    frame(&mut app, 1440., 5.75, vec![]);
     assert_eq!(app.chart_editor_state().map(|(index, _)| index), Some(2));
 
     // Esc closes the editor, not the page.
     press(&mut app, egui::Key::Escape, Modifiers::NONE, 5.8);
-    frame(&mut app, 1280., 6., vec![]);
+    frame(&mut app, 1440., 6., vec![]);
     assert_eq!(app.chart_editor_state(), None);
     assert_eq!(app.folder_view, FolderView::Statistics);
 
     // Add chart: a new card at the end, with its editor open; the bin in
     // the editor removes it again.
-    let shown = frame(&mut app, 1280., 6.2, vec![]);
-    click(&mut app, 1280., find_text(&shown, "Add chart").unwrap().center(), 6.3);
+    let shown = frame(&mut app, 1440., 6.2, vec![]);
+    click(&mut app, 1440., find_text(&shown, "Add chart").unwrap().center(), 6.3);
     assert_eq!(app.charts().len(), 4);
     // The page scrolls the new card into view, and the panel goes with it.
     for step in 0..6 {
-        frame(&mut app, 1280., 6.9 + 0.5 * f64::from(step), vec![]);
+        frame(&mut app, 1440., 6.9 + 0.5 * f64::from(step), vec![]);
     }
     let (index, panel) = app.chart_editor_state().expect("the new chart's editor");
     assert_eq!(index, 3);
     let panel = panel.expect("the panel");
     // The bin is the editor's rightmost control.
-    click(&mut app, 1280., egui::pos2(panel.right() - 8. - 14., panel.top() + 8. + 14.), 10.);
+    click(&mut app, 1440., egui::pos2(panel.right() - 8. - 14., panel.top() + 8. + 14.), 10.);
     assert_eq!(app.charts().len(), 3);
     assert_eq!(app.chart_editor_state(), None);
 }
@@ -1704,7 +1745,7 @@ fn time_charts_take_a_step_and_grid_cells_filter() {
     let months = ChartSpec { layout: HeatLayout::YearMonth, ..ChartSpec::new(ChartKind::Heatmap, "captured_at") };
     app.settings.preferences.charts = Some(vec![ChartSpec::new(ChartKind::Timeline, "captured_at"), months]);
     frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    press(&mut app, egui::Key::S, CTRL | Modifiers::SHIFT, 0.1);
     let shown = frame(&mut app, 1280., 0.2, vec![]);
     // June 2024 to November 2026: Automatic draws months, and says so.
     let step = find_text(&shown, "Auto · Month").expect("the step in the card's header");
@@ -1754,8 +1795,7 @@ fn time_charts_take_a_step_and_grid_cells_filter() {
     let shown = frame(&mut app, 1280., 5.8, vec![]);
     assert!(find_text(&shown, "Layout").is_some() && find_text(&shown, "Bar height").is_none());
     // No row is wider than the panel.
-    let width = |app: &PhotoApp| app.chart_editor_state().and_then(|(_, rect)| rect).expect("the panel").width();
-    let narrow = width(&app);
+    let narrow = chart_editor_width(&app);
     click(&mut app, 1280., find_text(&shown, "Calendar").expect("the layouts").center(), 5.9);
     assert_eq!(app.charts()[1].layout, HeatLayout::Calendar);
     let shown = frame(&mut app, 1280., 6.5, vec![]);
@@ -1764,7 +1804,7 @@ fn time_charts_take_a_step_and_grid_cells_filter() {
     assert_eq!((app.charts()[1].kind, app.charts()[1].layout), (ChartKind::Typical, HeatLayout::WeekdayHour));
     let shown = frame(&mut app, 1280., 7.2, vec![]);
     assert!(find_text(&shown, "Typical year").is_some() && find_text(&shown, "Bar height").is_some());
-    assert_eq!(width(&app), narrow);
+    assert_eq!(chart_editor_width(&app), narrow);
     click(&mut app, 1280., find_text(&shown, "Week").expect("year, week or day").center(), 7.3);
     assert_eq!(app.charts()[1].cycle, Cycle::Week);
     let shown = frame(&mut app, 1280., 7.9, vec![]);
@@ -1773,7 +1813,7 @@ fn time_charts_take_a_step_and_grid_cells_filter() {
     assert_eq!((app.charts()[1].kind, app.charts()[1].cycle), (ChartKind::Timeline, Cycle::Year));
     let shown = frame(&mut app, 1280., 8.6, vec![]);
     assert!(find_text(&shown, "Step").is_some());
-    assert_eq!(width(&app), narrow);
+    assert_eq!(chart_editor_width(&app), narrow);
     // The step in the editor and the one in the card's header are one
     // setting, shown by the same list: both name what Automatic picked.
     let panel = app.chart_editor_state().and_then(|(_, rect)| rect).unwrap();
@@ -1829,7 +1869,7 @@ fn a_narrow_cards_header_keeps_its_controls_inside() {
     let chart = ChartSpec { measure: Measure::Average, value_field: "focal_length".into(), ..ChartSpec::new(ChartKind::Timeline, "captured_at") };
     app.settings.preferences.charts = Some(vec![chart, ChartSpec::new(ChartKind::Timeline, "captured_at")]);
     frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    press(&mut app, egui::Key::S, CTRL | Modifiers::SHIFT, 0.1);
     for (width, time) in [(700., 0.3), (900., 1.), (1100., 1.7), (1280., 2.4), (1900., 3.1)] {
         frame(&mut app, width, time, vec![]);
         let shown = frame(&mut app, width, time + 0.3, vec![]);
@@ -1860,9 +1900,9 @@ fn a_group_of_numbers_filters_with_two_rules() {
     app.current = Some(app.paths[0].clone());
     app.metadata = app.paths.iter().zip(values).map(|(path, iso)| (path.clone(), Metadata::from([("iso".to_string(), iso.to_string())]))).collect();
     app.settings.preferences.charts = Some(vec![ChartSpec::new(ChartKind::Bars, "iso"), ChartSpec::new(ChartKind::Bars, "camera")]);
-    frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
-    let shown = frame(&mut app, 1280., 0.2, vec![]);
+    frame(&mut app, 1440., 0., vec![]);
+    press(&mut app, egui::Key::S, CTRL | Modifiers::SHIFT, 0.1);
+    let shown = frame(&mut app, 1440., 0.2, vec![]);
     // Eleven groups do not fit their labels ("12800–25600") in half the
     // window: the axis shows the edges between the bars.
     assert!(find_text(&shown, "12800–25600").is_none());
@@ -1871,17 +1911,17 @@ fn a_group_of_numbers_filters_with_two_rules() {
     assert!(find_text(&shown, "100").is_some() && find_text(&shown, "51200").is_some(), "every edge is named");
 
     // The bar between two edges: 400, 400, 500 and 640, but not 800.
-    click(&mut app, 1280., egui::pos2((from.x + to.x) / 2., from.y - 40.), 0.3);
+    click(&mut app, 1440., egui::pos2((from.x + to.x) / 2., from.y - 40.), 0.3);
     assert_eq!(app.filter.rules, [rule("iso", "ge", &["400"]), rule("iso", "lt", &["800"])]);
     assert_eq!(names(&app.visible), ["08.jpg", "09.jpg", "10.jpg", "11.jpg"]);
 
     // The whole folder again, and the next group: its range replaces the first.
     app.stats.whole_folder = true;
-    let shown = frame(&mut app, 1280., 1., vec![]);
+    let shown = frame(&mut app, 1440., 1., vec![]);
     // The filter's chip says "800" too: the one on the chart's axis is meant.
     let on_axis = find_texts(&shown, "800").into_iter().any(|found| found.center() == to);
     assert!(on_axis, "the same chart as before");
-    click(&mut app, 1280., egui::pos2((to.x + next.x) / 2., to.y - 40.), 1.2);
+    click(&mut app, 1440., egui::pos2((to.x + next.x) / 2., to.y - 40.), 1.2);
     assert_eq!(app.filter.rules, [rule("iso", "ge", &["800"]), rule("iso", "lt", &["1600"])]);
     assert_eq!(names(&app.visible), ["12.jpg", "13.jpg", "14.jpg"]);
 }
@@ -1905,7 +1945,7 @@ fn a_focal_length_chart_counts_the_35_mm_equivalent_and_takes_crop_factors() {
     }
     app.settings.preferences.charts = Some(vec![ChartSpec::new(ChartKind::Bars, "focal_length")]);
     frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    press(&mut app, egui::Key::S, CTRL | Modifiers::SHIFT, 0.1);
     let shown = frame(&mut app, 1280., 0.2, vec![]);
     assert!(find_text(&shown, "50–85").is_some(), "the photo that states its equivalent");
     assert!(find_text(&shown, "< 16").is_none(), "recorded lengths are not on this scale");
@@ -1958,7 +1998,7 @@ fn a_focal_length_chart_counts_the_35_mm_equivalent_and_takes_crop_factors() {
 fn the_map_groups_nearby_photos_and_filters_to_a_drawn_area() {
     let mut app = located_folder();
     frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::M, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    press(&mut app, egui::Key::M, CTRL | Modifiers::SHIFT, 0.1);
     let shown = frame(&mut app, 1280., 0.2, vec![]);
     assert_eq!(app.folder_view, FolderView::Map);
     assert!(find_text(&shown, "2 of 3 photos on the map").is_some());
@@ -2026,7 +2066,7 @@ fn copying_a_value_from_the_information_panel_reaches_the_clipboard() {
 fn a_map_marker_names_its_photo_under_the_pointer() {
     let mut app = located_folder();
     frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::M, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    press(&mut app, egui::Key::M, CTRL | Modifiers::SHIFT, 0.1);
     let shown = frame(&mut app, 1280., 0.2, vec![]);
     let markers = [marker(&app, "a.jpg"), marker(&app, "b.jpg")];
     assert!(markers[0].distance(markers[1]) > 60., "one marker for each located photo");
@@ -2048,6 +2088,236 @@ fn a_map_marker_names_its_photo_under_the_pointer() {
     frame(&mut app, 1280., 0.4, vec![Event::PointerMoved(markers[0] + egui::vec2(0., 60.))]);
     let away = frame(&mut app, 1280., 0.42, vec![]);
     assert!(on_map(&away, app.canvas_rect).is_none());
+}
+
+/// Letters wider than those of the usual fonts: on Linux they depend on what
+/// is installed.
+fn wide_letters(ctx: &Context) {
+    let mut fonts = fonts(platform::interface_font());
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Hack".into());
+    ctx.set_fonts(fonts);
+}
+
+/// Only the map, drawn into `area`: the Map view's or the location editor's.
+fn map_in(app: &mut PhotoApp, area: Rect, editor: bool, time: f64) -> FullOutput {
+    let ctx = app.ctx.clone();
+    let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600., 900.)));
+    ctx.run_ui(RawInput { screen_rect, time: Some(time), ..Default::default() }, |ui| {
+        if editor {
+            app.as_editor(|app| app.map_canvas(ui, area));
+        } else {
+            app.map_canvas(ui, area);
+        }
+    })
+}
+
+/// Where a text is, if all of it is written inside `area`.
+fn whole_text(output: &FullOutput, expected: &str, area: Rect) -> Option<Rect> {
+    fn visit(shape: &egui::Shape, expected: &str, area: Rect) -> Option<Rect> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == expected && !text.galley.elided => {
+                Some(text.galley.rect.translate(text.pos.to_vec2())).filter(|at| area.contains_rect(*at))
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| visit(shape, expected, area)),
+            _ => None,
+        }
+    }
+    output.shapes.iter().find_map(|clipped| visit(&clipped.shape, expected, area.intersect(clipped.clip_rect)))
+}
+
+fn area_shown(app: &PhotoApp, id: &str) -> Rect {
+    app.ctx.memory(|memory| memory.area_rect(Id::unique(id))).unwrap_or_else(|| panic!("{id} is not shown"))
+}
+
+const CREDITS: [(&str, &str); 3] = [
+    ("builtin", "Natural Earth"),
+    ("streets", "© OpenStreetMap contributors"),
+    ("satellite", "Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2024)"),
+];
+
+/// Whose map it is stands on it in full, as the maps' licenses ask, however
+/// narrow the map is: beside the count of photos where both fit, else below
+/// it. Neither leaves the map or lies under its buttons. Only a map too
+/// narrow for the count's button goes without the count.
+#[test]
+fn the_maps_credit_and_the_count_of_photos_are_whole_on_every_map() {
+    for language in ["de", "en"] {
+        crate::lang::set_language(language, Some(&Path::new(env!("CARGO_MANIFEST_DIR")).join("lang")));
+        for (wide, (layer, credit)) in [false, true].into_iter().flat_map(|wide| CREDITS.map(|credit| (wide, credit))) {
+            let mut app = located_folder();
+            if wide {
+                wide_letters(&app.ctx);
+            }
+            app.settings.preferences.map_layer = layer.into();
+            app.map.stay_offline();
+            let map_of = |width: f32| Rect::from_min_size(egui::pos2(230., 84.), egui::vec2(width, 556.));
+            // Its parts have their sizes from the second frame on.
+            map_in(&mut app, map_of(600.), false, 0.);
+            // Between open panels hardly anything may be left of the map.
+            for (step, width) in [0., 1., 10., 30.].into_iter().enumerate() {
+                map_in(&mut app, map_of(width), false, 1. + step as f64);
+            }
+            for (step, width) in (60..=1300).step_by(11).enumerate() {
+                let (width, area) = (width as f32, map_of(width as f32));
+                let shown = map_in(&mut app, area, false, 10. + step as f64);
+                let case = format!("{language}, {layer}, wide letters: {wide}, a map {width} wide");
+                let credit = whole_text(&shown, credit, area).unwrap_or_else(|| panic!("the credit is cut off: {case}")).expand2(egui::vec2(5., 2.));
+                let buttons = area_shown(&app, "map-corner");
+                assert!(!buttons.intersects(credit), "the credit is under the buttons: {case}");
+                let texts = [lang::tnf("map.on_map", 3, &[("located", "2")]), tn("position.unplaced", 1), t("map.place").to_owned()];
+                if texts.iter().all(|text| find_text(&shown, text).is_none()) {
+                    assert!(width < 125., "the count is not shown: {case}");
+                    continue;
+                }
+                let count = area_shown(&app, "map-status");
+                assert!(area.contains_rect(count), "the count is {count:?} in {area:?}: {case}");
+                assert!(texts.iter().all(|text| whole_text(&shown, text, count).is_some()), "the count is cut off: {case}");
+                assert!(!count.intersects(credit), "the count {count:?} covers the credit {credit:?}: {case}");
+                assert!(!buttons.intersects(count), "the count is under the buttons: {case}");
+                // Where both fit beside each other, each in its corner.
+                if 12. + count.width() + 8. + credit.width() + 4. <= width {
+                    let corners = (count.left_bottom() - area.left_bottom(), credit.max - area.max);
+                    assert!((corners.0 - egui::vec2(12., -12.)).length() < 0.6 && (corners.1 + egui::vec2(4., 4.)).length() < 0.6, "{corners:?}: {case}");
+                }
+            }
+        }
+    }
+}
+
+/// The location editor's map has only the credit at its lower edge. However
+/// far the list is pulled up, the map stays high enough for its buttons with
+/// the credit under them.
+#[test]
+fn the_maps_credit_is_whole_in_the_smallest_location_editor() {
+    let lowest = place_list::MAP_LOWEST;
+    WINDOW_HEIGHT.set(640.);
+    let mut app = located_folder();
+    frame(&mut app, 1280., 0., vec![]);
+    app.open_location_editor(vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")]);
+    frame(&mut app, 1280., 0.1, vec![]);
+    frame(&mut app, 1280., 0.2, vec![]);
+    let map = app.canvas_rect;
+    // Grabbed just under the line where the map meets the list.
+    drag(&mut app, map.center_bottom() + egui::vec2(0., 3.), map.center_top(), 0.3);
+    assert!(map.height() > lowest + 20. && (app.canvas_rect.height() - lowest).abs() < 1., "from {map:?} to {:?}", app.canvas_rect);
+
+    for (wide, (layer, credit)) in [false, true].into_iter().flat_map(|wide| CREDITS.map(|credit| (wide, credit))) {
+        let mut app = located_folder();
+        if wide {
+            wide_letters(&app.ctx);
+        }
+        app.settings.preferences.map_layer = layer.into();
+        app.place.map.stay_offline();
+        app.open_location_editor(vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")]);
+        for (step, size) in [(544., lowest), (544., 400.), (700., lowest), (1180., lowest)].into_iter().enumerate() {
+            let area = Rect::from_min_size(egui::pos2(0., 48.), size.into());
+            map_in(&mut app, area, true, step as f64);
+            let shown = map_in(&mut app, area, true, step as f64 + 0.5);
+            let case = format!("{layer}, wide letters: {wide}, {size:?}");
+            let credit = whole_text(&shown, credit, area).unwrap_or_else(|| panic!("the credit is cut off: {case}")).expand2(egui::vec2(5., 2.));
+            assert!(!area_shown(&app, "map-corner").intersects(credit), "under the buttons: {case}");
+        }
+    }
+}
+
+/// The satellite map with the marker of a.jpg under its credit.
+fn marker_under_the_credit() -> (PhotoApp, Rect) {
+    let mut app = on_the_map();
+    app.settings.preferences.map_layer = "satellite".into();
+    app.map.stay_offline();
+    let shown = frame(&mut app, 1280., 0.3, vec![]);
+    let credit = find_text(&shown, CREDITS[2].1).expect("the credit");
+    let (from, area) = (marker(&app, "a.jpg"), app.canvas_rect);
+    app.map.view.pan(credit.center() - from, area);
+    frame(&mut app, 1280., 0.4, vec![]);
+    assert!(marker(&app, "a.jpg").distance(credit.center()) < 1.);
+    (app, credit)
+}
+
+/// The right mouse button opens the map's menu over its credit too: that of
+/// the photo whose marker is there, else that of the place.
+#[test]
+fn the_maps_menu_opens_over_its_credit() {
+    for (beside, photo, place) in [(0., true, false), (-150., false, true)] {
+        let (mut app, credit) = marker_under_the_credit();
+        let menu = right_click(&mut app, credit.center() + egui::vec2(beside, 0.), 0.5);
+        let shows = |text: &str| find_text(&menu, text).is_some();
+        assert_eq!((shows(&tn("map.open_photos", 1)), shows(t("map.copy_place"))), (photo, place), "{beside} from the marker");
+        assert!(shows(t("map.show_all")));
+    }
+}
+
+/// The credit leads to the page of whose map it is, but not where the marker
+/// of a photo is under it: that opens its place, as elsewhere on the map.
+#[test]
+fn a_marker_under_the_maps_credit_stays_within_reach() {
+    let (mut app, credit) = marker_under_the_credit();
+    frame(&mut app, 1280., 0.5, vec![Event::PointerMoved(credit.center())]);
+    frame(&mut app, 1280., 0.51, vec![]);
+    let pointed = frame(&mut app, 1280., 0.52, vec![]);
+    assert!(find_texts(&pointed, "a.jpg").into_iter().any(|name| app.canvas_rect.contains_rect(name)), "its name beside the pointer");
+    click(&mut app, 1280., credit.center(), 0.6);
+    assert_eq!(map::PAGE_OPENED.take(), None);
+    assert_eq!(opened(&app), ["a.jpg"]);
+
+    click(&mut app, 1280., credit.left_center() + egui::vec2(20., 0.), 2.);
+    assert_eq!(map::PAGE_OPENED.take(), Some("https://s2maps.eu"));
+}
+
+/// The mouse wheel zooms the map over its credit too, which on a narrow map
+/// takes its whole width.
+#[test]
+fn the_wheel_zooms_the_map_over_its_credit() {
+    let (mut app, credit) = marker_under_the_credit();
+    let at = credit.left_center() + egui::vec2(20., 0.);
+    frame(&mut app, 1280., 0.5, vec![Event::PointerMoved(at)]);
+    frame(&mut app, 1280., 0.52, vec![]);
+    let (level, area) = (app.map.view.level(), app.canvas_rect);
+    let under = app.map.view.to_world(at, area);
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0., 1.),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut app, 1280., 0.54, vec![wheel]);
+    for step in 0..10 {
+        frame(&mut app, 1280., 0.56 + f64::from(step) * 0.02, vec![]);
+    }
+    assert!(app.map.view.level() > level + 0.05, "{} after {level}", app.map.view.level());
+    assert!(app.map.view.to_screen(under, area).distance(at) < 1., "around the pointer");
+}
+
+/// The map shows its photos clear of what stands at its lower edge, also
+/// where that is higher than usual: on a narrow map.
+#[test]
+fn the_map_fits_its_photos_above_the_count_and_the_credit() {
+    for (width, wide) in [(140., false), (330., false), (540., false), (540., true)] {
+        let mut app = located_folder();
+        if wide {
+            wide_letters(&app.ctx);
+        }
+        // One above the other, so that the map's height decides.
+        for (name, latitude) in [("a.jpg", "64.140000° N"), ("b.jpg", "64.160000° N")] {
+            let data = app.metadata.get_mut(Path::new(name)).unwrap();
+            data.insert("latitude".into(), latitude.into());
+            data.insert("longitude".into(), "21.940000° W".into());
+        }
+        app.settings.preferences.map_layer = "satellite".into();
+        app.map.stay_offline();
+        let area = Rect::from_min_size(egui::pos2(230., 84.), egui::vec2(width, 556.));
+        map_in(&mut app, area, false, 0.);
+        let shown = map_in(&mut app, area, false, 1.);
+        let credit = whole_text(&shown, CREDITS[2].1, area).expect("the credit");
+        let top = area_shown(&app, "map-status").top().min(credit.top());
+        let places = ["a.jpg", "b.jpg"].map(|name| {
+            let position = app.position_of(Path::new(name)).unwrap();
+            app.map.view.to_screen(crate::world::project(position.latitude(), position.longitude()), area)
+        });
+        assert!(places.iter().all(|at| at.y + map::PHOTO_MARKER / 2. < top && at.y > area.top() + 20.), "{places:?} above {top}, {width} wide");
+        assert!(places[0].y - places[1].y > (top - area.top()) * 0.7, "and as large as before: {places:?}");
+    }
 }
 
 /// The filmstrip scrolls with the plain mouse wheel, not only Shift+wheel.
@@ -2229,7 +2499,7 @@ fn the_filmstrip_selects_several_photos_with_ctrl_and_shift() {
     frame(&mut app, 1280., 0., vec![]);
     frame(&mut app, 1280., 0.02, vec![]);
     let p02 = tile(&mut app, "p02.jpg", 0.05);
-    click_with(&mut app, p02, Modifiers::CTRL, 0.1);
+    click_with(&mut app, p02, CTRL, 0.1);
     assert_eq!(selected(&app), ["p00.jpg", "p02.jpg"]);
     assert_eq!(app.current.as_deref(), Some(Path::new("p02.jpg")), "the added photo is shown");
     let p04 = tile(&mut app, "p04.jpg", 0.2);
@@ -2248,20 +2518,20 @@ fn the_filmstrip_selects_several_photos_with_ctrl_and_shift() {
     assert!(find_text(&closed, "Move to folder…").is_none());
     assert_eq!(selected(&app), ["p02.jpg", "p03.jpg", "p04.jpg"]);
 
-    press(&mut app, egui::Key::A, Modifiers::CTRL, 0.7);
+    press(&mut app, egui::Key::A, CTRL, 0.7);
     assert_eq!(selected(&app).len(), 6);
-    press(&mut app, egui::Key::D, Modifiers::CTRL, 0.8);
+    press(&mut app, egui::Key::D, CTRL, 0.8);
     assert_eq!(selected(&app), ["p04.jpg"]);
 
-    click_with(&mut app, p02, Modifiers::CTRL, 0.9);
+    click_with(&mut app, p02, CTRL, 0.9);
     press(&mut app, egui::Key::ArrowRight, Modifiers::NONE, 1.0);
     assert_eq!(selected(&app), ["p03.jpg"], "stepping leaves the multiple selection");
 
     // Two selected photos open in Compare side by side.
     let p05 = tile(&mut app, "p05.jpg", 1.1);
-    click_with(&mut app, p05, Modifiers::CTRL, 1.2);
+    click_with(&mut app, p05, CTRL, 1.2);
     let p01 = tile(&mut app, "p01.jpg", 1.3);
-    click_with(&mut app, p01, Modifiers::CTRL, 1.4);
+    click_with(&mut app, p01, CTRL, 1.4);
     press(&mut app, egui::Key::C, Modifiers::NONE, 1.5);
     assert_eq!(compared(&app), Some(("p01.jpg".into(), "p03.jpg".into())));
 }
@@ -2343,7 +2613,7 @@ fn a_hollow_pin_marks_the_photos_a_position_can_be_proposed_for() {
     frame(&mut app, 1280., 0.3, vec![]);
 
     // With Ctrl held, a click on a hollow pin selects like anywhere else.
-    click_with(&mut app, squares[1].center(), Modifiers::CTRL, 0.32);
+    click_with(&mut app, squares[1].center(), CTRL, 0.32);
     assert!(!app.location_editing());
     assert!(waiting(&app).is_empty());
     assert!(selected(&app).contains(&"b.jpg".to_owned()));
@@ -2570,7 +2840,7 @@ fn the_keywords_tab_tags_by_ticking_and_by_typing() {
 
     // Ctrl+Z in the (empty) box takes the last keyword back.
     frame(&mut app, 1280., 1.7, vec![]);
-    press(&mut app, egui::Key::Z, Modifiers::CTRL, 1.8);
+    press(&mut app, egui::Key::Z, CTRL, 1.8);
     assert_eq!(keywords_of_current(&app), ["Wald", "Bauwerk", "Bauwerk/Turm"]);
 
     // The cross on a chip takes the keyword away; a parent takes its children along.
@@ -2685,7 +2955,7 @@ fn on_the_map() -> PhotoApp {
     let mut app = located_folder();
     app.settings.preferences.write_xmp = true;
     frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::M, Modifiers::CTRL | Modifiers::SHIFT, 0.1);
+    press(&mut app, egui::Key::M, CTRL | Modifiers::SHIFT, 0.1);
     frame(&mut app, 1280., 0.2, vec![]);
     assert_eq!(app.folder_view, FolderView::Map);
     app
@@ -2725,7 +2995,7 @@ fn a_photo_dragged_from_the_list_onto_the_map_waits_for_apply() {
     let photo = PathBuf::from("c.jpg");
     assert_eq!(app.position_of(&photo), None);
     select_all(&mut app);
-    press(&mut app, egui::Key::G, Modifiers::CTRL, 0.25);
+    press(&mut app, egui::Key::G, CTRL, 0.25);
     assert!(app.location_editing());
     let listed = frame(&mut app, 1280., 0.3, vec![]);
     let to = app.canvas_rect.center() + egui::vec2(120., 90.);
@@ -2913,7 +3183,7 @@ fn a_photo_picked_elsewhere_closes_the_open_place() {
     app.select(PathBuf::from("c.jpg"));
     frame(&mut app, 1280., 0.6, vec![]);
     assert_eq!(opened(&app), ["b.jpg", "a.jpg"], "kept while the map is not shown");
-    press(&mut app, egui::Key::M, Modifiers::CTRL | Modifiers::SHIFT, 0.7);
+    press(&mut app, egui::Key::M, CTRL | Modifiers::SHIFT, 0.7);
     let shown = frame_showing(&mut app, "In view", 0.8);
     assert!(app.map.open.is_none());
     assert_eq!(app.current.as_deref(), Some(Path::new("c.jpg")));
@@ -2954,7 +3224,7 @@ fn a_marker_dragged_in_the_editor_moves_its_photo() {
     assert_ne!(shown_map(&app).view, view, "on the map, the map moves");
     assert!(waiting(&app).is_empty(), "and no photo");
 
-    press(&mut app, egui::Key::G, Modifiers::CTRL, 0.6);
+    press(&mut app, egui::Key::G, CTRL, 0.6);
     assert!(app.location_editing());
     frame(&mut app, 1280., 0.7, vec![]);
     frame(&mut app, 1280., 0.8, vec![]);
@@ -3040,7 +3310,7 @@ fn i_steps_through_the_info_overlay_and_ctrl_i_opens_the_panel() {
 
     press(&mut app, egui::Key::I, Modifiers::NONE, 0.5);
     assert!(app.overlay_lines().is_empty() && app.settings.preferences.overlay.shown == 0);
-    press(&mut app, egui::Key::I, Modifiers::CTRL, 0.6);
+    press(&mut app, egui::Key::I, CTRL, 0.6);
     assert_ne!(app.info, panel, "Ctrl+I opens and closes the information panel");
 }
 
@@ -3129,7 +3399,7 @@ fn the_location_editor_lists_photos_goes_to_their_place_and_waits_for_apply() {
     let name = |name: &str| PathBuf::from(name);
     frame(&mut app, 1280., 0., vec![]);
     // One marked photo is listed alone.
-    press(&mut app, egui::Key::G, Modifiers::CTRL, 0.05);
+    press(&mut app, egui::Key::G, CTRL, 0.05);
     assert!(app.location_editing());
     assert_eq!(app.location_rows_listed(), ["a.jpg"]);
     assert_eq!(app.location_active(), Some(&name("a.jpg")));
@@ -3137,7 +3407,7 @@ fn the_location_editor_lists_photos_goes_to_their_place_and_waits_for_apply() {
     assert!(!app.location_editing());
     // All the photos selected: all of them are listed, the shown one picked.
     select_all(&mut app);
-    press(&mut app, egui::Key::G, Modifiers::CTRL, 0.1);
+    press(&mut app, egui::Key::G, CTRL, 0.1);
     assert!(app.location_editing());
     assert_eq!(app.location_rows_listed(), ["a.jpg", "b.jpg", "c.jpg"]);
     assert_eq!(app.location_active(), Some(&name("a.jpg")));
@@ -3160,7 +3430,7 @@ fn the_location_editor_lists_photos_goes_to_their_place_and_waits_for_apply() {
     press(&mut app, egui::Key::ArrowDown, Modifiers::NONE, 0.8);
     assert_eq!(app.location_active(), Some(&name("c.jpg")));
     let listed = frame(&mut app, 1280., 0.9, vec![]);
-    click_with(&mut app, row(&listed, "b.jpg"), Modifiers::CTRL, 1.);
+    click_with(&mut app, row(&listed, "b.jpg"), CTRL, 1.);
     assert_eq!(app.place_targets(), [name("b.jpg"), name("c.jpg")]);
 
     // A row dragged onto the map takes the picked rows along; they wait.
@@ -3187,7 +3457,7 @@ fn the_location_editor_lists_photos_goes_to_their_place_and_waits_for_apply() {
     app.selection.clear();
     app.select(shown[0].clone());
     app.selection.click(&shown, Some(&shown[0]), &shown[2], Click { ctrl: true, shift: false });
-    press(&mut app, egui::Key::G, Modifiers::CTRL, 2.2);
+    press(&mut app, egui::Key::G, CTRL, 2.2);
     assert_eq!(app.location_rows_listed(), ["a.jpg", "c.jpg"]);
     let listed = frame_showing(&mut app, "1 without a position", 2.4);
     assert!(find_text(&listed, "2 photos").is_some());
@@ -3256,6 +3526,28 @@ fn the_location_tab_shows_and_takes_a_position() {
     assert!(!app.metadata[&photo].contains_key("altitude"));
 }
 
+/// The panel keeps its width, whichever tab it shows: buttons that do not fit
+/// go to a second row. (On Windows they make it wider.)
+#[cfg(not(windows))]
+#[test]
+fn the_location_tab_leaves_the_panel_as_wide_as_it_was() {
+    let mut app = in_the_strip();
+    app.info = true;
+    for (step, tab) in [place::SideTab::Information, place::SideTab::Keywords, place::SideTab::Location, place::SideTab::Information].into_iter().enumerate() {
+        app.side_tab = tab;
+        for drawing in 0..4 {
+            frame(&mut app, 1280., 0.3 + step as f64 * 0.1 + drawing as f64 * 0.01, vec![]);
+        }
+        let width = 1280. - app.canvas_rect.right();
+        assert!((width - 340.).abs() < 1., "{tab:?}: {width}");
+    }
+    app.side_tab = place::SideTab::Location;
+    let output = frame(&mut app, 1280., 1., vec![]);
+    let [copy, propose, edit] = ["Copy", "Propose", "Edit on the map…"].map(|name| find_text(&output, name).expect(name));
+    assert!((copy.center().y - propose.center().y).abs() < 1. && edit.top() > copy.bottom(), "{copy:?} {propose:?} {edit:?}");
+    assert!(edit.left() < copy.right() && propose.right() < 1280. - 19., "from the left again: {edit:?}");
+}
+
 /// Several selected photos: their position if they share one, and a typed
 /// position for all of them.
 #[test]
@@ -3265,7 +3557,7 @@ fn the_location_tab_works_on_the_selection() {
     app.settings.preferences.write_xmp = true;
     app.side_tab = place::SideTab::Location;
     frame(&mut app, 1280., 0., vec![]);
-    press(&mut app, egui::Key::A, Modifiers::CTRL, 0.1);
+    press(&mut app, egui::Key::A, CTRL, 0.1);
     let all = frame_showing(&mut app, "For the 3 selected photos", 0.2);
     assert!(find_text(&all, "Different positions").is_some());
     app.type_position("52.5165", "13.3777", "");
@@ -3357,7 +3649,7 @@ fn positions_are_proposed_from_nearby_photos_and_judged_one_by_one() {
     let at = |latitude: f64, longitude: f64| crate::gps::Position::new(latitude, longitude);
     frame(&mut app, 1280., 0., vec![]);
     select_all(&mut app);
-    press(&mut app, egui::Key::G, Modifiers::CTRL, 0.1);
+    press(&mut app, egui::Key::G, CTRL, 0.1);
     assert!(app.location_editing());
     // The button under the list is for all its photos without a position,
     // and says so.
@@ -3593,6 +3885,238 @@ fn positions_that_wait_are_asked_about_before_they_would_be_lost() {
     assert_eq!(app.message, t("position.apply_first"));
 }
 
+/// One turn while the window is in the Dock: the window toolkit draws
+/// nothing then and calls `logic` alone. What the app tells the window to do.
+#[cfg(not(windows))]
+fn turn_unseen(app: &mut PhotoApp, closing: bool) -> Vec<egui::ViewportCommand> {
+    let ctx = app.ctx.clone();
+    let mut input = RawInput::default();
+    let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    window.minimized = Some(true);
+    if closing {
+        window.events.push(egui::ViewportEvent::Close);
+    }
+    let mut output = ctx.run_logic(&input, |ctx| app.go_on_unseen(ctx));
+    output.viewport_commands.remove(&egui::ViewportId::ROOT).unwrap_or_default()
+}
+#[cfg(not(windows))]
+fn comes_forward(commands: &[egui::ViewportCommand]) -> bool {
+    commands.contains(&egui::ViewportCommand::Minimized(false)) && commands.contains(&egui::ViewportCommand::Focus)
+}
+
+/// In how long the window is drawn again after this drawing if nothing
+/// happens until then; `Duration::MAX` while it rests.
+#[cfg(not(windows))]
+fn drawn_again_in(output: &FullOutput) -> Duration {
+    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+}
+/// A drawing long after the last thing that happened, and without input.
+#[cfg(not(windows))]
+fn quiet_frame(app: &mut PhotoApp, time: f64) -> FullOutput {
+    app.stirred.set(Instant::now() - rest::SETTLES_IN);
+    let ctx = app.ctx.clone();
+    let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., WINDOW_HEIGHT.get())));
+    ctx.run_ui(RawInput { screen_rect, time: Some(time), ..Default::default() }, |ui| app.render(ui))
+}
+/// Draws until nothing more is to be shown now: movements on screen are
+/// over, and other threads have done their work. The last drawing.
+#[cfg(not(windows))]
+fn until_it_settles(app: &mut PhotoApp, from: f64) -> FullOutput {
+    for step in 0..500 {
+        let output = quiet_frame(app, from + f64::from(step) * 0.05);
+        let (settled, stirred) = (drawn_again_in(&output) > Duration::from_millis(200), app.stirred.at());
+        std::thread::sleep(Duration::from_millis(if settled { 30 } else { 2 }));
+        if settled && app.stirred.at() == stirred {
+            return output;
+        }
+    }
+    panic!("the window goes on drawing: {:?}", app.ctx.repaint_causes());
+}
+#[cfg(not(windows))]
+fn until_it_rests(app: &mut PhotoApp, from: f64) -> FullOutput {
+    let output = until_it_settles(app, from);
+    assert_eq!(drawn_again_in(&output), Duration::MAX, "{:?}", app.ctx.repaint_causes());
+    output
+}
+
+/// While nothing happens the window is not drawn, whatever it shows, and
+/// costs nothing. Nothing is missing on it either: drawn later all the same,
+/// it looks as before.
+#[cfg(not(windows))]
+#[test]
+fn the_window_rests_in_every_view() {
+    let views: [(&str, fn() -> PhotoApp); 9] = [
+        ("a photo that cannot be read", || {
+            let mut app = folder_view();
+            app.image = None;
+            app
+        }),
+        ("the photo and the filmstrip", in_the_strip),
+        ("the photo alone", viewer),
+        ("the grid", || grid_folder(60)),
+        ("the map", on_the_map),
+        ("statistics", || {
+            let mut app = indexed_folder();
+            app.show_folder_view(FolderView::Statistics);
+            app
+        }),
+        ("two photos compared", || {
+            let mut app = indexed_folder();
+            app.start_compare();
+            app
+        }),
+        ("the location editor", || {
+            let mut app = on_the_map();
+            select_all(&mut app);
+            press(&mut app, egui::Key::G, CTRL, 0.25);
+            assert!(app.location_editing());
+            app
+        }),
+        ("the preferences", || {
+            let mut app = keyword_panel();
+            app.open_preferences();
+            app
+        }),
+    ];
+    let shown: Vec<_> = views
+        .into_iter()
+        .map(|(name, open)| {
+            let mut app = open();
+            let output = until_it_rests(&mut app, 1.);
+            (name, app, output)
+        })
+        .collect();
+    // Some of it is worked out no more often than twice a second.
+    std::thread::sleep(Duration::from_millis(700));
+    for (name, mut app, output) in shown {
+        for step in 0..3 {
+            let later = quiet_frame(&mut app, 200. + f64::from(step));
+            assert!(later.shapes == output.shapes, "{name} looks different later");
+            assert_eq!(drawn_again_in(&later), Duration::MAX, "{name}");
+        }
+    }
+}
+
+/// What only time changes is drawn when its time has come.
+#[cfg(not(windows))]
+#[test]
+fn a_resting_window_is_drawn_when_something_is_due() {
+    let mut app = viewer();
+    until_it_rests(&mut app, 1.);
+    let due = |app: &mut PhotoApp, time: f64, seconds: f64| {
+        let output = until_it_settles(app, time);
+        let left = drawn_again_in(&output).as_secs_f64();
+        assert!(left > seconds - 0.7 && left <= seconds, "{left} instead of {seconds}");
+        output
+    };
+    app.notice("Something was done");
+    let output = due(&mut app, 200., 4.);
+    assert!(find_text(&output, "Something was done").is_some());
+    app.message_until = Instant::now();
+    until_it_rests(&mut app, 300.);
+
+    app.slideshow = true;
+    app.slide_due = Instant::now() + Duration::from_secs(3);
+    due(&mut app, 400., 3.);
+    app.slideshow = false;
+
+    // The toolbar over the photo, a moment after the pointer has left it.
+    app.chrome.reveal(500.);
+    due(&mut app, 500., 1.2);
+    until_it_rests(&mut app, 510.);
+
+    // Over a fullscreen photo the pointer goes when it is still.
+    app.fullscreen = true;
+    app.pointer_at = Instant::now();
+    due(&mut app, 600., 2.);
+    app.pointer_at = Instant::now() - rest::POINTER_STAYS;
+    until_it_rests(&mut app, 700.);
+    app.fullscreen = false;
+
+    // A picture that moves, as long as it can be seen.
+    let mut moving = app.image.as_deref().unwrap().clone();
+    let one = |level: u8| crate::types::AnimationFrame { pixels: Arc::from([level; 16]), width: 2, height: 2, delay_ms: 900 };
+    moving.frames = vec![one(0), one(255)];
+    app.display(Stage::Full, Arc::new(moving));
+    due(&mut app, 800., 0.9);
+    app.show_folder_view(FolderView::Grid);
+    until_it_rests(&mut app, 900.);
+}
+
+/// Whoever types a position may take a break: what stands in the field when
+/// the keyboard leaves it still counts.
+#[cfg(not(windows))]
+#[test]
+fn a_position_typed_with_a_break_counts() {
+    let mut app = in_the_strip();
+    app.info = true;
+    app.side_tab = place::SideTab::Location;
+    let photo = tile(&mut app, "c.jpg", 0.3);
+    click(&mut app, 1280., photo, 0.35);
+    let empty = frame(&mut app, 1280., 0.5, vec![]);
+    let latitude = find_texts(&empty, "No position").into_iter().min_by(|a, b| a.top().total_cmp(&b.top())).expect("the empty latitude field");
+    click(&mut app, 1280., latitude.center(), 0.6);
+    type_text(&mut app, "52.5165, 13.3777", 0.8);
+    // Drawn only when the window asks for it, for longer than the values
+    // of a field that is out of sight are kept.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1200) {
+        let output = quiet_frame(&mut app, 1. + start.elapsed().as_secs_f64());
+        std::thread::sleep(drawn_again_in(&output).min(Duration::from_secs(2)));
+    }
+    let other = tile(&mut app, "a.jpg", 4.);
+    click(&mut app, 1280., other, 4.1);
+    frame(&mut app, 1280., 4.4, vec![]);
+    assert_eq!(app.position_of(Path::new("c.jpg")), crate::gps::Position::new(52.5165, 13.3777));
+}
+
+/// A photo opened from outside while the window is covered or in the Dock
+/// is shown, and the window comes forward with it.
+#[cfg(not(windows))]
+#[test]
+fn a_window_out_of_sight_opens_what_it_is_handed() {
+    let mut app = viewer();
+    let folder = app.settings.path.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&folder).unwrap();
+    let photo = folder.canonicalize().unwrap().join("from outside.png");
+    image::RgbImage::new(8, 6).save(&photo).unwrap();
+    let (tx, rx) = mpsc::channel();
+    app.ipc_rx = rx;
+    until_it_rests(&mut app, 0.1);
+    assert!(!comes_forward(&turn_unseen(&mut app, false)), "nothing came");
+    assert!(!app.ctx.has_requested_repaint(), "it rests until it is woken");
+    tx.send(vec![photo.clone()]).unwrap();
+    assert!(comes_forward(&turn_unseen(&mut app, false)));
+    assert_eq!(app.current, Some(photo));
+    assert!(!comes_forward(&turn_unseen(&mut app, false)), "once");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Quit, and the close entry of a dock or task bar, also reach a window
+/// that is out of sight. It asks about positions that wait as any other.
+#[cfg(not(windows))]
+#[test]
+fn a_window_out_of_sight_asks_before_it_closes() {
+    let cancels = |commands: &[egui::ViewportCommand]| commands.contains(&egui::ViewportCommand::CancelClose);
+    let mut app = on_the_map();
+    assert!(!cancels(&turn_unseen(&mut app, true)), "nothing waits: it closes");
+    let canvas = app.canvas_rect;
+    app.drop_on_map(&[PathBuf::from("c.jpg")], canvas.center(), canvas);
+    let commands = turn_unseen(&mut app, true);
+    assert!(cancels(&commands) && comes_forward(&commands));
+    assert_eq!(app.place.ask, Some(place::After::Close));
+    app.place.ask = None;
+    app.discard_positions();
+
+    // Ratings on their way into the photos: it closes once they are there.
+    app.writes_waiting.set(1);
+    app.writer_active.set(Instant::now());
+    let commands = turn_unseen(&mut app, true);
+    assert!(cancels(&commands) && !comes_forward(&commands), "it stays where it is");
+    app.writes_waiting.set(0);
+    assert!(turn_unseen(&mut app, false).contains(&egui::ViewportCommand::Close));
+}
+
 /// The right-click menu of a photo in the filmstrip copies its coordinates
 /// as text that pastes onto other photos. They are under Position.
 #[test]
@@ -3809,11 +4333,12 @@ fn the_grid_draws_and_loads_only_the_rows_in_view() {
 }
 
 /// A notch of the mouse wheel scrolls the grid as far as Windows' mouse
-/// settings say: 100 points at its usual 3 lines.
+/// settings say: 100 points at its usual 3 lines. The other systems have a
+/// step of their own.
 #[test]
 fn a_wheel_notch_scrolls_the_grid_as_far_as_windows_says() {
     let mut app = grid_folder(400);
-    let step = crate::platform::wheel_scroll_lines() * 100. / 3.;
+    let step = crate::platform::wheel_scroll_lines() * (100. / 3.);
     assert_eq!(app.ctx.options(|o| o.input_options.line_scroll_speed), step);
     let before = grid_tile(&mut app, "g000.jpg", 0.1);
     frame(&mut app, 1280., 0.12, vec![Event::PointerMoved(before + egui::vec2(0., 100.))]);
@@ -3885,7 +4410,7 @@ fn the_grid_is_come_back_to_from_the_photo_and_the_other_views() {
     press(&mut app, egui::Key::G, Modifiers::NONE, 0.7);
     assert!(!app.focused && app.folder_view == FolderView::Grid);
 
-    press(&mut app, egui::Key::M, Modifiers::CTRL | Modifiers::SHIFT, 0.8);
+    press(&mut app, egui::Key::M, CTRL | Modifiers::SHIFT, 0.8);
     assert_eq!(app.folder_view, FolderView::Map);
     press(&mut app, egui::Key::Escape, Modifiers::NONE, 0.9);
     assert_eq!(app.folder_view, FolderView::Grid);
@@ -3900,7 +4425,7 @@ fn the_grid_is_come_back_to_from_the_photo_and_the_other_views() {
     let bar = frame(&mut app, 1280., 1.3, vec![]);
     click(&mut app, 1280., find_text(&bar, "Photo").expect("the switch names the photo view").center(), 1.4);
     assert_eq!(app.folder_view, FolderView::Photo);
-    press(&mut app, egui::Key::S, Modifiers::CTRL | Modifiers::SHIFT, 1.6);
+    press(&mut app, egui::Key::S, CTRL | Modifiers::SHIFT, 1.6);
     assert_eq!(app.folder_view, FolderView::Statistics);
     press(&mut app, egui::Key::Escape, Modifiers::NONE, 1.7);
     assert_eq!(app.folder_view, FolderView::Photo);
@@ -3921,7 +4446,7 @@ fn the_grid_selects_and_offers_the_same_menu_as_the_filmstrip() {
     assert_eq!(selected(&app), ["g001.jpg", "g002.jpg", "g003.jpg", "g004.jpg"]);
     right_click(&mut app, fifth, 1.);
     let menu = frame(&mut app, 1280., 1.2, vec![]);
-    assert!(find_text(&menu, "Copy to folder…").is_some() && find_text(&menu, "Show in Explorer").is_some());
+    assert!(find_text(&menu, "Copy to folder…").is_some() && find_text(&menu, SHOW_IN_FOLDER).is_some());
     assert_eq!(selected(&app).len(), 4, "a right-click inside the selection keeps it");
 }
 
@@ -4103,7 +4628,10 @@ fn until(app: &mut PhotoApp, clock: &mut f64, what: &str, done: impl Fn(&PhotoAp
 /// A row of the folder tree by its name: where its arrow is, and its name.
 fn tree_row(output: &FullOutput, name: &str) -> (Pos2, Pos2) {
     let text = find_text(output, name).unwrap_or_else(|| panic!("{name} in the tree"));
-    (egui::pos2(text.left() - 31., text.center().y), text.center())
+    let arrows = [icons::CHEVRON_RIGHT, icons::CHEVRON_DOWN].map(|icon| find_texts(output, &icon.to_string()));
+    let in_row = |arrow: &Rect| arrow.left() > text.left() && arrow.left() < 480. && (arrow.center().y - text.center().y).abs() < 8.;
+    let arrow = arrows.iter().flatten().find(|arrow| in_row(arrow)).map_or(Pos2::ZERO, Rect::center);
+    (arrow, text.center())
 }
 
 /// The tree lists a folder's subfolders when it is opened in the tree, shows
@@ -4117,7 +4645,7 @@ fn the_folder_tree_opens_folders_and_reads_only_what_is_opened() {
     app.settings.browsing.roots = vec![root.to_string_lossy().into_owned()];
     let mut clock = 0.;
     let before = app.paths.clone();
-    press(&mut app, egui::Key::B, Modifiers::CTRL, 0.);
+    press(&mut app, egui::Key::B, CTRL, 0.);
     let shown = frame(&mut app, 1280., 0.1, vec![]);
     clock += 0.2;
     assert!(app.settings.browsing.folders && find_text(&shown, "Folders").is_some());
@@ -4187,7 +4715,7 @@ fn the_folder_tree_opens_folders_and_reads_only_what_is_opened() {
     assert!(app.settings.browsing.roots.is_empty());
     assert!(find_text(&removed, &file_name(&root)).is_none());
     assert!(crate::persistence::SettingsStore::load(&app.settings.path).browsing.roots.is_empty());
-    press(&mut app, egui::Key::B, Modifiers::CTRL, clock + 1.);
+    press(&mut app, egui::Key::B, CTRL, clock + 1.);
     let hidden = frame(&mut app, 1280., clock + 1.1, vec![]);
     assert!(!app.settings.browsing.folders && find_text(&hidden, "Folders").is_none());
     let _ = std::fs::remove_dir_all(root);
@@ -4203,7 +4731,7 @@ fn the_folder_tree_has_its_button_and_leaves_the_photo_view_alone() {
     let menu = frame(&mut app, 1280., 0.3, vec![]);
     assert!(find_text(&menu, "Folder tree").is_none(), "its button is always in sight");
     press(&mut app, egui::Key::Escape, Modifiers::NONE, 0.35);
-    press(&mut app, egui::Key::B, Modifiers::CTRL, 0.4);
+    press(&mut app, egui::Key::B, CTRL, 0.4);
     let shown = frame(&mut app, 1280., 0.6, vec![]);
     assert!(app.settings.browsing.folders);
     assert!(find_text(&shown, "Folders").is_some() && find_text(&shown, "Add the folder that holds your photos with the button above; its subfolders appear under it.").is_none());
@@ -4334,18 +4862,21 @@ fn the_folder_menu_fits_its_entries_and_shift_click_shows_a_run() {
     right_click(&mut app, name, clock);
     frame(&mut app, 1280., clock + 0.2, vec![]);
     let menu = frame(&mut app, 1280., clock + 0.3, vec![]);
-    let entry = find_text(&menu, "Show in Explorer").expect("the folder's menu");
-    let mut around = Vec::new();
-    fn visit(shape: &egui::Shape, entry: Rect, around: &mut Vec<Rect>) {
+    let entry = find_text(&menu, SHOW_IN_FOLDER).expect("the folder's menu");
+    // The menu is the widest area around its entry, and its texts are drawn
+    // after it. How wide they are depends on the system's font.
+    fn visit(shape: &egui::Shape, entry: Rect, menu: &mut Rect, longest: &mut f32) {
         match shape {
-            egui::Shape::Rect(rect) if rect.rect.contains_rect(entry) => around.push(rect.rect),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| visit(shape, entry, around)),
+            egui::Shape::Rect(rect) if rect.rect.contains_rect(entry) && rect.rect.width() > menu.width() => (*menu, *longest) = (rect.rect, 0.),
+            egui::Shape::Text(text) => *longest = longest.max(text.visual_bounding_rect().right()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| visit(shape, entry, menu, longest)),
             _ => {}
         }
     }
-    menu.shapes.iter().for_each(|shape| visit(&shape.shape, entry, &mut around));
-    let widest = around.iter().map(|rect| rect.width()).fold(0., f32::max);
-    assert!(widest > 150. && widest < 320., "the menu is {widest} wide");
+    let (mut around, mut longest) = (Rect::NOTHING, 0.);
+    menu.shapes.iter().for_each(|shape| visit(&shape.shape, entry, &mut around, &mut longest));
+    let beside = around.right() - longest;
+    assert!((0. ..18.).contains(&beside), "a menu {} wide has {beside} free beside its longest entry", around.width());
     frame(&mut app, 1280., clock + 0.4, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
     clock += 0.6;
 
@@ -4378,7 +4909,7 @@ fn the_folder_menu_fits_its_entries_and_shift_click_shows_a_run() {
     click(&mut app, 1280., harz, clock + 0.1);
     clock += 0.3;
     until(&mut app, &mut clock, "one folder again", |app, _| app.paths.len() == 1);
-    click_with(&mut app, before, Modifiers::SHIFT | Modifiers::CTRL, clock + 0.1);
+    click_with(&mut app, before, Modifiers::SHIFT | CTRL, clock + 0.1);
     clock += 0.3;
     until(&mut app, &mut clock, "the run added", |app, _| app.folders.chosen.len() == 4 && app.paths.len() == 3);
     assert_eq!(app.folders.chosen[0], year.join("10 Harz"));
@@ -4402,9 +4933,10 @@ fn an_opened_folder_joins_the_tree() {
     assert!(find_text(&shown, &file_name(&root)).is_some());
     assert_eq!(crate::persistence::SettingsStore::load(&app.settings.path).browsing.roots, [root.to_string_lossy()], "kept");
 
-    // Inside it, in any spelling: the tree opens down to it, nothing joins.
+    // Inside it: the tree opens down to it, nothing joins. In any spelling,
+    // on a disk that takes capitals and small letters for the same.
     let upper = PathBuf::from(root.join("2024").to_string_lossy().to_uppercase());
-    app.open_paths(vec![upper], false);
+    app.open_paths(vec![if upper.exists() { upper } else { root.join("2024") }], false);
     until(&mut app, &mut clock, "the folder inside", |app, _| app.paths.len() == 3 && app.folders.current.as_ref().is_some_and(|f| f.ends_with("2024")));
     app.open_paths(vec![root.join("2024").join("2 Rügen")], false);
     until(&mut app, &mut clock, "the folder further inside", |app, _| app.paths.len() == 2 && app.folders.current.as_ref().is_some_and(|f| f.ends_with("2 Rügen")));
@@ -4457,16 +4989,16 @@ fn a_folder_comes_with_its_subfolders_and_ctrl_click_shows_several() {
     click(&mut app, 1280., ruegen, clock + 0.1);
     clock += 0.3;
     until(&mut app, &mut clock, "one folder", |app, _| app.paths.len() == 2);
-    click_with(&mut app, harz, Modifiers::CTRL, clock + 0.1);
+    click_with(&mut app, harz, CTRL, clock + 0.1);
     clock += 0.3;
     until(&mut app, &mut clock, "two folders", |app, _| app.paths.len() == 3);
     assert_eq!(app.folders.chosen.len(), 2);
-    click_with(&mut app, ruegen, Modifiers::CTRL, clock + 0.1);
+    click_with(&mut app, ruegen, CTRL, clock + 0.1);
     clock += 0.3;
     until(&mut app, &mut clock, "the other folder", |app, _| app.paths.len() == 1);
     assert_eq!(app.folders.chosen, [root.join("2024").join("10 Harz")]);
     // The last shown folder stays.
-    click_with(&mut app, harz, Modifiers::CTRL, clock + 0.1);
+    click_with(&mut app, harz, CTRL, clock + 0.1);
     clock += 0.3;
     frame(&mut app, 1280., clock, vec![]);
     assert_eq!(app.folders.chosen.len(), 1);
@@ -4484,24 +5016,24 @@ fn a_folder_comes_with_its_subfolders_and_ctrl_click_shows_several() {
     let listed = frame(&mut app, 1280., clock + 0.1, vec![]);
     let (ruegen, harz) = (tree_row(&listed, "2 Rügen").1, tree_row(&listed, "10 Harz").1);
     assert!(app.folder_shown(&ruegen_folder) && app.folder_shown(&harz_folder));
-    click_with(&mut app, ruegen, Modifiers::CTRL, clock + 0.2);
+    click_with(&mut app, ruegen, CTRL, clock + 0.2);
     clock += 0.4;
     until(&mut app, &mut clock, "without the folder taken out", |app, _| app.paths.len() == 1);
     assert_eq!((app.folders.chosen.clone(), app.folders.left_out.clone()), (vec![root.clone()], vec![ruegen_folder.clone()]));
     assert!(!app.folder_shown(&ruegen_folder) && app.folder_shown(&harz_folder) && app.folder_shown(&year));
     assert_eq!(app.folder_view, FolderView::Photo, "the view stays");
     assert!(app.paths[0].starts_with(&harz_folder));
-    click_with(&mut app, ruegen, Modifiers::CTRL, clock + 0.1);
+    click_with(&mut app, ruegen, CTRL, clock + 0.1);
     clock += 0.3;
     until(&mut app, &mut clock, "with it again", |app, _| app.paths.len() == 3);
     assert!(app.folders.left_out.is_empty());
     // The folder around them taken out, one inside it brought back.
     let listed = frame(&mut app, 1280., clock + 0.1, vec![]);
-    click_with(&mut app, tree_row(&listed, "2024").1, Modifiers::CTRL, clock + 0.2);
+    click_with(&mut app, tree_row(&listed, "2024").1, CTRL, clock + 0.2);
     clock += 0.4;
     until(&mut app, &mut clock, "nothing of the year", |app, _| app.paths.is_empty() && app.empty_folder);
     assert!(!app.folder_shown(&harz_folder));
-    click_with(&mut app, harz, Modifiers::CTRL, clock + 0.1);
+    click_with(&mut app, harz, CTRL, clock + 0.1);
     clock += 0.3;
     until(&mut app, &mut clock, "one folder of the year", |app, _| app.paths.len() == 1);
     assert_eq!(app.folders.chosen, [root.clone(), harz_folder.clone()]);
@@ -4566,7 +5098,7 @@ fn a_menu_taller_than_the_window_scrolls() {
     for step in 1..40 {
         output = frame(&mut app, 1280., 0.44 + step as f64 * 0.02, vec![]);
     }
-    let last = find_text(&output, "Show in Explorer").expect("the menu's last entry");
+    let last = find_text(&output, SHOW_IN_FOLDER).expect("the menu's last entry");
     assert!(last.bottom() < 300. && last.top() > 44., "{last:?}");
 }
 
@@ -4592,6 +5124,38 @@ fn the_merged_top_row_keeps_a_stretch_to_move_the_window_by() {
     // Not in fullscreen, where there is no title bar to stand in for.
     app.set_window_fullscreen(true);
     assert!(!app.merged());
+}
+
+/// The row's buttons and its empty stretch are where they are drawn, also
+/// with a question open, and what they take does not reach the app.
+#[cfg(not(windows))]
+#[test]
+fn the_merged_top_row_closes_and_moves_the_window() {
+    let mut app = strip_folder();
+    app.ctx.add_plugin(crate::caption::Frames::default());
+    app.settings.preferences.merge_title_bar = true;
+    frame(&mut app, 1280., 0., vec![]);
+    let asked = |app: &mut PhotoApp, time: f64, events: Vec<Event>| {
+        frame(app, 1280., time, events).viewport_output[&egui::ViewportId::ROOT].commands.clone()
+    };
+    let mouse = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let close = egui::pos2(1280. - 23., 22.);
+    let (from, to) = app.caption_gap.expect("the row's empty stretch");
+    let free = egui::pos2((from + to) / 2., 22.);
+    let pull = |time: f64| (time, vec![Event::PointerMoved(free), mouse(free, true), Event::PointerMoved(free + egui::vec2(9., 0.))]);
+    let (time, events) = pull(1.);
+    assert!(asked(&mut app, time, events).contains(&egui::ViewportCommand::StartDrag));
+    assert!(!app.ctx.input(|input| input.pointer.any_down()), "the desktop has the mouse now");
+    assert!(asked(&mut app, 2., vec![mouse(close, true), mouse(close, false)]).contains(&egui::ViewportCommand::Close));
+    // In the focused view the strip has them, higher up.
+    app.focused = true;
+    asked(&mut app, 3., vec![]);
+    let close = egui::pos2(close.x, 16.);
+    assert!(asked(&mut app, 4., vec![mouse(close, true), mouse(close, false)]).contains(&egui::ViewportCommand::Close));
+    // In fullscreen there is no row, and the corner is the photo's.
+    app.set_window_fullscreen(true);
+    asked(&mut app, 5., vec![]);
+    assert!(!asked(&mut app, 6., vec![mouse(close, true), mouse(close, false)]).contains(&egui::ViewportCommand::Close));
 }
 
 /// A keyword's row in the tree: the lowest place its name is drawn (the
@@ -4808,10 +5372,10 @@ fn preferences_are_grouped_in_sections_and_saved() {
     assert!(find_text(&output, "Date format").is_some() && find_text(&output, "Number format").is_some());
     let sections = [
         ("Appearance", &["Color mode", "Photo background", "Top row in place of the title bar (trial)", "Always show the toolbar over the photo"][..]),
-        ("Viewing", &["Photo sizing", "Start photos in fullscreen", "Show photos opened from Windows in the photo-only view", "Keep the shown photo in the middle of the filmstrip", "Slideshow interval"]),
+        ("Viewing", &["Photo sizing", "Start photos in fullscreen", EXTERNAL_FOCUSED, "Keep the shown photo in the middle of the filmstrip", "Slideshow interval"]),
         ("Info overlay", &["Position", "Set 1", "Set 2"]),
         ("Keyboard", &["Keyboard shortcuts", "Change…"]),
-        ("System", &["Open from Windows", "Set up double-click opening…", "Export…", "Import…"]),
+        ("System", &[OPEN_BY_DOUBLE_CLICK.0, OPEN_BY_DOUBLE_CLICK.1, "Export…", "Import…"]),
         ("Files", &["Save ratings, flags, keywords and positions in the photo files", "Develop RAW sensor data when zooming past the camera preview"]),
     ];
     let mut time = 0.6;
@@ -4820,7 +5384,9 @@ fn preferences_are_grouped_in_sections_and_saved() {
         click(&mut app, 1280., find_texts(&output, section)[0].center(), time + 0.05);
         let output = frame(&mut app, 1280., time + 0.1, vec![]);
         for setting in settings {
-            assert!(find_text(&output, setting).is_some(), "{setting} under {section}");
+            // This one exists on Windows only.
+            let elsewhere = setting.contains("title bar");
+            assert_eq!(find_text(&output, setting).is_some(), cfg!(windows) || !elsewhere, "{setting} under {section}");
         }
         time += 0.2;
     }
@@ -4923,11 +5489,11 @@ fn new_keywords_are_named_in_the_tree_without_touching_a_photo() {
     let before = (app.folder_view, app.focused, app.info, app.current.clone());
     click(&mut app, 1280., new, 1.7);
     let field = frame(&mut app, 1280., 1.75, vec![]);
-    assert!(find_text(&field, "Name, then Enter").is_some(), "the field is open");
+    assert!(find_text(&field, on("Name, then Enter", "Name, then Return", "Name, then Enter")).is_some(), "the field is open");
     type_text(&mut app, "Wüste", 1.8);
     press(&mut app, egui::Key::Escape, Modifiers::NONE, 1.9);
     let output = frame(&mut app, 1280., 2.0, vec![]);
-    assert!(find_text(&output, "Name, then Enter").is_none() && find_text(&output, "Wüste").is_none(), "the field is gone");
+    assert!(find_text(&output, on("Name, then Enter", "Name, then Return", "Name, then Enter")).is_none() && find_text(&output, "Wüste").is_none(), "the field is gone");
     assert!(!app.kw.list.contains(&keyword("Wüste")), "nothing was named");
     assert_eq!((app.folder_view, app.focused, app.info, app.current.clone()), before, "Esc did nothing else");
 }
@@ -5086,4 +5652,109 @@ fn the_ring_follows_the_preparer_through_its_states() {
     let full = ring_for(&mut app, State::Full, Phase::Thumbnails, 50, 100);
     assert_eq!(full, Some((Ring::Halted, "The store is full (1 GB): no more photos are prepared.".into())));
     assert_eq!(ring_for(&mut app, State::Done, Phase::Thumbnails, 100, 100), None);
+}
+
+/// What only a Mac has.
+#[cfg(target_os = "macos")]
+#[path = "mac_menu_tests.rs"]
+mod mac_menus;
+
+#[cfg(target_os = "macos")]
+mod on_a_mac {
+    use super::*;
+
+    /// Presses and releases the left button at `at` with `held` down.
+    fn click_holding(app: &mut PhotoApp, at: Pos2, held: Modifiers, time: f64) -> FullOutput {
+        for (step, pressed) in [(0.01, true), (0.02, false)] {
+            // The key may go up before the button does.
+            let modifiers = if pressed { held } else { Modifiers::NONE };
+            let button = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers };
+            frame_with(app, 1280., time + step, modifiers, vec![Event::PointerMoved(at), button]);
+        }
+        frame(app, 1280., time + 0.03, vec![]);
+        frame(app, 1280., time + 0.2, vec![])
+    }
+
+    #[test]
+    fn a_click_with_the_control_key_is_a_right_click() {
+        let mut app = folder_view();
+        frame(&mut app, 1280., 0., vec![]);
+        frame(&mut app, 1280., 0.1, vec![]);
+        let photo = egui::pos2(500., 350.);
+        assert!(find_text(&click_holding(&mut app, photo, Modifiers::NONE, 0.2), SHOW_IN_FOLDER).is_none());
+        assert!(find_text(&click_holding(&mut app, photo, Modifiers::CTRL, 1.), SHOW_IN_FOLDER).is_some(), "the photo's menu");
+        // The next click is an ordinary one again: it closes the menu.
+        assert!(find_text(&click_holding(&mut app, photo, Modifiers::NONE, 2.), SHOW_IN_FOLDER).is_none());
+    }
+
+    #[test]
+    fn two_fingers_zoom_the_photo_where_the_pointer_is() {
+        let mut app = folder_view();
+        frame(&mut app, 1280., 0., vec![]);
+        frame(&mut app, 1280., 0.1, vec![]);
+        let at = egui::pos2(420., 300.);
+        frame(&mut app, 1280., 0.2, vec![Event::PointerMoved(at)]);
+        let area = app.canvas_rect;
+        let place = |app: &PhotoApp| {
+            let photo = app.view.image_rect(area);
+            (at - photo.min) / photo.size()
+        };
+        let (zoom, before) = (app.view.zoom, place(&app));
+        frame(&mut app, 1280., 0.3, vec![Event::Zoom(8.)]);
+        frame(&mut app, 1280., 0.4, vec![Event::Zoom(1.25)]);
+        assert!((app.view.zoom / zoom - 10.).abs() < 0.01, "{} from {zoom}", app.view.zoom);
+        assert!((place(&app) - before).length() < 0.01, "the place under the pointer stays: {before} {}", place(&app));
+        frame(&mut app, 1280., 0.5, vec![]);
+        assert!((app.view.zoom / zoom - 10.).abs() < 0.01, "and nothing moves on without the fingers");
+    }
+
+    /// The green button and the Window menu switch fullscreen without asking
+    /// the app, which then shows it as if it had done so itself.
+    #[test]
+    fn fullscreen_follows_the_windows_own_button() {
+        let mut app = folder_view();
+        let look = |app: &mut PhotoApp, time: f64, fullscreen: bool, events: Vec<Event>| {
+            let ctx = app.ctx.clone();
+            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.))), time: Some(time), events, ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().fullscreen = Some(fullscreen);
+            let _ = ctx.run_ui(input, |ui| app.render(ui));
+            (app.window_fullscreen, app.fullscreen)
+        };
+        assert_eq!(look(&mut app, 0., false, vec![]), (false, false));
+        assert_eq!(look(&mut app, 0.1, true, vec![]), (true, false), "the green button: with the panels");
+        // F for the photo alone, then the green button again: out of both.
+        assert_eq!(look(&mut app, 0.2, true, vec![key(egui::Key::F), release(egui::Key::F)]), (true, true));
+        assert_eq!(look(&mut app, 0.3, true, vec![]), (true, true));
+        assert_eq!(look(&mut app, 0.4, false, vec![]), (false, false));
+        // The app's own key: the window follows a frame later, and no answer
+        // of the window in between undoes it.
+        assert_eq!(look(&mut app, 0.5, false, vec![key(egui::Key::F), release(egui::Key::F)]), (false, true));
+        assert_eq!(look(&mut app, 0.6, false, vec![]), (false, true));
+        assert_eq!(look(&mut app, 0.7, true, vec![]), (false, true));
+        assert_eq!(look(&mut app, 0.8, true, vec![key(egui::Key::Escape), release(egui::Key::Escape)]), (false, false));
+        assert_eq!(look(&mut app, 0.9, true, vec![]), (false, false));
+        assert_eq!(look(&mut app, 1., false, vec![]), (false, false));
+    }
+
+    /// A sign the Mac's own font lacks would come from another one and look
+    /// foreign beside the rest.
+    #[test]
+    fn the_macs_font_has_every_letter_of_the_texts() {
+        let ctx = Context::default();
+        let mut fonts = egui::FontDefinitions::empty();
+        fonts.font_data.insert("interface".into(), Arc::new(egui::FontData::from_owned(platform::interface_font().unwrap())));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.insert(family, vec!["interface".into()]);
+        }
+        ctx.set_fonts(fonts);
+        let _ = ctx.run_ui(RawInput::default(), |_| {});
+        let font = FontId::proportional(12.5);
+        for source in [include_str!("../lang/en.toml"), include_str!("../lang/de.toml")] {
+            for (key, text) in lang::parse(source) {
+                let missing: String = ctx.fonts_mut(|fonts| text.chars().filter(|letter| !letter.is_whitespace() && !fonts.has_glyph(&font, *letter)).collect());
+                assert!(missing.is_empty(), "{key} has {missing}");
+            }
+        }
+        assert!(!ctx.fonts_mut(|fonts| fonts.has_glyph(&font, '⇥')), "the test tells a missing one");
+    }
 }

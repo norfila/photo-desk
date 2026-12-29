@@ -15,11 +15,10 @@ use crate::review_xmp::Refusal;
 use crate::tree_lines;
 use place::SideTab;
 
-/// A row of the keyword tree, and how far each level is indented.
+/// A row of the keyword tree.
 const ROW: f32 = 22.;
-const INDENT: f32 = 16.;
-/// The room for a row's arrow, at its indented left edge.
-const ARROW: f32 = 16.;
+/// Where, from a row's indented left edge, the middle of its checkbox is.
+const CHECKBOX: f32 = 10.5;
 
 /// How many suggestions the entry box offers.
 const SUGGESTIONS: usize = 7;
@@ -80,14 +79,6 @@ enum Entry {
     Keyword(Keyword),
     /// Below this parent.
     New(Keyword),
-}
-impl Entry {
-    fn depth(&self) -> usize {
-        match self {
-            Self::Keyword(keyword) => keyword.len().saturating_sub(1),
-            Self::New(parent) => parent.len(),
-        }
-    }
 }
 
 /// What every row of one frame of the tree shares.
@@ -238,7 +229,7 @@ impl PhotoApp {
     }
     fn save_keyword_list(&mut self) {
         if let Err(error) = self.kw.list.save() {
-            self.notice(tf("keywords.list_not_saved", &[("error", &error.to_string())]));
+            self.notice(tf("keywords.list_not_saved", &[("error", &platform::reason(&error))]));
         }
     }
     fn send_keywords(&self, path: &Path, change: Change) {
@@ -619,9 +610,9 @@ impl PhotoApp {
     /// selected photos, its name, which ticks it too and is dragged to
     /// move it, and how many of the folder's photos have it.
     #[allow(clippy::too_many_arguments)]
-    fn keyword_row(&mut self, ui: &mut egui::Ui, row: Rect, keyword: &Keyword, lines: &[bool], count: usize, look: &TreeLook, ask: &mut Option<Ask>) {
+    fn keyword_row(&mut self, ui: &mut egui::Ui, row: Rect, keyword: &Keyword, count: usize, look: &TreeLook, ask: &mut Option<Ask>) {
         let depth = if look.searching { 0 } else { keyword.len() - 1 };
-        let left = row.left() + depth as f32 * INDENT;
+        let left = row.left() + depth as f32 * tree_lines::INDENT;
         let branch = !look.searching && self.kw.list.has_children(keyword);
         let pointer_here = ui.rect_contains_pointer(row);
         // A dragged keyword can go into this one: not into itself or below
@@ -639,12 +630,12 @@ impl PhotoApp {
         } else if pointer_here && look.dragged.is_none() {
             painter.rect_filled(band, 5., pal().tint(14));
         }
-        if !look.searching {
-            let geometry = tree_lines::Geometry { left: row.left(), indent: INDENT, arrow: ARROW / 2. };
-            tree_lines::paint(painter, row, &geometry, lines, branch, left + ARROW + 3., tree_lines::stroke());
-        }
+        tree_lines::paint(painter, row, row.left() + CHECKBOX, depth);
+        // The room for the arrow is there in every row of the tree, so that
+        // the counts stand below each other.
+        let arrow = tree_lines::arrow(row);
+        let right = if look.searching { row.right() } else { arrow.left() };
         if branch {
-            let arrow = Rect::from_min_size(egui::pos2(left, row.top()), egui::vec2(ARROW, ROW));
             let fold = ui.interact(arrow, Id::unique(("keyword-fold", keyword)), Sense::click());
             let open = !self.kw.collapsed.contains(keyword);
             let icon = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
@@ -656,8 +647,8 @@ impl PhotoApp {
         let name = keyword.last().cloned().unwrap_or_default();
         let in_folder = self.kw.counts.get(keyword).copied().unwrap_or(0);
         let count_width = if in_folder > 0 { 34. } else { 0. };
-        let check = Rect::from_min_size(egui::pos2(left + ARROW + 2., row.top()), egui::vec2(18., ROW));
-        let named = Rect::from_min_max(egui::pos2(check.right() + 3., row.top()), egui::pos2((row.right() - count_width).max(check.right() + 40.), row.bottom()));
+        let check = Rect::from_min_size(egui::pos2(left + 2., row.top()), egui::vec2(18., ROW));
+        let named = Rect::from_min_max(egui::pos2(check.right() + 3., row.top()), egui::pos2((right - count_width).max(check.right() + 40.), row.bottom()));
         if let Some((_, text, focus)) = self.kw.renaming.as_mut().filter(|(path, _, _)| path == keyword) {
             let field = ui.put(named.shrink2(egui::vec2(0., 1.)), text_field(text).id_salt("keyword-rename"));
             if std::mem::take(focus) {
@@ -691,7 +682,7 @@ impl PhotoApp {
             *ask = Some(Ask::Change(vec![step]));
         }
         if in_folder > 0 {
-            let at = Rect::from_min_max(egui::pos2(row.right() - count_width, row.top()), row.max);
+            let at = Rect::from_min_max(egui::pos2(right - count_width, row.top()), egui::pos2(right, row.bottom()));
             let link = ui
                 .interact(at, Id::unique(("keyword-count", keyword)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -744,14 +735,13 @@ impl PhotoApp {
         });
     }
     /// The row where a new keyword is named, below `parent`.
-    fn keyword_new_row(&mut self, ui: &mut egui::Ui, row: Rect, parent: &Keyword, lines: &[bool], ask: &mut Option<Ask>) {
-        let left = row.left() + parent.len() as f32 * INDENT;
-        let geometry = tree_lines::Geometry { left: row.left(), indent: INDENT, arrow: ARROW / 2. };
-        tree_lines::paint(ui.painter(), row, &geometry, lines, false, left + ARROW + 1., tree_lines::stroke());
+    fn keyword_new_row(&mut self, ui: &mut egui::Ui, row: Rect, parent: &Keyword, ask: &mut Option<Ask>) {
+        let left = row.left() + parent.len() as f32 * tree_lines::INDENT;
+        tree_lines::paint(ui.painter(), row, row.left() + CHECKBOX, parent.len());
         let Some((_, text, focus)) = self.kw.creating.as_mut() else {
             return;
         };
-        let place = Rect::from_min_max(egui::pos2(left + ARROW + 2., row.top() + 1.), egui::pos2(row.right() - 2., row.bottom() - 1.));
+        let place = Rect::from_min_max(egui::pos2(left + 2., row.top() + 1.), egui::pos2(row.right() - 2., row.bottom() - 1.));
         let field = ui.put(place, text_field(text).id_salt("keyword-new").hint_text(t("keywords.new_hint")));
         if std::mem::take(focus) {
             field.request_focus();
@@ -999,7 +989,7 @@ impl PhotoApp {
         // box's own undo.
         if entry.has_focus()
             && self.kw.entry.is_empty()
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Z))
+            && ui.input_mut(|input| input.consume_key(crate::shortcuts::CTRL, egui::Key::Z))
         {
             ask = Some(Ask::Undo);
         }
@@ -1206,8 +1196,6 @@ impl PhotoApp {
                 entries.push(Entry::New(parent));
             }
         }
-        let depths: Vec<usize> = entries.iter().map(Entry::depth).collect();
-        let lines = if searching { vec![Vec::new(); entries.len()] } else { tree_lines::continuing(&depths) };
         let tally: Vec<usize> = entries
             .iter()
             .map(|entry| match entry {
@@ -1243,8 +1231,8 @@ impl PhotoApp {
             for (index, entry) in entries.iter().enumerate() {
                 let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::hover());
                 match entry {
-                    Entry::Keyword(keyword) => self.keyword_row(ui, row, keyword, &lines[index], tally[index], &look, &mut ask),
-                    Entry::New(parent) => self.keyword_new_row(ui, row, parent, &lines[index], &mut ask),
+                    Entry::Keyword(keyword) => self.keyword_row(ui, row, keyword, tally[index], &look, &mut ask),
+                    Entry::New(parent) => self.keyword_new_row(ui, row, parent, &mut ask),
                 }
             }
         });

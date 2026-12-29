@@ -611,7 +611,7 @@ impl PhotoApp {
                                 Segment { key: "stats-editor-equivalent", icon: None, label: t("stats.unit.equivalent"), hint: Some(t("stats.unit.equivalent_hint").into()) },
                                 Segment { key: "stats-editor-recorded", icon: None, label: t("stats.unit.recorded"), hint: Some(t("stats.unit.recorded_hint").into()) },
                             ];
-                            if let Some(clicked) = segmented(ui, &segments, Some(usize::from(spec.recorded)), true, pal().well) {
+                            if let Some(clicked) = editor_switch(ui, &segments, Some(usize::from(spec.recorded))) {
                                 spec.recorded = clicked == 1;
                             }
                         });
@@ -623,7 +623,7 @@ impl PhotoApp {
                             let keys: Vec<String> = (0..kinds.len()).map(|i| format!("stats-editor-kind-{i}")).collect();
                             let segments: Vec<Segment> =
                                 kinds.iter().zip(&keys).map(|(kind, key)| Segment { key, icon: None, label: charts::kind_label(*kind), hint: None }).collect();
-                            if let Some(clicked) = segmented(ui, &segments, kinds.iter().position(|kind| *kind == spec.kind), true, pal().well) {
+                            if let Some(clicked) = editor_switch(ui, &segments, kinds.iter().position(|kind| *kind == spec.kind)) {
                                 spec.kind = kinds[clicked];
                             }
                         });
@@ -680,7 +680,7 @@ impl PhotoApp {
                             let segments: Vec<Segment> =
                                 choices.iter().map(|(_, key, label, hint)| Segment { key, icon: None, label, hint: Some((*hint).into()) }).collect();
                             let chosen = choices.iter().position(|(groups, ..)| *groups == spec.groups);
-                            if let Some(clicked) = segmented(ui, &segments, chosen, true, pal().well) {
+                            if let Some(clicked) = editor_switch(ui, &segments, chosen) {
                                 spec.groups = choices[clicked].0;
                                 match spec.groups {
                                     Groups::Own => {
@@ -831,9 +831,22 @@ fn step_choices(spec: &ChartSpec, drawn: Option<TimeStep>) -> Vec<(TimeStep, Str
 fn choice_switch<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &str, &str, &str)]) {
     let segments: Vec<Segment> =
         choices.iter().map(|(_, key, label, hint)| Segment { key, icon: None, label, hint: (!hint.is_empty()).then(|| (*hint).to_owned()) }).collect();
-    if let Some(clicked) = segmented(ui, &segments, choices.iter().position(|(choice, ..)| choice == value), true, pal().well) {
+    if let Some(clicked) = editor_switch(ui, &segments, choices.iter().position(|(choice, ..)| choice == value)) {
         *value = choices[clicked].0;
     }
+}
+/// A segmented switch in a row of the chart editor. Its choices stand closer
+/// together where the letters of the system are too wide for the row, which
+/// would make the panel wider, and on Windows still does.
+fn editor_switch(ui: &mut egui::Ui, segments: &[Segment], chosen: Option<usize>) -> Option<usize> {
+    if cfg!(not(windows)) {
+        let chips: f32 = segments.iter().map(|segment| chip_width(ui, segment.label, false, false, 160.)).sum();
+        // The switch has two points at its ends, and egui two gaps after a choice.
+        let gap = (ui.available_width() - 4. - chips) / (2 * segments.len()) as f32;
+        let usual = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = gap.floor().max(2.).min(usual);
+    }
+    segmented(ui, segments, chosen, true, pal().well)
 }
 
 /// Whether a click elsewhere or Esc closes a panel this frame, as they

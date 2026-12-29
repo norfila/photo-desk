@@ -115,6 +115,12 @@ impl ChromeVisibility {
         self.visible_until
             .is_some_and(|until| now.is_finite() && now < until)
     }
+
+    /// In how many seconds the island goes away by itself, if it is going to.
+    pub fn hides_in(&self, now: f64) -> Option<f64> {
+        let left = self.visible_until? - now;
+        (!self.previously_held && left > 0.0 && left.is_finite()).then_some(left)
+    }
 }
 
 #[cfg(test)]

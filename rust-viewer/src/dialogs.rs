@@ -14,6 +14,7 @@ pub enum Action {
     ExportSettings,
     /// Read them from a file exported on another computer.
     ImportSettings,
+    /// Make the app the one that opens photos on a double-click.
     SetupDefaults,
     EditShortcuts,
     OpenLicenses,
@@ -161,6 +162,7 @@ impl Dialogs {
                 });
                 let backgrounds = choices(&[("auto", "preferences.background_auto"), ("dark", "preferences.background_dark")]);
                 setting_row(ui, t("preferences.background"), None, CONTROL, |ui| dropdown(ui, "photo-background", &mut draft.background, &backgrounds));
+                #[cfg(windows)]
                 switch_row(ui, t("preferences.merge_title_bar"), Some(t("preferences.merge_title_bar_hint")), &mut draft.merge_title_bar);
                 switch_row(ui, t("preferences.show_ribbon"), Some(t("preferences.show_ribbon_hint")), &mut draft.show_ribbon);
             }
