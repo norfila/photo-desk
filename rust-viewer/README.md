@@ -45,9 +45,10 @@ default-app choices automatically.
 Camera RAW uses the bundled LibRaw decoder and shows the camera's embedded preview
 at every zoom level, so a RAW photo keeps the camera's look instead of switching to a
 different rendering. When a camera's preview is small, Preferences can allow a LibRaw
-sensor development when zooming past it (flatter, neutral look; slower). On Windows, HEIC/HEIF uses available
-Windows codecs with a bundled libheif HEVC fallback. **AVIF requires a compatible
-Windows AV1 imaging codec**; the bundled libheif build does not include AV1 decoding.
+sensor development when zooming past it (flatter, neutral look; slower). On Windows, the
+bundled libheif reads HEIC/HEIF that has a colour profile or says it is in sRGB, because
+Windows' codec gets those colours wrong; the rest uses that codec where it is installed,
+else libheif too. **AVIF requires a compatible Windows AV1 imaging codec**; the bundled libheif build does not include AV1 decoding.
 On a Mac, macOS reads both formats, and on Linux the system's libheif.
 A recognized extension does not guarantee every file variant or camera model works.
 

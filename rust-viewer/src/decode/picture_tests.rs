@@ -407,8 +407,10 @@ fn heic_and_avif_show_their_colours_upright() {
         [[1.224_94, -0.224_94, 0.], [-0.042_06, 1.042_06, 0.], [-0.019_64, -0.078_64, 1.098_27]].map(|row: [f64; 3]| encoded((0..3).map(|channel| row[channel] * linear[channel]).sum()))
     };
     let (pictures, mut faults) = (Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures"), Faults::default());
-    // Windows reads AVIF only with an extension from its store.
-    for name in if cfg!(windows) { &["patches.heic"][..] } else { &["patches.heic", "patches.avif"] } {
+    // Windows reads AVIF only with an extension from its store. That extension
+    // turns the colours of the second HEIC, whose video stream names Display P3
+    // too, into sRGB by itself: they must not be converted twice.
+    for name in if cfg!(windows) { &["patches.heic", "patches-p3-named.heic"][..] } else { &["patches.heic", "patches.avif"] } {
         let path = pictures.join(name);
         for (edge, size) in [(None, SIZE), (Some(48), [48, 32])] {
             for shown in faults.shown(&path, edge) {
@@ -424,6 +426,21 @@ fn heic_and_avif_show_their_colours_upright() {
         // extension from its store.
         let unknown = cfg!(windows) && size == [None, None];
         faults.unless(unknown || size == [Some("96"), Some("64")], || format!("{name}, without decoding it: {size:?}"));
+    }
+}
+
+/// Windows' own reader for HEIC gets these wrong, by up to 13.
+#[test]
+#[cfg(windows)]
+fn a_heic_that_says_it_is_in_srgb_keeps_its_colours() {
+    let (path, mut faults) = (Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures/patches-srgb.heic"), Faults::default());
+    for edge in [None, Some(48)] {
+        for shown in faults.shown(&path, edge) {
+            let what = format!("sRGB at {edge:?}");
+            faults.patches(&shown, |patch| patch, 3, &what);
+            faults.same(shown.detail("color_space"), Some("sRGB (assumed)"), &what);
+            faults.same(shown.detail("bit_depth"), Some("8-bit"), &what);
+        }
     }
 }
 

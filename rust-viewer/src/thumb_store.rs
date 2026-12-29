@@ -34,7 +34,7 @@ use std::{
 /// come out differently (their size, how a format is decoded) or the
 /// decoder puts other details beside them: files of another version are
 /// made again.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const QUALITY: u8 = 85;
 const FOLDER: &str = "thumbs";
 const EXTENSION: &str = "thumb";
@@ -349,7 +349,7 @@ mod tests {
         save(&store, &photo, now, &thumbnail(8, 8, 255)).unwrap();
         assert!(load(&store, &photo).is_some());
         let file = file_of(&store, &photo).unwrap();
-        let older = String::from_utf8_lossy(&fs::read(&file).unwrap()).replacen("\"format\":1,", "\"format\":0,", 1);
+        let older = String::from_utf8_lossy(&fs::read(&file).unwrap()).replacen(&format!("\"format\":{FORMAT},"), "\"format\":0,", 1);
         fs::write(&file, older.as_bytes()).unwrap();
         assert!(load(&store, &photo).is_none() && !is_current(&store, &photo), "another version");
         assert_eq!(key(&root.join("photos").join("a.jpg")), None, "no such photo");

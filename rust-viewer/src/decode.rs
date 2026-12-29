@@ -36,6 +36,18 @@ fn is_heif(path: &Path) -> bool {
 /// Preference: develop RAW sensor data when zooming past the camera preview.
 pub static RAW_DEVELOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// By the system's reader; on Windows a HEIC photo whose colours that one gets
+/// wrong by the reader the app brings along.
+fn decode_natively(path: &Path, max_edge: Option<u32>, metadata: &mut Metadata) -> Result<native::Pixels, String> {
+    #[cfg(windows)]
+    if is_heif(path) {
+        if let Ok((pixels, width, height, original)) = heif::decode_surely(path, max_edge, metadata) {
+            return Ok((pixels, width, height, original, 1));
+        }
+    }
+    native::decode_file(path, max_edge, metadata)
+}
+
 /// `max_edge` bounds both dimensions, preserving aspect ratio and never upscaling.
 /// `detail` explicitly requests a sensor development rather than a RAW preview.
 pub fn decode(path: &Path, max_edge: Option<u32>, detail: bool) -> Result<Decoded, String> {
@@ -55,7 +67,7 @@ pub fn decode(path: &Path, max_edge: Option<u32>, detail: bool) -> Result<Decode
         )?
     } else {
         let format = extension(path).to_ascii_uppercase();
-        let decoded = native::decode_file(path, max_edge, &mut metadata);
+        let decoded = decode_natively(path, max_edge, &mut metadata);
         match decoded {
             Ok(value) => {
                 frame_count = value.4;

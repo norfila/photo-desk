@@ -1,5 +1,7 @@
-//! Portable HEVC/HEIF fallback for machines without the optional Windows codec.
-//! The packaged libheif and its dependencies are loaded as native DLLs.
+//! HEIC through libheif. On Windows it comes first for the photos whose
+//! colours it knows better than Windows' optional codec (`decode_surely`), and
+//! reads all of them where that codec is missing. The packaged libheif and its
+//! dependencies are loaded as native DLLs.
 //! On Linux it is the only reader for these photos, and libheif comes with the
 //! system.
 use super::*;
@@ -44,6 +46,19 @@ struct Api {
     plane: unsafe extern "C" fn(Pointer, c_int, *mut c_int) -> *const u8,
     profile_size: unsafe extern "C" fn(Pointer) -> usize,
     profile: unsafe extern "C" fn(Pointer, *mut c_void) -> Error,
+    bits: unsafe extern "C" fn(Pointer) -> c_int,
+    #[cfg(windows)]
+    named_colours: unsafe extern "C" fn(Pointer, *mut *mut NamedColours) -> Error,
+    #[cfg(windows)]
+    release_named: unsafe extern "C" fn(*mut NamedColours),
+}
+/// The start of libheif's `heif_color_profile_nclx`: a colour space given by
+/// its number in the photo's container.
+#[cfg(windows)]
+#[repr(C)]
+struct NamedColours {
+    _version: u8,
+    primaries: c_int,
 }
 /// Another name than the one with the version belongs to a package for
 /// developers.
@@ -102,6 +117,11 @@ impl Api {
                 plane: sym!("heif_image_get_plane_readonly"),
                 profile_size: sym!("heif_image_handle_get_raw_color_profile_size"),
                 profile: sym!("heif_image_handle_get_raw_color_profile"),
+                bits: sym!("heif_image_handle_get_luma_bits_per_pixel"),
+                #[cfg(windows)]
+                named_colours: sym!("heif_image_handle_get_nclx_color_profile"),
+                #[cfg(windows)]
+                release_named: sym!("heif_nclx_color_profile_free"),
                 _library: library,
             })
         }
@@ -151,6 +171,43 @@ pub(super) fn decode(
     max_edge: Option<u32>,
     metadata: &mut Metadata,
 ) -> Result<(Vec<u8>, u32, u32, [u32; 2]), String> {
+    decode_if(path, max_edge, metadata, |_, _| true)
+}
+
+/// As `decode`, but only a photo with a colour profile, or one that says it is
+/// in sRGB. Windows' codec shows those in wrong colours: it takes the video
+/// formula of HD television for a photo's own, and where it has already turned
+/// Display P3 into sRGB it still hands over the profile, so that applying it
+/// would do so twice. A photo that only names another colour space, by number,
+/// is left to Windows, which turns that into sRGB; this reader does not.
+#[cfg(windows)]
+pub(super) fn decode_surely(
+    path: &Path,
+    max_edge: Option<u32>,
+    metadata: &mut Metadata,
+) -> Result<(Vec<u8>, u32, u32, [u32; 2]), String> {
+    const SRGB: c_int = 1;
+    decode_if(path, max_edge, metadata, |api, handle| unsafe {
+        if (api.profile_size)(handle) > 0 {
+            return true;
+        }
+        let mut named = std::ptr::null_mut();
+        if (api.named_colours)(handle, &mut named).check().is_err() || named.is_null() {
+            return false;
+        }
+        let srgb = (*named).primaries == SRGB;
+        (api.release_named)(named);
+        srgb
+    })
+}
+
+/// Decodes the main picture if `wanted` says so of its handle.
+fn decode_if(
+    path: &Path,
+    max_edge: Option<u32>,
+    metadata: &mut Metadata,
+    wanted: impl FnOnce(&Api, Pointer) -> bool,
+) -> Result<(Vec<u8>, u32, u32, [u32; 2]), String> {
     let api = api()?;
     let bytes = std::fs::read(path).map_err(|e| crate::platform::reason(&e))?;
     unsafe {
@@ -176,6 +233,9 @@ pub(super) fn decode(
             release: api.release_handle,
             _api: api,
         };
+        if !wanted(api, handle.pointer) {
+            return Err("Another reader knows this photo's colours better".into());
+        }
         let width = (api.width)(handle.pointer);
         let height = (api.height)(handle.pointer);
         if width <= 0 || height <= 0 || width as u64 * height as u64 > 500_000_000 {
@@ -207,6 +267,9 @@ pub(super) fn decode(
         let image = resize(DynamicImage::ImageRgba8(image), max_edge).into_rgba8();
         let (width, height) = image.dimensions();
         let mut pixels = image.into_raw();
+        if let bits @ 1.. = (api.bits)(handle.pointer) {
+            metadata.insert("bit_depth".into(), format!("{bits}-bit"));
+        }
         let profile_size = (api.profile_size)(handle.pointer);
         if profile_size > 0 && profile_size < 32 * 1024 * 1024 {
             let mut profile = vec![0u8; profile_size];

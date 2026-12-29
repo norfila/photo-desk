@@ -10,6 +10,9 @@ What changes from one version of Photo Desk to the next. Versions follow
 - A long file name under a thumbnail ends inside its tile, in the filmstrip and in
   the grid; before, it could run into the next one. Larger tiles show more of the
   name, and pointing at a shortened one shows all of it.
+- Windows with Microsoft's HEIF extension: HEIC photos that have a colour profile,
+  or say that they are in sRGB, are shown in their right colours; before, many of
+  them looked too dull. Kept thumbnails are made again once.
 
 ## [2.1.0] - 2026-12-27
 

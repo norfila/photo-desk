@@ -850,10 +850,10 @@ consistency for detail: zooming beyond the preview then shows LibRaw's neutral
 development, which looks flatter than the camera rendering. The information panel's
 **RAW rendering** row says which one is shown.
 
-On Windows, HEIC/HEIF uses Windows imaging codecs when available, with a bundled libheif HEVC
-fallback. **AVIF currently requires a compatible Windows AV1 imaging codec**; the
-bundled libheif build does not provide an AV1 decoder. Keep the bundled codec DLLs
-with the application. On a Mac, macOS reads both formats, and on Linux the system's libheif,
+On Windows, the bundled libheif reads most HEIC/HEIF photos, for their right colours; Windows'
+imaging codecs read the others when they are installed. **AVIF currently requires a
+compatible Windows AV1 imaging codec**; the bundled libheif build does not provide an AV1
+decoder. Keep the bundled codec DLLs with the application. On a Mac, macOS reads both formats, and on Linux the system's libheif,
 which is installed together with Photo Desk. Compression variants and metadata availability can differ
 between containers.
 
