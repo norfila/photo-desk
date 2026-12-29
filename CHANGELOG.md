@@ -3,6 +3,14 @@
 What changes from one version of Photo Desk to the next. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- A long file name under a thumbnail ends inside its tile, in the filmstrip and in
+  the grid; before, it could run into the next one. Larger tiles show more of the
+  name, and pointing at a shortened one shows all of it.
+
 ## [2.1.0] - 2026-12-27
 
 ### Added

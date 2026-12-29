@@ -151,7 +151,6 @@ impl PhotoApp {
             (None, true) => response.on_hover_text(t(if waits { "position.waits" } else { "map.has_position" })),
         };
         let on_pin = could.is_some() && on_badge;
-        let name = elide(&file_name(path), 20);
         let text_color = if is_selected {
             pal().thumb_text_selected
         } else if also_selected {
@@ -160,24 +159,28 @@ impl PhotoApp {
             pal().muted
         };
         let lifted = if tiles.keywords { KEYWORD_LINE } else { 0. };
-        ui.painter().text(
-            egui::pos2(rect.min.x + 8., rect.max.y - 33. - lifted),
-            egui::Align2::LEFT_TOP,
-            name,
-            FontId::proportional(theme::TINY),
-            text_color,
-        );
+        // A line under the thumbnail, as far as it fits, and whether it was cut.
+        let write = |line: Rect, text: String, color: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(theme::TINY), color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(line.width());
+            let galley = ui.painter().layout_job(job);
+            let cut = galley.elided;
+            ui.painter().galley(line.min, galley, color);
+            cut
+        };
+        let line = Rect::from_min_max(egui::pos2(rect.min.x + 8., rect.max.y - 33.), egui::pos2(rect.max.x - 8., rect.max.y - 19.));
+        // A name that was cut is told whole when the pointer is on it.
+        let name = file_name(path);
+        let name_line = line.translate(egui::vec2(0., -lifted));
+        let cut = write(name_line, name.clone(), text_color);
+        let response = if cut && ui.rect_contains_pointer(name_line) { response.on_hover_text(name) } else { response };
         // The keywords, as far as they fit; all of them, with their
         // parents, when the pointer is on the line.
         let keywords = tiles.keywords.then(|| self.kw.photos.get(path).map(tile_keywords)).flatten();
         let response = match keywords.filter(|(names, _)| !names.is_empty()) {
             Some((names, whole)) => {
-                let line = Rect::from_min_max(egui::pos2(rect.min.x + 8., rect.max.y - 33.), egui::pos2(rect.max.x - 8., rect.max.y - 19.));
                 let color = if is_selected || also_selected { text_color } else { pal().text_soft };
-                let mut job = egui::text::LayoutJob::simple_singleline(names, FontId::proportional(theme::TINY), color);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(line.width());
-                let galley = ui.painter().layout_job(job);
-                ui.painter().galley(line.min, galley, color);
+                write(line, names, color);
                 if ui.rect_contains_pointer(line) { response.on_hover_text(whole) } else { response }
             }
             None => response,
