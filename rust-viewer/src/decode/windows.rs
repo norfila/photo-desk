@@ -141,6 +141,27 @@ pub(super) fn convert_icc(
     }
 }
 
+/// How many colour profiles a WebP picture has. Its reader answers an empty
+/// list, which is what the `windows` crate's own call hands over, with none;
+/// asked without a list it tells. HEIC and AVIF are the same in that, but must
+/// not be asked so: their reader has changed the colours already (`heif.rs`).
+unsafe fn webp_profiles(frame: &IWICBitmapFrameDecode) -> u32 {
+    let mut count = 0;
+    let answer = unsafe {
+        (Interface::vtable(frame).GetColorContexts)(Interface::as_raw(frame), 0, std::ptr::null_mut(), &mut count)
+    };
+    if answer.is_ok() { count } else { 0 }
+}
+
+/// Whether a "profile" only says that the picture is in sRGB, as the reader
+/// for WebP does of one without a profile: there is nothing to convert.
+unsafe fn only_says_srgb(context: &IWICColorContext) -> bool {
+    unsafe {
+        context.GetType().is_ok_and(|kind| kind == WICColorContextExifColorSpace)
+            && context.GetExifColorSpace().is_ok_and(|space| space == 1)
+    }
+}
+
 unsafe fn decode_frame(
     factory: &IWICImagingFactory,
     decoder: &IWICBitmapDecoder,
@@ -237,14 +258,22 @@ unsafe fn decode_frame(
             width = requested[0];
             height = requested[1];
         }
+        let webp = decoder.GetContainerFormat().is_ok_and(|format| format == GUID_ContainerFormatWebp);
         let mut count = 0;
         let mut converted = false;
-        if frame.GetColorContexts(&mut [], &mut count).is_ok() && count > 0 && count <= 8 {
+        let answered = if webp {
+            count = webp_profiles(&frame);
+            true
+        } else {
+            frame.GetColorContexts(&mut [], &mut count).is_ok()
+        };
+        if answered && count > 0 && count <= 8 {
             let mut contexts: Vec<Option<IWICColorContext>> = (0..count)
                 .map(|_| factory.CreateColorContext().ok())
                 .collect();
             if frame.GetColorContexts(&mut contexts, &mut count).is_ok() {
-                if let Some(context) = contexts.first().and_then(Option::as_ref) {
+                let context = contexts.first().and_then(Option::as_ref);
+                if let Some(context) = context.filter(|context| !(webp && only_says_srgb(context))) {
                     let destination = factory.CreateColorContext()?;
                     destination.InitializeFromExifColorSpace(1)?;
                     let transform = factory.CreateColorTransformer()?;

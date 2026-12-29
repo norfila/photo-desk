@@ -278,11 +278,6 @@ fn the_colours_of_a_profile_become_srgb() {
     let (folder, mut faults) = (Folder::new("profile"), Faults::default());
     for (name, space) in [("adobe", ADOBE_RGB), ("wide", WIDE)] {
         for (kind, tolerance) in [("png", 2), ("tif", 2), ("webp", 2), ("jpg", 4)] {
-            // The reader for Windows finds no profile in WebP: it shows the
-            // colours as they are stored.
-            if cfg!(windows) && kind == "webp" {
-                continue;
-            }
             let path = folder.0.join(format!("{name}.{kind}"));
             write(&path, &patches(), Some(rgb_profile(space)), None);
             for edge in [None, Some(48)] {
