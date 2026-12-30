@@ -966,8 +966,10 @@ On a Mac, macOS keeps a small file of its own as well,
 `~/Library/Preferences/io.github.norfila.photo-desk.plist`, with the size of the dialogs for
 choosing files and the folders last chosen in them.
 
-To remove Photo Desk, delete its folder on Windows, move it from the Applications folder to
-the Trash on a Mac, or run `sudo apt remove photo-desk` on Linux. The settings folder stays
+To remove Photo Desk on Windows, uninstall it in Windows' settings under Apps, or delete its
+folder if you use the portable version. "Open with" entries you set up from the portable
+version stay in the registry. On a Mac, move it from the Applications folder to the Trash. On
+Linux, run `sudo apt remove photo-desk`. The settings folder stays
 until you delete it too. Ratings, keywords and positions saved with your photos stay there.
 
 ## Keyboard
